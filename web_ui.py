@@ -109,7 +109,7 @@ $('f').onsubmit=async e=>{
 </script></body></html>"""
 
 DASHBOARD_HTML = r"""<!doctype html><html lang="id"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b0e14">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -237,8 +237,48 @@ input[type=date],.q-in{border:1px solid var(--line);background:var(--card);borde
   .tabs{width:100%}.tabs button{flex:1;padding:8px 5px;font-size:12px}
   .wrap{padding:12px}
 }
-</style></head><body>
-<header><div class="in"><div class="topbar">
+.tabs button{display:inline-flex;align-items:center;gap:6px}.tabs .ti{font-style:normal}
+@media(max-width:760px){
+  body{padding-bottom:calc(76px + env(safe-area-inset-bottom));-webkit-tap-highlight-color:transparent;overscroll-behavior-y:contain}
+  header{padding-top:env(safe-area-inset-top)}
+  .in{padding:8px 12px}
+  .brand h1{font-size:16px}.logo{width:32px;height:32px}
+  .statuses{gap:5px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;max-width:100%}
+  .statuses::-webkit-scrollbar{display:none}
+  .pill{padding:5px 9px;font-size:11px;white-space:nowrap}
+  .icon-btn{height:36px;min-width:36px;justify-content:center;white-space:nowrap}
+  .wrap{padding:12px 12px 8px}
+  .metrics{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;gap:10px;margin:0 -12px 14px;padding:2px 12px 6px;scrollbar-width:none}
+  .metrics::-webkit-scrollbar{display:none}
+  .metric{flex:0 0 78%;scroll-snap-align:center;min-width:0}
+  .toolbar{margin-bottom:12px;gap:8px}
+  .tabs{position:fixed;left:0;right:0;bottom:0;z-index:30;width:100%;border-radius:18px 18px 0 0;border:0;border-top:1px solid var(--line);flex-wrap:nowrap;overflow-x:auto;gap:2px;padding:6px 6px calc(6px + env(safe-area-inset-bottom));background:color-mix(in srgb,var(--card) 94%,transparent);backdrop-filter:blur(14px);box-shadow:0 -6px 24px #0004;scrollbar-width:none}
+  .tabs::-webkit-scrollbar{display:none}
+  .tabs button{flex:1 0 auto;min-width:62px;flex-direction:column;gap:2px;padding:7px 6px;border-radius:12px;font-size:10.5px}
+  .tabs .ti{font-size:20px;line-height:1}
+  .tabs button.on{background:color-mix(in srgb,var(--ac) 18%,transparent);color:var(--ac)}
+  .filters.show{flex-wrap:nowrap;overflow-x:auto;width:100%;padding-bottom:4px;scrollbar-width:none}
+  .filters.show::-webkit-scrollbar{display:none}
+  .chip{white-space:nowrap;padding:8px 13px;font-size:13px;flex:0 0 auto}
+  .q-in{min-width:180px;flex:0 0 auto;padding:9px 12px}
+  input[type=date]{padding:8px 10px;flex:0 0 auto}
+  .live-card{margin:0 -12px;border-radius:0;border-left:0;border-right:0}
+  .live-foot{padding:12px}
+  .actions .btn{flex:1;justify-content:center}
+  .btn{padding:10px 14px;min-height:42px}
+  .mini{padding:8px 12px;min-height:36px}
+  #g{grid-template-columns:1fr;gap:12px}
+  .an-kpis{grid-template-columns:repeat(2,1fr);gap:10px}
+  .panel{padding:14px;border-radius:14px}
+  .fld input,.fld select{padding:11px 12px;font-size:16px}
+  .row2{grid-template-columns:1fr}
+  .modal{padding:0;align-items:flex-end}
+  .lb-box{max-width:100vw;max-height:100vh;width:100%;border-radius:18px 18px 0 0;border-width:1px 0 0}
+  .lb-box img,.lb-box video{max-width:100vw;max-height:70vh;width:100%}
+  .cm-box{border-radius:18px 18px 0 0;max-width:none;padding:20px 18px calc(20px + env(safe-area-inset-bottom))}
+  #toast{left:12px;right:12px;bottom:calc(84px + env(safe-area-inset-bottom));max-width:none;text-align:center}
+}
+</style></head><body><header><div class="in"><div class="topbar">
   <div class="brand">
     <div class="logo"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></div>
     <div><h1>CCTV Satpam</h1><span id="sub-hdr">Memuat status...</span></div>
@@ -268,13 +308,13 @@ input[type=date],.q-in{border:1px solid var(--line);background:var(--card);borde
 
   <div class="toolbar">
     <div class="tabs" role="tablist">
-      <button data-k="live" class="on">Live</button>
-      <button data-k="events">Kejadian AI</button>
-      <button data-k="analytics">Analitik</button>
-      <button data-k="foto">Foto</button>
-      <button data-k="klip">Klip</button>
-      <button data-k="rekaman">24 Jam</button>
-      <button data-k="settings">Pengaturan</button>
+      <button data-k="live" class="on"><i class="ti">📹</i><span class="tl">Live</span></button>
+      <button data-k="events"><i class="ti">🚨</i><span class="tl">Kejadian</span></button>
+      <button data-k="analytics"><i class="ti">📊</i><span class="tl">Analitik</span></button>
+      <button data-k="foto"><i class="ti">🖼️</i><span class="tl">Foto</span></button>
+      <button data-k="klip"><i class="ti">🎞️</i><span class="tl">Klip</span></button>
+      <button data-k="rekaman"><i class="ti">⏺️</i><span class="tl">24 Jam</span></button>
+      <button data-k="settings"><i class="ti">⚙️</i><span class="tl">Atur</span></button>
     </div>
     <div class="filters" id="filters">
       <input type="search" class="q-in" id="q" placeholder="Cari: merah, motor, malam..." style="display:none">
