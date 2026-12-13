@@ -1,0 +1,20 @@
+# Kredensial & data sensitif (JANGAN di-push ke GitHub)
+.env
+.env.*
+!.env.example
+
+# Lingkungan Python, model, & FFmpeg lokal
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+ffmpeg/
+*.pt
+
+# Data rekaman, foto, klip, log, & database lokal
+data/
+*.db
+*.db-shm
+*.db-wal
+*.log
+install_log.txt

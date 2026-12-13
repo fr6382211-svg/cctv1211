@@ -1,0 +1,499 @@
+"""Deteksi multi-objek (orang, hewan, kendaraan), warna pakaian/kendaraan, aturan mencurigakan,
+simpan foto/klip lokal, sinkronisasi ke SQLite + Supabase, analisis Gemini Vision, dan Telegram."""
+import os
+os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
+import collections
+import json
+import queue
+import shutil
+import subprocess
+import threading
+import time
+import urllib.request
+import uuid
+from datetime import datetime
+import cv2
+import ai_vision as ai
+import config as C
+import supa
+from ultralytics import YOLO
+
+C.need_rtsp()
+DATA = C.DATA
+FONT = cv2.FONT_HERSHEY_SIMPLEX
+_lock = threading.Lock()
+_conv_q: queue.Queue = queue.Queue()
+_sync_q: queue.Queue = queue.Queue()
+_ai_q: queue.Queue = queue.Queue()
+S = {
+    "small": None, "full": None, "person_time": 0.0, "person_uid": "",
+    "recording": False, "last_frame": time.time(),
+}
+
+
+def fit_size(w: int, h: int, max_w: int = 1280, max_h: int = 720) -> tuple[int, int]:
+    scale = min(1.0, max_w / max(1, w), max_h / max(1, h))
+    return max(2, int(w * scale) & ~1), max(2, int(h * scale) & ~1)
+
+
+def save_thumb(img, kind, stem):
+    th = max(2, int(img.shape[0] * 480 / max(1, img.shape[1])))
+    cv2.imwrite(str(DATA / "thumb" / f"{kind[0]}_{stem}.jpg"), cv2.resize(img, (480, th)),
+                [cv2.IMWRITE_JPEG_QUALITY, 75])
+
+
+def write_status(stream_ok, fps):
+    try:
+        with _lock:
+            rec = S["recording"]
+            lp = S["person_time"]
+        C.atomic_write(DATA / "status.json", json.dumps({
+            "ts": time.time(), "stream": stream_ok, "fps": round(fps, 1),
+            "recording": rec, "last_person": lp}).encode())
+    except OSError:
+        pass
+
+
+def annotate(full, detections: list[dict]):
+    img = full.copy()
+    th = max(2, img.shape[1] // 500)
+    scale = max(0.5, img.shape[1] / 1280)
+    for d in detections:
+        x1, y1, x2, y2 = d["box"]
+        if d["suspicious"]:
+            color = (0, 0, 255)
+        elif d["category"] == "person":
+            color = (0, 210, 70)
+        elif d["category"] == "vehicle":
+            color = (0, 165, 255)
+        else:
+            color = (220, 200, 0)
+        cv2.rectangle(img, (x1, y1), (x2, y2), color, th)
+        tag = "MENCURIGAKAN" if d["suspicious"] else d["label"]
+        if d["color"]:
+            tag += f" ({d['color']})"
+        if d["height_cm"]:
+            tag += f" ~{d['height_cm']}cm"
+        ty = max(24, y1 - 8)
+        cv2.putText(img, tag, (x1, ty), FONT, 0.7 * scale, (0, 0, 0), th + 2)
+        cv2.putText(img, tag, (x1, ty), FONT, 0.7 * scale, color, th)
+
+    label = datetime.now().strftime("%d-%m-%Y %H:%M:%S")
+    cv2.putText(img, label, (20, int(50 * scale)), FONT, 1.15 * scale, (0, 0, 0), th + 3)
+    cv2.putText(img, label, (20, int(50 * scale)), FONT, 1.15 * scale, (255, 255, 255), th)
+    return img
+
+
+def telegram_photo(img, caption):
+    if not (C.TG_TOKEN and C.TG_CHAT):
+        return
+    try:
+        w = min(1280, img.shape[1])
+        h = max(2, int(img.shape[0] * w / max(1, img.shape[1])))
+        resized = img if w == img.shape[1] else cv2.resize(img, (w, h))
+        ok, jpg = cv2.imencode(".jpg", resized, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        if not ok:
+            return
+        b = uuid.uuid4().hex
+        fld = lambda n, v: f'--{b}\r\nContent-Disposition: form-data; name="{n}"\r\n\r\n{v}\r\n'.encode()
+        body = fld("chat_id", C.TG_CHAT) + fld("caption", caption)
+        body += (f'--{b}\r\nContent-Disposition: form-data; name="photo"; filename="cctv.jpg"\r\n'
+                 f'Content-Type: image/jpeg\r\n\r\n').encode() + jpg.tobytes() + f"\r\n--{b}--\r\n".encode()
+        req = urllib.request.Request(f"https://api.telegram.org/bot{C.TG_TOKEN}/sendPhoto", data=body,
+                                     headers={"Content-Type": f"multipart/form-data; boundary={b}"})
+        urllib.request.urlopen(req, timeout=20).read()
+    except Exception as e:
+        print("telegram gagal:", e, flush=True)
+
+
+def to_h264(src, thumb_path=None, clip_uid=""):
+    if not src or not src.exists():
+        return
+    tmp = src.with_name(src.stem + "_conv.mp4")
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(src),
+           "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-movflags", "+faststart", str(tmp)]
+    try:
+        r = (subprocess.run(cmd, creationflags=0x00004000, stderr=subprocess.PIPE, text=True)
+             if os.name == "nt"
+             else subprocess.run(["nice", "-n", "19"] + cmd, stderr=subprocess.PIPE, text=True))
+    except Exception as e:
+        print("konversi klip gagal:", e, flush=True)
+        return
+    if r.returncode == 0 and tmp.is_file():
+        src.unlink(missing_ok=True)
+        dst = src.with_name(src.stem.replace("_raw", "") + ".mp4")
+        tmp.replace(dst)
+        if clip_uid:
+            _sync_q.put(("clip", clip_uid, dst.name))
+    else:
+        tmp.unlink(missing_ok=True)
+        if thumb_path is not None:
+            thumb_path.unlink(missing_ok=True)
+        print("ffmpeg gagal konversi klip:", (r.stderr or "").strip(), flush=True)
+
+
+def convert_worker():
+    while True:
+        src, thumb_path, clip_uid = _conv_q.get()
+        try:
+            to_h264(src, thumb_path, clip_uid)
+        finally:
+            _conv_q.task_done()
+
+
+def sync_worker():
+    while True:
+        job = _sync_q.get()
+        try:
+            kind = job[0]
+            if kind == "event":
+                supa.record_event(**job[1])
+            elif kind == "clip":
+                _, uid, clip_name = job
+                supa.update_event_clip(uid, clip_name, upload_clip=True)
+            elif kind == "ai":
+                _, uid, summary, age_range = job
+                supa.update_event_ai(uid, summary, age_range)
+        except Exception as e:
+            print("sync worker error:", e, flush=True)
+        finally:
+            _sync_q.task_done()
+
+
+def ai_worker():
+    while True:
+        uid, jpg_bytes, context_note = _ai_q.get()
+        try:
+            res = ai.analyze_with_gemini(jpg_bytes, context_note)
+            if res:
+                parts = [res.get("summary", "").strip()]
+                if res.get("clothing_desc") and res["clothing_desc"] != "-":
+                    parts.append(f"Pakaian: {res['clothing_desc']}")
+                if res.get("vehicle_desc") and res["vehicle_desc"] != "-":
+                    parts.append(f"Kendaraan: {res['vehicle_desc']}")
+                summary = " · ".join(p for p in parts if p)
+                age_range = res.get("age_range", "")
+                _sync_q.put(("ai", uid, summary, age_range))
+        except Exception as e:
+            print("ai worker error:", e, flush=True)
+        finally:
+            _ai_q.task_done()
+
+
+def detect_loop(model):
+    prev = None
+    last_snap = {"person": 0.0, "animal": 0.0, "vehicle": 0.0}
+    last_notify = 0.0
+    last_gemini = 0.0
+    last_env_mtime = 0.0
+    person_streak_start = 0.0
+    last_person_seen = 0.0
+
+    while True:
+        time.sleep(C.DETECT_INTERVAL)
+        try:
+            mt = C.ENV_PATH.stat().st_mtime if C.ENV_PATH.is_file() else 0.0
+            if mt > last_env_mtime:
+                last_env_mtime = mt
+                C.reload_settings()
+        except OSError:
+            pass
+
+        with _lock:
+            small, full, recording = S["small"], S["full"], S["recording"]
+        if small is None:
+            continue
+
+        H, W = small.shape[:2]
+        x1, y1 = int(C.ROI[0] * W), int(C.ROI[1] * H)
+        x2, y2 = int(C.ROI[2] * W), int(C.ROI[3] * H)
+        roi = small[y1:y2, x1:x2]
+        if roi.size == 0:
+            continue
+
+        rh, rw = roi.shape[:2]
+        mw = min(320, max(32, rw))
+        mh = max(32, int(mw * rh / max(1, rw)))
+        g = cv2.GaussianBlur(cv2.cvtColor(cv2.resize(roi, (mw, mh)), cv2.COLOR_BGR2GRAY), (5, 5), 0)
+        moved = False
+        if prev is not None and prev.shape == g.shape:
+            _, th = cv2.threshold(cv2.absdiff(prev, g), 25, 255, cv2.THRESH_BINARY)
+            roi_frac = (rw * rh) / max(1, W * H)
+            motion_thresh = max(15, int(C.MOTION_PIXELS * roi_frac))
+            moved = cv2.countNonZero(th) > motion_thresh
+        prev = g
+        if not (moved or recording):
+            continue
+
+        cls_ids, cls_lookup = ai.active_classes(C.DETECT_CLASSES)
+        res = model(roi, classes=cls_ids, conf=C.CONF, imgsz=C.YOLO_IMGSZ, verbose=False)[0]
+        now = time.time()
+        if len(res.boxes) == 0:
+            if now - last_person_seen > 5.0:
+                person_streak_start = 0.0
+            continue
+
+        src_full = full if full is not None else small
+        FH, FW = src_full.shape[:2]
+        sx, sy = FW / max(1, W), FH / max(1, H)
+        night_mode = ai.is_night_ir(src_full)
+        dt_now = datetime.now()
+
+        dets = []
+        has_person = False
+        for b in res.boxes:
+            cid = int(b.cls[0])
+            cat, lbl = cls_lookup.get(cid, ("person", "Orang"))
+            conf_v = float(b.conf[0])
+            bx1, by1, bx2, by2 = b.xyxy[0].tolist()
+            fx1, fy1 = int((bx1 + x1) * sx), int((by1 + y1) * sy)
+            fx2, fy2 = int((bx2 + x1) * sx), int((by2 + y1) * sy)
+            if cat == "person":
+                has_person = True
+            dets.append({
+                "category": cat, "label": lbl, "conf": conf_v,
+                "box": (fx1, fy1, fx2, fy2),
+                "norm": (fx1 / max(1, FW), fy1 / max(1, FH), fx2 / max(1, FW), fy2 / max(1, FH)),
+                "color": ai.detect_color_label(src_full, (fx1, fy1, fx2, fy2), cat, lbl, night_mode),
+                "suspicious": False, "reasons": [],
+                "height_cm": ai.estimate_height_cm(
+                    (fx1 / max(1, FW), fy1 / max(1, FH), fx2 / max(1, FW), fy2 / max(1, FH)),
+                    C.HEIGHT_REF,
+                ) if cat == "person" else None,
+            })
+
+        if has_person:
+            if person_streak_start == 0.0 or (now - last_person_seen > 5.0):
+                person_streak_start = now
+            last_person_seen = now
+            streak = now - person_streak_start
+            in_night = ai.in_night_window(dt_now, C.SUSPICIOUS_START, C.SUSPICIOUS_END)
+            for d in dets:
+                if d["category"] != "person":
+                    continue
+                reasons = []
+                if in_night:
+                    reasons.append("Jam Rawan")
+                if streak >= C.LOITER_SECONDS:
+                    reasons.append(f"Berlama-lama ({int(streak)}d)")
+                if ai.in_danger_roi(d["norm"], C.DANGER_ROI):
+                    reasons.append("Zona Terlarang")
+                if reasons:
+                    d["suspicious"] = True
+                    d["reasons"] = reasons
+        elif now - last_person_seen > 5.0:
+            person_streak_start = 0.0
+
+        any_suspicious = any(d["suspicious"] for d in dets)
+        # Pilih objek utama untuk dicatat (prioritas: mencurigakan > orang > kendaraan > hewan)
+        prio = {"person": 2, "vehicle": 1, "animal": 0}
+        primary = max(dets, key=lambda d: (1 if d["suspicious"] else 0, prio.get(d["category"], 0), d["conf"]))
+        pcat = primary["category"]
+        cd = 5.0 if any_suspicious else (C.SNAP_COOLDOWN if pcat == "person" else max(10.0, C.SNAP_COOLDOWN * 2))
+
+        if now - last_snap.get(pcat, 0.0) > cd:
+            last_snap[pcat] = now
+            stamp = dt_now.strftime("%Y-%m-%d_%H-%M-%S")
+            uid = f"{stamp}_{uuid.uuid4().hex[:6]}"
+            photo_name = f"{stamp}.jpg"
+            img = annotate(src_full, dets)
+            cv2.imwrite(str(DATA / "foto" / photo_name), img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            save_thumb(img, "foto", stamp)
+
+            colors = list(dict.fromkeys(d["color"] for d in dets if d["color"]))
+            reasons = list(dict.fromkeys(r for d in dets for r in d["reasons"]))
+            upload_photo = (pcat == "person") or any_suspicious
+            _sync_q.put(("event", {
+                "local_uid": uid,
+                "detected_at": dt_now.astimezone().isoformat(),
+                "category": pcat,
+                "label": primary["label"],
+                "confidence": primary["conf"],
+                "colors": colors,
+                "suspicious": any_suspicious,
+                "reasons": reasons,
+                "est_height_cm": primary["height_cm"],
+                "local_photo": photo_name,
+                "upload_photo": upload_photo,
+            }))
+            print(f"deteksi [{primary['label']}]{' MENCURIGAKAN' if any_suspicious else ''}: {stamp}", flush=True)
+
+            if has_person or any_suspicious:
+                with _lock:
+                    S["person_time"] = now
+                    S["person_uid"] = uid
+
+            if C.GEMINI_API_KEY and (any_suspicious or (has_person and now - last_gemini > C.GEMINI_COOLDOWN)):
+                if not any_suspicious or (now - last_gemini > 15.0):
+                    last_gemini = now
+                    gw = min(1024, src_full.shape[1])
+                    gh = max(2, int(src_full.shape[0] * gw / max(1, src_full.shape[1])))
+                    gimg = src_full if gw == src_full.shape[1] else cv2.resize(src_full, (gw, gh))
+                    ok_g, gjpg = cv2.imencode(".jpg", gimg, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                    if ok_g:
+                        ctx = f"{primary['label']}, warna={colors}, alasan={reasons}"
+                        _ai_q.put((uid, gjpg.tobytes(), ctx))
+
+            if (has_person or any_suspicious) and (now - last_notify > C.NOTIFY_COOLDOWN or any_suspicious):
+                last_notify = now
+                cap_txt = f"{'⚠️ MENCURIGAKAN' if any_suspicious else primary['label']} terdeteksi: {stamp}"
+                if colors:
+                    cap_txt += f"\nCiri: {', '.join(colors)}"
+                if reasons:
+                    cap_txt += f"\nAlasan: {', '.join(reasons)}"
+                threading.Thread(target=telegram_photo, args=(img, cap_txt), daemon=True).start()
+        elif has_person or any_suspicious:
+            with _lock:
+                S["person_time"] = now
+
+
+def watchdog():
+    while True:
+        time.sleep(10)
+        with _lock:
+            lf = S["last_frame"]
+        if time.time() - lf > 60:
+            print("tidak ada frame 60 detik, restart detektor...", flush=True)
+            os._exit(1)
+
+
+def open_cap():
+    open_prop = getattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC", None)
+    read_prop = getattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC", None)
+    while True:
+        cap = cv2.VideoCapture(C.DETECT_RTSP, cv2.CAP_FFMPEG)
+        if open_prop is not None:
+            cap.set(open_prop, 10000)
+        if read_prop is not None:
+            cap.set(read_prop, 15000)
+        if cap.isOpened():
+            return cap
+        print("gagal buka stream, coba lagi 10 detik...", flush=True)
+        write_status(False, 0)
+        with _lock:
+            S["last_frame"] = time.time()
+        time.sleep(10)
+
+
+def main():
+    if not shutil.which("ffmpeg"):
+        raise SystemExit("FFmpeg tidak ditemukan. Jalankan install.bat terlebih dahulu.")
+    supa.ensure_bucket()
+    model = YOLO("yolov8n.pt")
+    threading.Thread(target=convert_worker, daemon=True).start()
+    threading.Thread(target=sync_worker, daemon=True).start()
+    threading.Thread(target=ai_worker, daemon=True).start()
+    threading.Thread(target=detect_loop, args=(model,), daemon=True).start()
+    threading.Thread(target=watchdog, daemon=True).start()
+
+    cap = open_cap()
+    fps_init = cap.get(cv2.CAP_PROP_FPS)
+    fps_ema = fps_init if 5 <= fps_init <= 30 else 15.0
+    buf = collections.deque(maxlen=max(1, int(C.PRE_SECONDS * 30)))
+    writer = raw_path = thumb_path = None
+    clip_uid = ""
+    clip_end = clip_start = handled = last_live = prev_frame_ts = 0.0
+    print(f"detektor jalan (fps~{fps_ema:.0f}, kelas={C.DETECT_CLASSES}, imgsz={C.YOLO_IMGSZ})", flush=True)
+
+    while True:
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            print("stream putus, sambung ulang...", flush=True)
+            cap.release()
+            with _lock:
+                S["small"] = S["full"] = None
+                S["recording"] = False
+            buf.clear()
+            prev_frame_ts = 0.0
+            write_status(False, fps_ema)
+            if writer is not None:
+                writer.release()
+                writer = None
+                _conv_q.put((raw_path, thumb_path, clip_uid))
+                clip_uid = ""
+            time.sleep(5)
+            cap = open_cap()
+            continue
+
+        now = time.time()
+        if prev_frame_ts > 0:
+            dt = now - prev_frame_ts
+            if 0.02 <= dt <= 1.0:
+                fps_ema = 0.9 * fps_ema + 0.1 * (1.0 / dt)
+        prev_frame_ts = now
+
+        fh, fw = frame.shape[:2]
+        tw, th = fit_size(fw, fh)
+        small = frame if (fw == tw and fh == th) else cv2.resize(frame, (tw, th))
+        with _lock:
+            S["last_frame"] = now
+            S["small"] = small
+            S["full"] = frame
+            pt = S["person_time"]
+            p_uid = S["person_uid"]
+
+        buf_max = max(1, int(C.PRE_SECONDS * fps_ema))
+        buf.append(small)
+        while len(buf) > buf_max:
+            buf.popleft()
+
+        if now - last_live >= 1.0:
+            last_live = now
+            try:
+                lw, lh = fit_size(tw, th, 640, 360)
+                live_img = small if (tw == lw and th == lh) else cv2.resize(small, (lw, lh))
+                good, jpg = cv2.imencode(".jpg", live_img, [cv2.IMWRITE_JPEG_QUALITY, 70])
+                if good:
+                    C.atomic_write(DATA / "live.jpg", jpg.tobytes())
+            except OSError:
+                pass
+            write_status(True, fps_ema)
+            try:
+                du = shutil.disk_usage(DATA)
+                with _lock:
+                    is_rec = S["recording"]
+                supa.upsert_camera_heartbeat(True, is_rec, True, fps_ema, round(du.free / 1e9, 1), round(du.total / 1e9, 1))
+            except Exception:
+                pass
+
+        if pt > handled:
+            handled = pt
+            if writer is None:
+                stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+                raw_path = DATA / "klip" / f"{stamp}_raw.mp4"
+                thumb_path = DATA / "thumb" / f"k_{stamp}.jpg"
+                clip_uid = p_uid
+                rec_fps = max(5.0, min(30.0, round(fps_ema, 1)))
+                w_cand = cv2.VideoWriter(str(raw_path), cv2.VideoWriter_fourcc(*"mp4v"), rec_fps, (tw, th))
+                if w_cand.isOpened():
+                    writer = w_cand
+                    for f in buf:
+                        if f.shape[1] == tw and f.shape[0] == th:
+                            writer.write(f)
+                    save_thumb(small, "klip", stamp)
+                    clip_start = now
+                    with _lock:
+                        S["recording"] = True
+                    print("mulai klip:", stamp, flush=True)
+                else:
+                    w_cand.release()
+                    clip_uid = ""
+                    print("gagal membuka VideoWriter untuk klip", flush=True)
+            if writer is not None:
+                clip_end = min(pt + C.POST_SECONDS, clip_start + C.MAX_CLIP_SECONDS)
+
+        if writer is not None:
+            if small.shape[1] == tw and small.shape[0] == th:
+                writer.write(small)
+            if now > clip_end:
+                writer.release()
+                writer = None
+                with _lock:
+                    S["recording"] = False
+                _conv_q.put((raw_path, thumb_path, clip_uid))
+                clip_uid = ""
+                print("klip selesai", flush=True)
+
+
+if __name__ == "__main__":
+    main()

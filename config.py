@@ -1,0 +1,261 @@
+"""Pengaturan bersama. Semua nilai dibaca dari file .env."""
+import os
+import pathlib
+import re
+import shutil
+import socket
+import subprocess
+import time
+from dotenv import load_dotenv
+
+BASE_DIR = pathlib.Path(__file__).resolve().parent
+ENV_PATH = BASE_DIR / ".env"
+
+
+def _ensure_ffmpeg_in_path():
+    """Tambahkan lokasi FFmpeg umum di Windows (lokal/WinGet/Scoop/Choco/imageio) ke PATH."""
+    if shutil.which("ffmpeg") or os.name != "nt":
+        return
+    candidates = [
+        BASE_DIR / "ffmpeg" / "bin",
+        BASE_DIR / "ffmpeg",
+        pathlib.Path("C:/ffmpeg/bin"),
+        pathlib.Path("C:/Program Files/ffmpeg/bin"),
+        pathlib.Path(os.environ.get("ProgramData", "C:/ProgramData")) / "chocolatey/bin",
+        pathlib.Path.home() / "scoop/shims",
+    ]
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    if local_app:
+        la = pathlib.Path(local_app)
+        candidates.append(la / "Microsoft/WinGet/Links")
+        pkgs = la / "Microsoft/WinGet/Packages"
+        if pkgs.is_dir():
+            for p in pkgs.glob("Gyan.FFmpeg*"):
+                candidates.extend(b.parent for b in p.rglob("ffmpeg.exe"))
+    for d in candidates:
+        if (d / "ffmpeg.exe").is_file():
+            os.environ["PATH"] = str(d) + os.pathsep + os.environ.get("PATH", "")
+            return
+    try:
+        import imageio_ffmpeg
+        src = pathlib.Path(imageio_ffmpeg.get_ffmpeg_exe())
+        if src.is_file():
+            dst_dir = BASE_DIR / "ffmpeg" / "bin"
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            dst = dst_dir / "ffmpeg.exe"
+            shutil.copy2(src, dst)
+            os.environ["PATH"] = str(dst_dir) + os.pathsep + os.environ.get("PATH", "")
+    except Exception:
+        pass
+
+
+_ensure_ffmpeg_in_path()
+
+
+def _f(k, d):
+    try:
+        return float(os.getenv(k, d))
+    except (TypeError, ValueError):
+        return float(d)
+
+
+def _i(k, d):
+    try:
+        return int(float(os.getenv(k, d)))
+    except (TypeError, ValueError):
+        return int(d)
+
+
+def parse_roi(raw: str, fallback: tuple[float, float, float, float] | None = (0.0, 0.0, 1.0, 1.0)):
+    if not raw or not str(raw).strip():
+        return fallback
+    try:
+        vals = [max(0.0, min(1.0, float(x))) for x in str(raw).split(",")]
+        if len(vals) == 4 and vals[0] < vals[2] and vals[1] < vals[3]:
+            return (vals[0], vals[1], vals[2], vals[3])
+    except (TypeError, ValueError):
+        pass
+    return fallback
+
+
+def parse_height_ref(raw: str) -> tuple[float, float, float, float, float] | None:
+    if not raw or not str(raw).strip():
+        return None
+    try:
+        vals = [float(x) for x in str(raw).split(",")]
+        if len(vals) == 5 and vals[4] > 10:
+            x1, y1, x2, y2 = [max(0.0, min(1.0, v)) for v in vals[:4]]
+            if abs(y2 - y1) > 0.02:
+                return (x1, y1, x2, y2, vals[4])
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def _resolve_data_dir(raw: str) -> pathlib.Path:
+    p = pathlib.Path(raw or "./data")
+    if not p.is_absolute():
+        p = BASE_DIR / p
+    return p.resolve()
+
+
+SUBDIRS = ("rekaman", "foto", "klip", "thumb")
+
+
+def reload_settings():
+    """Muat ulang seluruh pengaturan dari file .env."""
+    global RTSP, DETECT_RTSP, CAMERA_ID, DATA, RETENTION_DAYS, MIN_FREE_GB, SEGMENT_SECONDS
+    global CONF, DETECT_INTERVAL, YOLO_IMGSZ, MOTION_PIXELS, PRE_SECONDS, POST_SECONDS
+    global MAX_CLIP_SECONDS, SNAP_COOLDOWN, ROI, DANGER_ROI, HEIGHT_REF
+    global DETECT_CLASSES, LOITER_SECONDS, SUSPICIOUS_START, SUSPICIOUS_END
+    global TG_TOKEN, TG_CHAT, NOTIFY_COOLDOWN
+    global WEB_USER, WEB_PASS, WEB_PORT, ADMIN_EMAIL
+    global SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SECRET_KEY, SUPABASE_JWKS_URL, SUPABASE_BUCKET
+    global GEMINI_API_KEY, GEMINI_MODEL, GEMINI_COOLDOWN
+
+    load_dotenv(ENV_PATH, override=True)
+
+    RTSP = os.getenv("RTSP_URL", "").strip()
+    DETECT_RTSP = os.getenv("DETECT_RTSP_URL", "").strip() or RTSP
+    CAMERA_ID = os.getenv("CAMERA_ID", "kamera-utama").strip() or "kamera-utama"
+    DATA = _resolve_data_dir(os.getenv("DATA_DIR", "./data"))
+
+    RETENTION_DAYS = max(1, _i("RETENTION_DAYS", 7))
+    MIN_FREE_GB = max(0.5, _f("MIN_FREE_GB", 5))
+    SEGMENT_SECONDS = max(30, _i("SEGMENT_SECONDS", 300))
+
+    CONF = max(0.05, min(0.95, _f("CONF", 0.5)))
+    DETECT_INTERVAL = max(0.1, _f("DETECT_INTERVAL", 1.0))
+    YOLO_IMGSZ = max(160, _i("YOLO_IMGSZ", 320))
+    MOTION_PIXELS = max(1, _i("MOTION_PIXELS", 250))
+    PRE_SECONDS = max(0.0, _f("PRE_SECONDS", 3))
+    POST_SECONDS = max(1.0, _f("POST_SECONDS", 5))
+    MAX_CLIP_SECONDS = max(5.0, _f("MAX_CLIP_SECONDS", 30))
+    SNAP_COOLDOWN = max(1.0, _f("SNAP_COOLDOWN", 5))
+    ROI = parse_roi(os.getenv("ROI", "0,0,1,1"), (0.0, 0.0, 1.0, 1.0))
+    DANGER_ROI = parse_roi(os.getenv("DANGER_ROI", ""), None)
+    HEIGHT_REF = parse_height_ref(os.getenv("HEIGHT_REF", ""))
+
+    raw_cls = os.getenv("DETECT_CLASSES", "person,animal,vehicle")
+    DETECT_CLASSES = tuple(c.strip().lower() for c in raw_cls.split(",") if c.strip()) or ("person",)
+    LOITER_SECONDS = max(3.0, _f("LOITER_SECONDS", 20))
+    SUSPICIOUS_START = os.getenv("SUSPICIOUS_START", "22:00").strip() or "22:00"
+    SUSPICIOUS_END = os.getenv("SUSPICIOUS_END", "05:00").strip() or "05:00"
+
+    TG_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
+    TG_CHAT = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    NOTIFY_COOLDOWN = max(1.0, _f("NOTIFY_COOLDOWN", 60))
+
+    WEB_USER = os.getenv("WEB_USER", "admin").strip() or "admin"
+    WEB_PASS = os.getenv("WEB_PASS", "").strip()
+    WEB_PORT = max(1, min(65535, _i("WEB_PORT", 8000)))
+    ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "").strip().lower()
+
+    SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+    SUPABASE_PUBLISHABLE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "").strip()
+    SUPABASE_SECRET_KEY = os.getenv("SUPABASE_SECRET_KEY", "").strip()
+    SUPABASE_JWKS_URL = os.getenv("SUPABASE_JWKS_URL", "").strip() or (
+        f"{SUPABASE_URL}/auth/v1/.well-known/jwks.json" if SUPABASE_URL else ""
+    )
+    SUPABASE_BUCKET = os.getenv("SUPABASE_BUCKET", "cctv-media").strip() or "cctv-media"
+
+    GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+    GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    GEMINI_COOLDOWN = max(5.0, _f("GEMINI_COOLDOWN", 45))
+
+    for _s in SUBDIRS:
+        (DATA / _s).mkdir(parents=True, exist_ok=True)
+
+
+reload_settings()
+
+
+def has_supabase() -> bool:
+    return bool(SUPABASE_URL and SUPABASE_SECRET_KEY and SUPABASE_PUBLISHABLE_KEY)
+
+
+def is_configured() -> bool:
+    has_auth = has_supabase() or (bool(WEB_PASS) and WEB_PASS != "ganti-password-web-ini")
+    return bool(RTSP and has_auth)
+
+
+def need_rtsp():
+    if not RTSP:
+        raise SystemExit("RTSP_URL belum diisi di file .env")
+
+
+def atomic_write(path: pathlib.Path, data: bytes):
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(data)
+    for _ in range(4):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            time.sleep(0.025)
+    os.replace(tmp, path)
+
+
+def update_env(values: dict[str, str]):
+    """Perbarui nilai di .env dengan aman dan muat ulang pengaturan."""
+    template = ENV_PATH if ENV_PATH.is_file() else (BASE_DIR / ".env.example")
+    lines = template.read_text(encoding="utf-8").splitlines() if template.is_file() else []
+    cleaned = {k: str(v).replace("\r", "").replace("\n", "").strip() for k, v in values.items()}
+    seen = set()
+    out = []
+    for line in lines:
+        m = re.match(r"^\s*#?\s*([A-Z0-9_]+)\s*=", line)
+        if m and m.group(1) in cleaned:
+            key = m.group(1)
+            seen.add(key)
+            val = cleaned[key]
+            out.append(f"{key}={val}" if val != "" or key in ("DANGER_ROI", "HEIGHT_REF", "ADMIN_EMAIL") else f"# {key}=")
+        else:
+            out.append(line)
+    for key, val in cleaned.items():
+        if key not in seen and val != "":
+            out.append(f"{key}={val}")
+    atomic_write(ENV_PATH, ("\n".join(out) + "\n").encode("utf-8"))
+    for key, val in cleaned.items():
+        os.environ[key] = val
+    reload_settings()
+
+
+def lan_ips() -> list[str]:
+    ips = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                ips.append(ip)
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip and not ip.startswith("127.") and ip not in ips:
+                ips.append(ip)
+    except OSError:
+        pass
+    return ips
+
+
+def tailscale_ip() -> str:
+    """Ambil IP Tailscale (100.x.y.z) jika Tailscale terpasang & aktif."""
+    exe = shutil.which("tailscale")
+    if not exe and os.name == "nt":
+        cand = pathlib.Path("C:/Program Files/Tailscale/tailscale.exe")
+        if cand.is_file():
+            exe = str(cand)
+    if not exe:
+        return ""
+    try:
+        out = subprocess.check_output([exe, "ip", "-4"], stderr=subprocess.DEVNULL, text=True, timeout=2)
+        for line in out.splitlines():
+            line = line.strip()
+            if line:
+                return line
+    except Exception:
+        pass
+    return ""
