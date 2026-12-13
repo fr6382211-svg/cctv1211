@@ -18,7 +18,7 @@ current_user_token: contextvars.ContextVar[str] = contextvars.ContextVar("cctv_j
 _db_lock = threading.Lock()
 _jwt_cache: dict[str, tuple[float, dict]] = {}
 _jwk_client = {"url": "", "client": None}
-_schema_state = {"ok": None, "bucket_ok": None, "err": ""}
+_schema_state = {"ok": None, "bucket_ok": None, "err": "", "t": 0.0}
 _admin_cache = {"t": 0.0, "email": ""}
 _tunnel_cache = {"t": 0.0, "url": "", "key": ""}
 _last_cam_push = 0.0
@@ -655,8 +655,11 @@ def publish_tunnel_url(url: str):
 def get_cloud_tunnel_info() -> tuple[str, str]:
     if not C.has_supabase():
         return "", ""
+    if not C.SUPABASE_SECRET_KEY and not current_user_token.get():
+        return "", ""
     now = time.time()
-    if now - _tunnel_cache["t"] < 15:
+    ttl = 15.0 if _tunnel_cache["url"] else 3.0
+    if now - _tunnel_cache["t"] < ttl:
         return _tunnel_cache["url"], _tunnel_cache["key"]
     active, bkey = "", ""
     try:
@@ -667,7 +670,7 @@ def get_cloud_tunnel_info() -> tuple[str, str]:
                 cfg = r.json()[0].get("config") or {}
                 u = str(cfg.get("tunnel_url") or "").strip().rstrip("/")
                 ts = float(cfg.get("ts") or 0)
-                if u.startswith("https://") and (now - ts < 180):
+                if u.startswith("https://") and (-600 < (now - ts) < 300):
                     active = u
                     bkey = str(cfg.get("bridge_token") or "").strip()
     except Exception:
@@ -779,13 +782,18 @@ def pull_cloud_settings() -> bool:
 def supabase_status() -> dict:
     if not C.has_supabase():
         return {"configured": False, "schema_ready": False, "bucket_ready": False, "error": ""}
-    if _schema_state["ok"] is None:
+    now = time.time()
+    has_creds = bool(C.SUPABASE_SECRET_KEY or current_user_token.get())
+    if has_creds and (_schema_state["ok"] is None or (not _schema_state["ok"] and now - _schema_state["t"] > 30)):
+        _schema_state["t"] = now
         try:
             with _http() as cl:
                 r = cl.get(f"{C.SUPABASE_URL}/rest/v1/events?select=id&limit=1", headers=_rest_headers())
                 _schema_state["ok"] = r.status_code == 200
                 if not _schema_state["ok"]:
                     _schema_state["err"] = "Tabel SQL belum dibuat di Supabase."
+                else:
+                    _schema_state["err"] = ""
         except Exception as e:
             _schema_state["ok"] = False
             _schema_state["err"] = str(e)

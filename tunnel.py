@@ -34,6 +34,10 @@ def _publish_loop(state: dict):
         time.sleep(45)
         url = state.get("url", "")
         if url:
+            try:
+                C.atomic_write(C.DATA / "tunnel_url.txt", url.encode())
+            except OSError:
+                pass
             supa.publish_tunnel_url(url)
 
 

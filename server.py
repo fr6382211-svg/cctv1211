@@ -1,4 +1,5 @@
-"""Website dashboard CCTV + PWA + API: Auth (Supabase / lokal / Bridge Tunnel), Live, Kejadian AI, Analitik, Galeri, & Pengaturan Visual."""
+"""Website dashboard CCTV + PWA + API: Auth (Supabase / lokal / Bridge Tunnel), Live,
+Kejadian AI, Analitik, Galeri, Pengaturan Visual, serta Diagnostik & Scan Kamera LAN."""
 import asyncio
 import hashlib
 import hmac
@@ -13,6 +14,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
+import cam_net
 import config as C
 import supa
 import web_ui
@@ -22,6 +24,7 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 _cache = {
     "t": 0.0, "v": None, "rec_t": 0.0, "rec_newest": 0.0,
     "ts_t": 0.0, "ts_ip": "", "sus_t": 0.0, "sus": None,
+    "tun_fail_t": 0.0, "tun_fail_url": "",
 }
 
 
@@ -85,6 +88,19 @@ class SettingsReq(BaseModel):
     telegram_chat_id: str = ""
 
 
+class AlarmReq(BaseModel):
+    instant_alarm: bool
+
+
+class CameraConfigReq(BaseModel):
+    rtsp_url: str = ""
+    host: str = ""
+    port: int = 554
+    path: str = ""
+    transport: str = "auto"
+    test_only: bool = False
+
+
 def _local_token(user: str) -> str:
     msg = f"{user}|{int(time.time() // 86400)}"
     sig = hmac.new(C.WEB_PASS.encode(), msg.encode(), hashlib.sha256).hexdigest()
@@ -115,18 +131,17 @@ def _is_bridge_request(request: Request) -> bool:
     return bool(bk and secrets.compare_digest(bk, C.bridge_key()))
 
 
-def _extract_user(request: Request, response: Response) -> dict | None:
-    supa.current_user_token.set("")
+def _resolve_user_sync(request: Request) -> tuple[dict | None, str, tuple[str, str] | None]:
+    """Verifikasi sesi user secara sinkron; mengembalikan (user, jwt_token, new_cookies)."""
     if _is_bridge_request(request):
-        return {"email": "bridge@cloud", "bridge": True}
+        return {"email": "bridge@cloud", "bridge": True}, "", None
     auth_hdr = request.headers.get("authorization", "")
     token = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else request.cookies.get("cctv_access", "")
     if C.has_supabase():
         if token:
             u = supa.verify_jwt(token)
             if u:
-                supa.current_user_token.set(token)
-                return u
+                return u, token, None
         rt = request.cookies.get("cctv_refresh", "")
         if rt:
             refreshed = supa.refresh_session(rt)
@@ -134,32 +149,65 @@ def _extract_user(request: Request, response: Response) -> dict | None:
                 new_tok = refreshed["access_token"]
                 u = supa.verify_jwt(new_tok)
                 if u:
-                    supa.current_user_token.set(new_tok)
-                    _set_auth_cookies(response, new_tok, refreshed.get("refresh_token", rt))
-                    return u
-        return None
-    return _verify_local_token(token) if token else None
+                    return u, new_tok, (new_tok, refreshed.get("refresh_token", rt))
+        return None, "", None
+    u = _verify_local_token(token) if token else None
+    return u, "", None
 
 
-def optional_user(request: Request, response: Response) -> dict | None:
-    return _extract_user(request, response)
+async def _extract_user(request: Request, response: Response) -> dict | None:
+    """Async dependency: set ContextVar JWT langsung pada event-loop context agar terbawa ke threadpool route."""
+    supa.current_user_token.set("")
+    u, tok, new_cookies = await asyncio.to_thread(_resolve_user_sync, request)
+    if new_cookies:
+        _set_auth_cookies(response, new_cookies[0], new_cookies[1])
+    if u and tok:
+        supa.current_user_token.set(tok)
+    return u
 
 
-def require_auth(request: Request, response: Response) -> dict:
-    u = _extract_user(request, response)
+async def optional_user(request: Request, response: Response) -> dict | None:
+    return await _extract_user(request, response)
+
+
+async def require_auth(request: Request, response: Response) -> dict:
+    u = await _extract_user(request, response)
     if not u:
         raise HTTPException(401, "Sesi tidak valid atau sudah berakhir.")
     return u
 
 
 def _authorize_media(request: Request, response: Response, rel_path: str):
+    supa.current_user_token.set("")
     b_exp = request.query_params.get("b_exp", "")
     b_sig = request.query_params.get("b_sig", "")
     if b_exp and b_sig and C.verify_bridge_media(rel_path, b_exp, b_sig):
         return True
-    if _extract_user(request, response):
+    u, tok, new_cookies = _resolve_user_sync(request)
+    if new_cookies:
+        _set_auth_cookies(response, new_cookies[0], new_cookies[1])
+    if u:
+        if tok:
+            supa.current_user_token.set(tok)
         return True
     raise HTTPException(401, "Sesi tidak valid atau sudah berakhir.")
+
+
+def _tunnel_bridge_ready(request: Request) -> tuple[str, str]:
+    if not C.IS_VERCEL or _is_bridge_request(request):
+        return "", ""
+    tun, bkey = supa.get_cloud_tunnel_info()
+    if not tun:
+        return "", ""
+    now = time.time()
+    if _cache["tun_fail_url"] == tun and (now - _cache["tun_fail_t"] < 6.0):
+        return "", ""
+    return tun, (bkey or C.bridge_key())
+
+
+def _mark_tunnel_failed(tun: str):
+    _cache["tun_fail_url"] = tun
+    _cache["tun_fail_t"] = time.time()
 
 
 # ---------- Rute Publik (Login, PWA & Unduh APK Android) ----------
@@ -182,8 +230,8 @@ def manifest():
         "short_name": "CCTV Satpam",
         "start_url": "/",
         "display": "standalone",
-        "background_color": "#0b0e14",
-        "theme_color": "#0b0e14",
+        "background_color": "#070a0f",
+        "theme_color": "#070a0f",
         "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
     }, media_type="application/manifest+json")
 
@@ -282,7 +330,7 @@ def storage_stats():
 
 def _recorder_alive(now: float) -> bool:
     try:
-        rs = json.loads((C.DATA / "rec_status.json").read_text())
+        rs = json.loads((C.DATA / "rec_status.json").read_text(encoding="utf-8"))
         if now - rs.get("ts", 0) < 25:
             return bool(rs.get("recording"))
     except Exception:
@@ -350,11 +398,10 @@ def status(request: Request, user: dict = Depends(require_auth)):
         sb["sql_editor_url"] = f"https://supabase.com/dashboard/project/{proj}/sql/new"
 
     if C.IS_VERCEL:
-        tun, bkey = supa.get_cloud_tunnel_info()
-        bkey = bkey or C.bridge_key()
-        if tun and not _is_bridge_request(request):
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
             try:
-                r = httpx.get(f"{tun}/api/status", headers={"X-Bridge-Key": bkey}, timeout=3.5)
+                r = httpx.get(f"{tun}/api/status", headers={"X-Bridge-Key": bkey}, timeout=4.5)
                 if r.status_code == 200:
                     d = r.json()
                     d["is_vercel"] = True
@@ -363,7 +410,7 @@ def status(request: Request, user: dict = Depends(require_auth)):
                     d["supabase"] = sb
                     return d
             except Exception:
-                pass
+                _mark_tunnel_failed(tun)
 
         cam = supa.get_cloud_camera() or {}
         last_seen_s = cam.get("last_seen", "")
@@ -386,11 +433,12 @@ def status(request: Request, user: dict = Depends(require_auth)):
             "detektor": online and bool(cam.get("detector_ok")),
             "stream": online and bool(cam.get("stream_ok")),
             "perekam": online and bool(cam.get("recording")),
+            "fps": float(cam.get("fps") or 0),
             "last_person": last_ev,
             "latest_suspicious": _latest_suspicious_meta(now),
             "instant_alarm": C.INSTANT_ALARM,
-            "disk_free_gb": round(float(cam.get("disk_free_gb") or 0)),
-            "disk_total_gb": round(float(cam.get("disk_total_gb") or 0)),
+            "disk_free_gb": round(float(cam.get("disk_free_gb") or 0), 1),
+            "disk_total_gb": round(float(cam.get("disk_total_gb") or 0), 1),
             "retensi_hari": C.RETENTION_DAYS,
             "isi": {"foto": {"n": ev_head["total"], "gb": 0}, "klip": {"n": 0, "gb": 0}, "rekaman": {"n": 0, "gb": 0}},
             "user_email": user.get("email", ""),
@@ -398,30 +446,190 @@ def status(request: Request, user: dict = Depends(require_auth)):
             "gemini_on": bool(C.GEMINI_API_KEY and C.GEMINI_MODEL),
             "tailscale_ip": "",
             "web_port": C.WEB_PORT,
+            "camera_diag": {"ok": online and bool(cam.get("stream_ok")), "message": "Tunnel laptop rumah sedang offline"},
         }
 
     try:
-        s = json.loads((C.DATA / "status.json").read_text())
+        s = json.loads((C.DATA / "status.json").read_text(encoding="utf-8"))
     except Exception:
         s = {}
     d = shutil.disk_usage(C.DATA)
     tun_local = _local_tunnel_url()
+    lp_raw = s.get("last_person")
+    lp_str = datetime.fromtimestamp(lp_raw).strftime("%d-%m-%Y %H:%M:%S") if lp_raw else None
+    diag = cam_net.read_diag()
     return {
         "is_vercel": False,
         "tunnel_active": bool(tun_local),
         "detektor": now - s.get("ts", 0) < 20,
         "stream": bool(s.get("stream")) and now - s.get("ts", 0) < 20,
         "perekam": _recorder_alive(now),
-        "last_person": s.get("last_person") and datetime.fromtimestamp(s["last_person"]).strftime("%d-%m-%Y %H:%M:%S"),
+        "fps": round(float(s.get("fps") or 0), 1),
+        "last_person": lp_str,
         "latest_suspicious": _latest_suspicious_meta(now),
         "instant_alarm": C.INSTANT_ALARM,
-        "disk_free_gb": round(d.free / 1e9), "disk_total_gb": round(d.total / 1e9),
-        "retensi_hari": C.RETENTION_DAYS, "isi": storage_stats(),
+        "disk_free_gb": round(d.free / 1e9, 1),
+        "disk_total_gb": round(d.total / 1e9, 1),
+        "retensi_hari": C.RETENTION_DAYS,
+        "isi": storage_stats(),
         "user_email": user.get("email", ""),
         "supabase": sb,
         "gemini_on": bool(C.GEMINI_API_KEY and C.GEMINI_MODEL),
         "tailscale_ip": _cached_tailscale_ip(now),
         "web_port": C.WEB_PORT,
+        "camera_diag": diag,
+    }
+
+
+@app.post("/api/alarm")
+def toggle_alarm(req: AlarmReq, request: Request, user: dict = Depends(require_auth)):
+    val = "1" if req.instant_alarm else "0"
+    C.update_env({"INSTANT_ALARM": val})
+    cloud_cfg, _ = supa.get_cloud_settings()
+    merged = dict(cloud_cfg or {})
+    merged["INSTANT_ALARM"] = val
+    supa.sync_settings_cloud(merged)
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                httpx.post(f"{tun}/api/alarm", json={"instant_alarm": req.instant_alarm}, headers={"X-Bridge-Key": bkey}, timeout=4.0)
+            except Exception:
+                pass
+    return {"ok": True, "instant_alarm": req.instant_alarm}
+
+
+@app.get("/api/camera/config")
+def get_camera_config(request: Request, user: dict = Depends(require_auth)):
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if not tun:
+            return {"tunnel_active": False, "masked_url": "", "host": "", "port": 554, "path": "", "transport": "auto", "diag": {"ok": False, "message": "Laptop rumah sedang offline"}}
+        try:
+            r = httpx.get(f"{tun}/api/camera/config", headers={"X-Bridge-Key": bkey}, timeout=5.0)
+            if r.status_code == 200:
+                d = r.json()
+                d["tunnel_active"] = True
+                return d
+        except Exception:
+            _mark_tunnel_failed(tun)
+        return {"tunnel_active": False, "masked_url": "", "host": "", "port": 554, "path": "", "transport": "auto", "diag": {"ok": False, "message": "Gagal menghubungi laptop rumah"}}
+
+    C.reload_settings()
+    info = cam_net.parse_rtsp(C.RTSP)
+    return {
+        "tunnel_active": True,
+        "masked_url": cam_net.mask_rtsp(C.RTSP),
+        "host": info["host"] if info["valid"] else "",
+        "port": info["port"] if info["valid"] else 554,
+        "path": info["path"] if info["valid"] else "/h264_stream",
+        "transport": C.RTSP_TRANSPORT,
+        "diag": cam_net.read_diag(),
+    }
+
+
+@app.post("/api/camera/scan")
+def scan_camera(request: Request, user: dict = Depends(require_auth)):
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if not tun:
+            raise HTTPException(503, "Laptop rumah sedang offline. Pastikan run_all.bat berjalan di laptop rumah.")
+        try:
+            r = httpx.post(f"{tun}/api/camera/scan", headers={"X-Bridge-Key": bkey}, timeout=20.0)
+            if r.status_code == 200:
+                return r.json()
+            raise HTTPException(r.status_code, "Gagal memindai kamera di jaringan rumah.")
+        except HTTPException:
+            raise
+        except Exception:
+            _mark_tunnel_failed(tun)
+            raise HTTPException(503, "Gagal menghubungi tunnel laptop rumah.")
+
+    C.reload_settings()
+    found = cam_net.scan_lan_cameras(C.RTSP)
+    # Jangan pernah kirim password mentah ke browser; kirim ip, port, path & masked_url saja
+    safe_items = [
+        {
+            "ip": x["ip"],
+            "port": x["port"],
+            "path": x["path"],
+            "verified": x["verified"],
+            "auth_failed": x["auth_failed"],
+            "is_current": x["is_current"],
+            "masked_url": x["masked_url"],
+        }
+        for x in found
+    ]
+    return {"ok": True, "cameras": safe_items, "lan_ips": C.lan_ips()}
+
+
+@app.post("/api/camera/config")
+def update_camera_config(req: CameraConfigReq, request: Request, user: dict = Depends(require_auth)):
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if not tun:
+            raise HTTPException(503, "Laptop rumah sedang offline, tidak bisa memperbarui pengaturan kamera.")
+        try:
+            r = httpx.post(f"{tun}/api/camera/config", json=req.model_dump(), headers={"X-Bridge-Key": bkey}, timeout=12.0)
+            if r.status_code == 200:
+                return r.json()
+            detail = r.json().get("detail", "Gagal memperbarui kamera.") if "json" in r.headers.get("content-type", "") else "Gagal memperbarui kamera."
+            raise HTTPException(r.status_code, detail)
+        except HTTPException:
+            raise
+        except Exception:
+            _mark_tunnel_failed(tun)
+            raise HTTPException(503, "Gagal menghubungi laptop rumah.")
+
+    C.reload_settings()
+    old_info = cam_net.parse_rtsp(C.RTSP)
+    target_url = req.rtsp_url.strip()
+    if not target_url and req.host.strip():
+        if old_info["valid"]:
+            target_url = cam_net.build_rtsp_url(
+                C.RTSP,
+                new_host=req.host.strip(),
+                new_port=req.port or old_info["port"],
+                new_path=req.path.strip() or old_info["path"],
+            )
+        else:
+            p = req.path.strip() or "/h264_stream"
+            if not p.startswith("/"):
+                p = "/" + p
+            target_url = f"rtsp://{req.host.strip()}:{req.port or 554}{p}"
+    elif not target_url:
+        target_url = C.RTSP
+
+    tr = req.transport.strip().lower()
+    if tr not in ("auto", "tcp", "udp"):
+        tr = "auto"
+
+    probe = cam_net.probe_rtsp_fast(target_url, timeout=3.5)
+    final_url = probe.get("url") or target_url
+    if req.test_only:
+        return {"ok": bool(probe.get("ok")), "probe": {k: v for k, v in probe.items() if k != "url"}, "masked_url": cam_net.mask_rtsp(final_url)}
+
+    if not cam_net.parse_rtsp(final_url)["valid"]:
+        raise HTTPException(400, "Format URL RTSP tidak valid (contoh: rtsp://admin:KODE@192.168.1.3:554/h264_stream).")
+
+    updates = {"RTSP_URL": final_url, "RTSP_TRANSPORT": tr}
+    if C.DETECT_RTSP and C.DETECT_RTSP != C.RTSP and old_info["valid"]:
+        d_info = cam_net.parse_rtsp(C.DETECT_RTSP)
+        new_info = cam_net.parse_rtsp(final_url)
+        if d_info["valid"] and d_info["host"] == old_info["host"] and new_info["valid"]:
+            updates["DETECT_RTSP_URL"] = cam_net.build_rtsp_url(C.DETECT_RTSP, new_host=new_info["host"])
+    C.update_env(updates)
+    cam_net.write_diag(
+        "config", bool(probe.get("ok")),
+        "Kamera diperbarui & aktif" if probe.get("ok") else probe.get("error", "URL disimpan, menunggu kamera merespons"),
+        final_url,
+    )
+    return {
+        "ok": True,
+        "verified": bool(probe.get("ok")),
+        "message": "Kamera terverifikasi & langsung aktif!" if probe.get("ok") else (probe.get("error") or "Disimpan, mencoba menghubungkan ulang..."),
+        "masked_url": cam_net.mask_rtsp(final_url),
+        "transport": tr,
     }
 
 
@@ -476,9 +684,8 @@ def list_files(
     if date and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
         raise HTTPException(400)
     if C.IS_VERCEL:
-        tun, bkey = supa.get_cloud_tunnel_info()
-        bkey = bkey or C.bridge_key()
-        if tun and not _is_bridge_request(request):
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
             try:
                 r = httpx.get(
                     f"{tun}/api/list/{kind}",
@@ -500,7 +707,7 @@ def list_files(
                     data["tunnel_active"] = True
                     return data
             except Exception:
-                pass
+                _mark_tunnel_failed(tun)
 
         if kind == "rekaman":
             return {"items": [], "total": 0, "has_more": False, "is_vercel": True, "tunnel_active": False}
@@ -561,11 +768,10 @@ def get_thumb(kind: str, name: str, request: Request, response: Response):
 def live(request: Request, response: Response):
     _authorize_media(request, response, "live.jpg")
     if C.IS_VERCEL:
-        tun, bkey = supa.get_cloud_tunnel_info()
-        bkey = bkey or C.bridge_key()
-        if tun and not _is_bridge_request(request):
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
             try:
-                r = httpx.get(f"{tun}/live.jpg", headers={"X-Bridge-Key": bkey}, timeout=4.0)
+                r = httpx.get(f"{tun}/live.jpg", headers={"X-Bridge-Key": bkey}, timeout=4.5)
                 if r.status_code == 200 and r.content:
                     return Response(
                         content=r.content,
@@ -573,7 +779,7 @@ def live(request: Request, response: Response):
                         headers={"Cache-Control": "no-store", "X-Live-Source": "tunnel"},
                     )
             except Exception:
-                pass
+                _mark_tunnel_failed(tun)
         jpg = supa.fetch_live_bytes()
         if not jpg:
             raise HTTPException(404)
@@ -587,9 +793,8 @@ def live(request: Request, response: Response):
 @app.delete("/api/files/{kind}/{name}")
 def delete_file(kind: str, name: str, request: Request, user: dict = Depends(require_auth)):
     if C.IS_VERCEL:
-        tun, bkey = supa.get_cloud_tunnel_info()
-        bkey = bkey or C.bridge_key()
-        if not tun or _is_bridge_request(request):
+        tun, bkey = _tunnel_bridge_ready(request)
+        if not tun:
             raise HTTPException(503, "Tunnel laptop rumah sedang offline.")
         r = httpx.delete(
             f"{tun}/api/files/{kind}/{urllib.parse.quote(name)}",

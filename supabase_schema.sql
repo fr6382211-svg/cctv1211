@@ -64,3 +64,10 @@ create policy "authenticated_delete_events" on public.events
 drop policy if exists "authenticated_rw_settings" on public.settings;
 create policy "authenticated_rw_settings" on public.settings
   for all to authenticated using (true) with check (true);
+
+-- Kebijakan akses Storage bucket cctv-media untuk user yang sudah login (Vercel cloud fallback)
+drop policy if exists "authenticated_rw_cctv_media" on storage.objects;
+create policy "authenticated_rw_cctv_media" on storage.objects
+  for all to authenticated
+  using (bucket_id = 'cctv-media')
+  with check (bucket_id = 'cctv-media');

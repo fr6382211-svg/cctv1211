@@ -1,10 +1,11 @@
-"""Rekam 24 jam + hapus otomatis + pengawas (watchdog) kalau rekaman macet."""
+"""Rekam 24 jam + hapus otomatis + pengawas (watchdog) & pemulihan IP kamera otomatis."""
 import json
 import re
 import shutil
 import subprocess
 import threading
 import time
+import cam_net
 import config as C
 
 C.need_rtsp()
@@ -31,7 +32,7 @@ def cleanup_once():
             if st is not None and f.is_file() and st.st_mtime < cutoff:
                 try:
                     f.unlink()
-                    print("hapus (lewat retensi):", f.name, flush=True)
+                    print("[perekam] hapus (lewat retensi):", f.name, flush=True)
                 except OSError:
                     pass  # sedang dipakai, coba lagi nanti
 
@@ -53,7 +54,7 @@ def cleanup_once():
                 return
             try:
                 _unlink_with_thumb(sub, p)
-                print("hapus (disk hampir penuh):", p.name, flush=True)
+                print("[perekam] hapus (disk hampir penuh):", p.name, flush=True)
             except OSError:
                 continue
 
@@ -63,8 +64,8 @@ def cleanup_loop():
         try:
             cleanup_once()
         except Exception as e:
-            print("cleanup error:", e, flush=True)
-        time.sleep(1800)
+            print("[perekam] cleanup error:", e, flush=True)
+        time.sleep(300)
 
 
 def newest_rekaman_state():
@@ -76,9 +77,12 @@ def newest_rekaman_state():
     return newest_m, newest_s
 
 
-def write_rec_status(active: bool):
+def write_rec_status(active: bool, error: str = ""):
     try:
-        C.atomic_write(C.DATA / "rec_status.json", json.dumps({"ts": time.time(), "recording": active}).encode())
+        C.atomic_write(
+            C.DATA / "rec_status.json",
+            json.dumps({"ts": time.time(), "recording": active, "error": cam_net.mask_rtsp(error)}).encode("utf-8"),
+        )
     except OSError:
         pass
 
@@ -92,32 +96,85 @@ def _rtsp_timeout_opt() -> list[str]:
         )
         for opt in ("-stimeout", "-timeout"):
             if re.search(rf"^\s*{re.escape(opt)}\b", out, re.M):
-                return [opt, "15000000"]
+                return [opt, "10000000"]
     except Exception:
         pass
     return []
 
 
+def _drain_stderr(pipe, box: dict):
+    try:
+        for line in pipe:
+            s = line.strip()
+            if s:
+                box["last"] = cam_net.mask_rtsp(s)
+    except Exception:
+        pass
+
+
 def record_forever():
     if not shutil.which("ffmpeg"):
         raise SystemExit("FFmpeg tidak ditemukan. Jalankan install.bat terlebih dahulu.")
+    timeout_opt = _rtsp_timeout_opt()
     out = (C.DATA / "rekaman" / "%Y-%m-%d_%H-%M-%S.mp4").as_posix()
-    cmd = [
-        "ffmpeg", "-hide_banner", "-loglevel", "warning",
-        "-rtsp_transport", "tcp", *_rtsp_timeout_opt(), "-i", C.RTSP,
-        "-map", "0:v:0", "-c:v", "copy", "-an",
-        "-f", "segment", "-segment_time", str(C.SEGMENT_SECONDS),
-        "-strftime", "1", "-reset_timestamps", "1", "-segment_format", "mp4",
-        # fragmented MP4: kalau listrik padam, rekaman terakhir tetap bisa diputar
-        "-segment_format_options", "movflags=+frag_keyframe+empty_moov+default_base_moof",
-        out,
-    ]
+    fail_streak = 0
+    last_log_msg = ""
+    last_log_ts = 0.0
+
     while True:
-        print("mulai merekam...", flush=True)
-        p = subprocess.Popen(cmd)
+        C.reload_settings()
+        rtsp_url = C.RTSP
+        info = cam_net.parse_rtsp(rtsp_url)
+        if not info["valid"]:
+            write_rec_status(False, "RTSP_URL belum diatur atau format salah")
+            time.sleep(10)
+            continue
+
+        # Cek TCP cepat sebelum memanggil FFmpeg (hindari spam error -138 setiap 10 detik)
+        if not cam_net.tcp_reachable(info["host"], info["port"], timeout=2.5):
+            fail_streak += 1
+            msg = f"Kamera {info['host']}:{info['port']} tidak merespons (cek listrik/Wi-Fi/IP kamera)"
+            write_rec_status(False, msg)
+            cam_net.write_diag("recorder", False, msg, rtsp_url)
+            now = time.time()
+            if msg != last_log_msg or now - last_log_ts >= 30:
+                print(f"[perekam] {msg}", flush=True)
+                last_log_msg, last_log_ts = msg, now
+            if fail_streak >= 2:
+                healed = cam_net.auto_heal_camera_ip(rtsp_url)
+                if healed:
+                    fail_streak = 0
+                    continue
+            time.sleep(min(20, 5 + fail_streak * 3))
+            continue
+
+        # Pilih transport: default TCP, fallback ke UDP bila mode auto & TCP gagal berulang
+        if C.RTSP_TRANSPORT in ("tcp", "udp"):
+            transport = C.RTSP_TRANSPORT
+        else:
+            transport = "udp" if (fail_streak >= 2 and fail_streak % 2 == 0) else "tcp"
+
+        cmd = [
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "-rtsp_transport", transport, *timeout_opt, "-i", rtsp_url,
+            "-map", "0:v:0", "-c:v", "copy", "-an",
+            "-f", "segment", "-segment_time", str(C.SEGMENT_SECONDS),
+            "-strftime", "1", "-reset_timestamps", "1", "-segment_format", "mp4",
+            # fragmented MP4: kalau listrik padam, rekaman terakhir tetap bisa diputar
+            "-segment_format_options", "movflags=+frag_keyframe+empty_moov+default_base_moof",
+            out,
+        ]
+        print(f"[perekam] Mulai merekam 24 jam ({info['host']}:{info['port']}{info['path']} via {transport.upper()})...", flush=True)
+        err_box = {"last": ""}
+        p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="ignore")
+        threading.Thread(target=_drain_stderr, args=(p.stderr, err_box), daemon=True).start()
+
         started = time.time()
         last_m, last_s = newest_rekaman_state()
         last_progress = started
+        had_progress = False
+        url_changed = False
+
         while p.poll() is None:
             time.sleep(5)
             now = time.time()
@@ -125,19 +182,49 @@ def record_forever():
             if cur_m > last_m or cur_s != last_s:
                 last_m, last_s = cur_m, cur_s
                 last_progress = now
-            stalled = (now - started > 120) and (now - last_progress > 120)
-            write_rec_status(not stalled and (cur_s > 0 or now - started < 30))
+                if not had_progress:
+                    had_progress = True
+                    fail_streak = 0
+                    cam_net.write_diag("recorder", True, f"Merekam 24 jam aktif ({info['host']})", rtsp_url)
+            stalled = (now - started > 90) and (now - last_progress > 90)
+            write_rec_status(not stalled and (had_progress or now - started < 25))
             if stalled:
-                print("rekaman macet, memulai ulang ffmpeg...", flush=True)
+                print("[perekam] Aliran rekaman macet >90 detik, menyambung ulang...", flush=True)
                 p.kill()
                 try:
                     p.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     pass
                 break
-        write_rec_status(False)
-        print("ffmpeg berhenti, coba lagi 10 detik...", flush=True)
-        time.sleep(10)
+            # Muat ulang jika RTSP_URL diganti lewat aplikasi/auto-heal
+            C.reload_settings()
+            if C.RTSP and C.RTSP != rtsp_url:
+                print("[perekam] Alamat kamera diperbarui, beralih ke kamera baru...", flush=True)
+                url_changed = True
+                p.terminate()
+                try:
+                    p.wait(timeout=6)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                break
+
+        if url_changed:
+            fail_streak = 0
+            continue
+
+        if had_progress:
+            fail_streak = 0
+            wait_s = 5
+            reason = err_box["last"] or "Aliran kamera terputus sementara"
+        else:
+            fail_streak += 1
+            wait_s = min(20, 5 + fail_streak * 3)
+            reason = err_box["last"] or "Gagal membuka aliran RTSP kamera"
+            cam_net.write_diag("recorder", False, reason, rtsp_url)
+
+        write_rec_status(False, reason)
+        print(f"[perekam] Berhenti ({reason}). Coba lagi dalam {wait_s} detik...", flush=True)
+        time.sleep(wait_s)
 
 
 if __name__ == "__main__":

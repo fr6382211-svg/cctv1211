@@ -1,7 +1,7 @@
 """Deteksi multi-objek (orang, hewan, kendaraan), warna pakaian/kendaraan, aturan mencurigakan,
 simpan foto/klip lokal, sinkronisasi ke SQLite + Supabase, analisis Gemini Vision, dan Telegram."""
 import os
-os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
+os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|stimeout;8000000|rw_timeout;12000000")
 import collections
 import json
 import queue
@@ -9,11 +9,11 @@ import shutil
 import subprocess
 import threading
 import time
-import urllib.request
 import uuid
 from datetime import datetime
 import cv2
 import ai_vision as ai
+import cam_net
 import config as C
 import supa
 import tg_bot
@@ -28,7 +28,7 @@ _sync_q: queue.Queue = queue.Queue()
 _ai_q: queue.Queue = queue.Queue()
 S = {
     "small": None, "full": None, "person_time": 0.0, "person_uid": "",
-    "recording": False, "last_frame": time.time(),
+    "recording": False, "last_frame": time.time(), "connecting": True, "active_url": "",
 }
 
 
@@ -52,6 +52,23 @@ def write_status(stream_ok, fps):
             "ts": time.time(), "stream": stream_ok, "fps": round(fps, 1),
             "recording": rec, "last_person": lp}).encode())
     except OSError:
+        pass
+
+
+def push_heartbeat(stream_ok: bool, fps: float):
+    try:
+        now = time.time()
+        du = shutil.disk_usage(DATA)
+        rec_24h = False
+        try:
+            rs = json.loads((DATA / "rec_status.json").read_text(encoding="utf-8"))
+            rec_24h = (now - rs.get("ts", 0) < 25) and bool(rs.get("recording"))
+        except Exception:
+            pass
+        supa.upsert_camera_heartbeat(
+            stream_ok, rec_24h, True, fps, round(du.free / 1e9, 1), round(du.total / 1e9, 1)
+        )
+    except Exception:
         pass
 
 
@@ -96,7 +113,7 @@ def telegram_photo(img, caption):
         if ok:
             tg_bot.send_photo_bytes(jpg.tobytes(), caption)
     except Exception as e:
-        print("telegram gagal:", e, flush=True)
+        print("[detektor] telegram gagal:", e, flush=True)
 
 
 def to_h264(src, thumb_path=None, clip_uid=""):
@@ -110,7 +127,7 @@ def to_h264(src, thumb_path=None, clip_uid=""):
              if os.name == "nt"
              else subprocess.run(["nice", "-n", "19"] + cmd, stderr=subprocess.PIPE, text=True))
     except Exception as e:
-        print("konversi klip gagal:", e, flush=True)
+        print("[detektor] konversi klip gagal:", e, flush=True)
         return
     if r.returncode == 0 and tmp.is_file():
         src.unlink(missing_ok=True)
@@ -122,7 +139,7 @@ def to_h264(src, thumb_path=None, clip_uid=""):
         tmp.unlink(missing_ok=True)
         if thumb_path is not None:
             thumb_path.unlink(missing_ok=True)
-        print("ffmpeg gagal konversi klip:", (r.stderr or "").strip(), flush=True)
+        print("[detektor] ffmpeg gagal konversi klip:", (r.stderr or "").strip(), flush=True)
 
 
 def convert_worker():
@@ -150,7 +167,7 @@ def sync_worker():
             elif kind == "live":
                 supa.upload_bytes(job[1], "live/latest.jpg", "image/jpeg")
         except Exception as e:
-            print("sync worker error:", e, flush=True)
+            print("[detektor] sync worker error:", e, flush=True)
         finally:
             _sync_q.task_done()
 
@@ -170,7 +187,7 @@ def ai_worker():
                 age_range = res.get("age_range", "")
                 _sync_q.put(("ai", uid, summary, age_range))
         except Exception as e:
-            print("ai worker error:", e, flush=True)
+            print("[detektor] ai worker error:", e, flush=True)
         finally:
             _ai_q.task_done()
 
@@ -322,7 +339,7 @@ def detect_loop(model):
                 "local_photo": photo_name,
                 "upload_photo": upload_photo,
             }))
-            print(f"deteksi [{primary['label']}]{' MENCURIGAKAN' if any_suspicious else ''}: {stamp}", flush=True)
+            print(f"[detektor] deteksi [{primary['label']}]{' MENCURIGAKAN' if any_suspicious else ''}: {stamp}", flush=True)
 
             if has_person or any_suspicious:
                 with _lock:
@@ -355,30 +372,104 @@ def detect_loop(model):
 
 def watchdog():
     while True:
-        time.sleep(10)
+        time.sleep(15)
         with _lock:
             lf = S["last_frame"]
-        if time.time() - lf > 60:
-            print("tidak ada frame 60 detik, restart detektor...", flush=True)
+            connecting = S["connecting"]
+        if not connecting and time.time() - lf > 90:
+            print("[detektor] Aliran frame macet >90 detik, memulai ulang detektor...", flush=True)
             os._exit(1)
 
 
-def open_cap():
+def _make_capture(url: str, transport: str):
+    os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = f"rtsp_transport;{transport}|stimeout;8000000|rw_timeout;12000000"
     open_prop = getattr(cv2, "CAP_PROP_OPEN_TIMEOUT_MSEC", None)
     read_prop = getattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC", None)
+    params = []
+    if open_prop is not None:
+        params.extend([open_prop, 8000])
+    if read_prop is not None:
+        params.extend([read_prop, 12000])
+    if params:
+        try:
+            return cv2.VideoCapture(url, cv2.CAP_FFMPEG, params)
+        except TypeError:
+            pass
+    cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
+    if open_prop is not None:
+        cap.set(open_prop, 8000)
+    if read_prop is not None:
+        cap.set(read_prop, 12000)
+    return cap
+
+
+def open_cap():
+    fail_streak = 0
+    last_log_msg = ""
+    last_log_ts = 0.0
+    with _lock:
+        S["connecting"] = True
+
     while True:
-        cap = cv2.VideoCapture(C.DETECT_RTSP, cv2.CAP_FFMPEG)
-        if open_prop is not None:
-            cap.set(open_prop, 10000)
-        if read_prop is not None:
-            cap.set(read_prop, 15000)
+        C.reload_settings()
+        url = C.DETECT_RTSP or C.RTSP
+        info = cam_net.parse_rtsp(url)
+        if not info["valid"]:
+            write_status(False, 0)
+            push_heartbeat(False, 0.0)
+            time.sleep(8)
+            continue
+
+        # Cek TCP cepat agar tidak menunggu 30 detik timeout OpenCV jika kamera offline
+        if not cam_net.tcp_reachable(info["host"], info["port"], timeout=2.5):
+            fail_streak += 1
+            msg = f"Kamera {info['host']}:{info['port']} tidak merespons (menunggu kamera online)"
+            write_status(False, 0)
+            push_heartbeat(False, 0.0)
+            cam_net.write_diag("detector", False, msg, url)
+            now = time.time()
+            if msg != last_log_msg or now - last_log_ts >= 30:
+                print(f"[detektor] {msg}", flush=True)
+                last_log_msg, last_log_ts = msg, now
+            if fail_streak >= 2:
+                healed = cam_net.auto_heal_camera_ip(url)
+                if healed:
+                    fail_streak = 0
+                    continue
+            with _lock:
+                S["last_frame"] = time.time()
+            time.sleep(min(18, 5 + fail_streak * 3))
+            continue
+
+        if C.RTSP_TRANSPORT in ("tcp", "udp"):
+            transport = C.RTSP_TRANSPORT
+        else:
+            transport = "udp" if (fail_streak >= 2 and fail_streak % 2 == 0) else "tcp"
+
+        # Jika stream utama menolak koneksi kedua saat recorder aktif, coba sub-stream EZVIZ
+        cand_url = url
+        if fail_streak >= 3 and fail_streak % 3 == 0 and info["path"] in ("/h264_stream", "/h264/ch1/main/av_stream"):
+            cand_url = cam_net.build_rtsp_url(url, new_path="/h264/ch1/sub/av_stream")
+
+        cap = _make_capture(cand_url, transport)
         if cap.isOpened():
+            with _lock:
+                S["connecting"] = False
+                S["active_url"] = url
+                S["last_frame"] = time.time()
+            cam_net.write_diag("detector", True, f"Kamera terhubung ({info['host']} via {transport.upper()})", cand_url)
             return cap
-        print("gagal buka stream, coba lagi 10 detik...", flush=True)
+
+        cap.release()
+        fail_streak += 1
+        msg = f"Gagal membuka stream {info['host']}:{info['port']} via {transport.upper()}"
+        cam_net.write_diag("detector", False, msg, cand_url)
+        print(f"[detektor] {msg}, coba lagi...", flush=True)
         write_status(False, 0)
+        push_heartbeat(False, 0.0)
         with _lock:
             S["last_frame"] = time.time()
-        time.sleep(10)
+        time.sleep(min(15, 5 + fail_streak * 2))
 
 
 def _current_full_frame():
@@ -405,26 +496,39 @@ def main():
     buf = collections.deque(maxlen=max(1, int(C.PRE_SECONDS * 30)))
     writer = raw_path = thumb_path = None
     clip_uid = ""
-    clip_end = clip_start = handled = last_live = last_cloud_live = prev_frame_ts = 0.0
-    print(f"detektor jalan (fps~{fps_ema:.0f}, kelas={C.DETECT_CLASSES}, imgsz={C.YOLO_IMGSZ})", flush=True)
+    clip_end = clip_start = handled = last_live = last_cloud_live = prev_frame_ts = last_url_chk = 0.0
+    print(f"[detektor] jalan (fps~{fps_ema:.0f}, kelas={C.DETECT_CLASSES}, imgsz={C.YOLO_IMGSZ})", flush=True)
 
     while True:
         ok, frame = cap.read()
-        if not ok or frame is None:
-            print("stream putus, sambung ulang...", flush=True)
+        now_chk = time.time()
+        url_swapped = False
+        if now_chk - last_url_chk >= 6.0:
+            last_url_chk = now_chk
+            with _lock:
+                cur_active = S["active_url"]
+            if C.DETECT_RTSP and cur_active and C.DETECT_RTSP != cur_active:
+                print("[detektor] Alamat kamera berubah, beralih ke kamera baru...", flush=True)
+                url_swapped = True
+
+        if not ok or frame is None or url_swapped:
+            if not url_swapped:
+                print("[detektor] stream putus, menyambung ulang...", flush=True)
             cap.release()
             with _lock:
                 S["small"] = S["full"] = None
                 S["recording"] = False
+                S["connecting"] = True
             buf.clear()
             prev_frame_ts = 0.0
             write_status(False, fps_ema)
+            push_heartbeat(False, 0.0)
             if writer is not None:
                 writer.release()
                 writer = None
                 _conv_q.put((raw_path, thumb_path, clip_uid))
                 clip_uid = ""
-            time.sleep(5)
+            time.sleep(1 if url_swapped else 4)
             cap = open_cap()
             continue
 
@@ -465,17 +569,7 @@ def main():
             except OSError:
                 pass
             write_status(True, fps_ema)
-            try:
-                du = shutil.disk_usage(DATA)
-                rec_24h = False
-                try:
-                    rs = json.loads((DATA / "rec_status.json").read_text())
-                    rec_24h = (now - rs.get("ts", 0) < 25) and bool(rs.get("recording"))
-                except Exception:
-                    pass
-                supa.upsert_camera_heartbeat(True, rec_24h, True, fps_ema, round(du.free / 1e9, 1), round(du.total / 1e9, 1))
-            except Exception:
-                pass
+            push_heartbeat(True, fps_ema)
 
         if pt > handled:
             handled = pt
@@ -495,11 +589,11 @@ def main():
                     clip_start = now
                     with _lock:
                         S["recording"] = True
-                    print("mulai klip:", stamp, flush=True)
+                    print("[detektor] mulai klip:", stamp, flush=True)
                 else:
                     w_cand.release()
                     clip_uid = ""
-                    print("gagal membuka VideoWriter untuk klip", flush=True)
+                    print("[detektor] gagal membuka VideoWriter untuk klip", flush=True)
             if writer is not None:
                 clip_end = min(pt + C.POST_SECONDS, clip_start + C.MAX_CLIP_SECONDS)
 
@@ -513,7 +607,7 @@ def main():
                     S["recording"] = False
                 _conv_q.put((raw_path, thumb_path, clip_uid))
                 clip_uid = ""
-                print("klip selesai", flush=True)
+                print("[detektor] klip selesai", flush=True)
 
 
 if __name__ == "__main__":

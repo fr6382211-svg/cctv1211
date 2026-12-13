@@ -168,11 +168,13 @@ def reload_settings():
     GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     GEMINI_COOLDOWN = max(5.0, _f("GEMINI_COOLDOWN", 45))
 
-    global ENABLE_TUNNEL, CLOUDFLARE_TUNNEL_TOKEN, PUBLIC_TUNNEL_URL, INSTANT_ALARM
+    global ENABLE_TUNNEL, CLOUDFLARE_TUNNEL_TOKEN, PUBLIC_TUNNEL_URL, INSTANT_ALARM, RTSP_TRANSPORT
     ENABLE_TUNNEL = os.getenv("ENABLE_TUNNEL", "1").strip().lower() not in ("0", "false", "off")
     CLOUDFLARE_TUNNEL_TOKEN = os.getenv("CLOUDFLARE_TUNNEL_TOKEN", "").strip()
     PUBLIC_TUNNEL_URL = os.getenv("PUBLIC_TUNNEL_URL", "").strip().rstrip("/")
     INSTANT_ALARM = os.getenv("INSTANT_ALARM", "0").strip() == "1"
+    rt_tr = os.getenv("RTSP_TRANSPORT", "auto").strip().lower()
+    RTSP_TRANSPORT = rt_tr if rt_tr in ("auto", "tcp", "udp") else "auto"
 
     for _s in SUBDIRS:
         try:
@@ -185,6 +187,7 @@ ENABLE_TUNNEL = True
 CLOUDFLARE_TUNNEL_TOKEN = ""
 PUBLIC_TUNNEL_URL = ""
 INSTANT_ALARM = False
+RTSP_TRANSPORT = "auto"
 reload_settings()
 
 

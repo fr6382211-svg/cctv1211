@@ -194,6 +194,13 @@ def analyze_with_gemini(jpg_bytes: bytes, context_note: str) -> dict | None:
         raw = (interaction.output_text or "").strip()
         if not raw:
             return None
+        if raw.startswith("```"):
+            lines = raw.splitlines()
+            if lines and lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            raw = "\n".join(lines).strip()
         return json.loads(raw)
     except Exception as e:
         print("gemini vision gagal:", e, flush=True)

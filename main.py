@@ -13,8 +13,26 @@ import config as C
 SERVICES = {
     "recorder": [sys.executable, "recorder.py"],
     "detector": [sys.executable, "detector.py"],
-    "website": [sys.executable, "-m", "uvicorn", "server:app", "--host", "0.0.0.0", "--port", str(C.WEB_PORT)],
+    "website": [
+        sys.executable, "-m", "uvicorn", "server:app",
+        "--host", "0.0.0.0", "--port", str(C.WEB_PORT),
+        "--no-use-colors", "--log-level", "warning",
+    ],
 }
+
+
+def _enable_windows_ansi():
+    """Aktifkan dukungan warna ANSI di terminal Windows 10/11 agar tidak muncul kode mentah."""
+    if os.name != "nt":
+        return
+    try:
+        k32 = ctypes.windll.kernel32
+        h = k32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+        mode = wintypes.DWORD()
+        if k32.GetConsoleMode(h, ctypes.byref(mode)):
+            k32.SetConsoleMode(h, mode.value | 0x0004)
+    except Exception:
+        pass
 
 
 def _create_windows_job():
@@ -145,6 +163,7 @@ def _print_urls(port: int):
 
 
 if __name__ == "__main__":
+    _enable_windows_ansi()
     if not shutil.which("ffmpeg"):
         raise SystemExit("FFmpeg tidak ditemukan! Klik dua kali install.bat (saat ada internet) untuk memasang FFmpeg otomatis.")
 
@@ -165,7 +184,8 @@ if __name__ == "__main__":
     pid_file = C.DATA / "main.pid"
     pid_file.write_text(str(os.getpid()))
 
-    SERVICES["website"][-1] = str(active_port)
+    wcmd = SERVICES["website"]
+    wcmd[wcmd.index("--port") + 1] = str(active_port)
     if C.ENABLE_TUNNEL:
         SERVICES["tunnel"] = [sys.executable, "tunnel.py", str(active_port)]
     _print_urls(active_port)
