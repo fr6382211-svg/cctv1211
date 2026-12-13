@@ -1,0 +1,3 @@
+ultralytics
+opencv-python
+google-genai>=2.25.0

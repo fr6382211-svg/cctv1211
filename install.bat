@@ -91,11 +91,18 @@ if errorlevel 1 (
 )
 
 :pip_reqs
-echo       - Mengunduh ultralytics, opencv, fastapi, uvicorn...
+echo       - Mengunduh paket web, auth, dan AI lokal...
 "%VPY%" -m pip install -r requirements.txt >> "%LOG%" 2>&1
 if errorlevel 1 (
     echo [GAGAL] Gagal memasang paket di requirements.txt. Cek install_log.txt.
     goto :fail
+)
+if exist "requirements-local.txt" (
+    "%VPY%" -m pip install -r requirements-local.txt >> "%LOG%" 2>&1
+    if errorlevel 1 (
+        echo [GAGAL] Gagal memasang paket di requirements-local.txt. Cek install_log.txt.
+        goto :fail
+    )
 )
 
 call :check_ffmpeg

@@ -6,6 +6,7 @@ import sqlite3
 import threading
 import time
 import urllib.parse
+from datetime import datetime, timedelta
 import httpx
 import config as C
 
@@ -13,7 +14,9 @@ _db_lock = threading.Lock()
 _jwt_cache: dict[str, tuple[float, dict]] = {}
 _jwk_client = {"url": "", "client": None}
 _schema_state = {"ok": None, "bucket_ok": None, "err": ""}
+_admin_cache = {"t": 0.0, "email": ""}
 _last_cam_push = 0.0
+_last_cfg_sync = ""
 
 
 def _conn() -> sqlite3.Connection:
@@ -53,7 +56,8 @@ def init_local_db():
             c.execute("CREATE INDEX IF NOT EXISTS idx_ev_cat ON events(category)")
 
 
-init_local_db()
+if not C.IS_VERCEL:
+    init_local_db()
 
 
 def _http() -> httpx.Client:
@@ -97,11 +101,10 @@ def ensure_bucket() -> bool:
         return False
 
 
-def upload_media(local_path: pathlib.Path, remote_path: str, content_type: str) -> str:
-    if not (C.has_supabase() and local_path.is_file() and ensure_bucket()):
+def upload_bytes(data: bytes, remote_path: str, content_type: str) -> str:
+    if not (C.has_supabase() and data and ensure_bucket()):
         return ""
     try:
-        data = local_path.read_bytes()
         url = f"{C.SUPABASE_URL}/storage/v1/object/{C.SUPABASE_BUCKET}/{remote_path}"
         with httpx.Client(timeout=30.0) as cl:
             r = cl.post(url, headers=_admin_headers({"Content-Type": content_type, "x-upsert": "true"}), content=data)
@@ -111,6 +114,26 @@ def upload_media(local_path: pathlib.Path, remote_path: str, content_type: str) 
     except Exception as e:
         print("supabase upload error:", e, flush=True)
     return ""
+
+
+def upload_media(local_path: pathlib.Path, remote_path: str, content_type: str) -> str:
+    if not local_path.is_file():
+        return ""
+    return upload_bytes(local_path.read_bytes(), remote_path, content_type)
+
+
+def fetch_live_bytes() -> bytes | None:
+    if not C.has_supabase():
+        return None
+    try:
+        url = f"{C.SUPABASE_URL}/storage/v1/object/{C.SUPABASE_BUCKET}/live/latest.jpg"
+        with _http() as cl:
+            r = cl.get(url, headers=_admin_headers())
+            if r.status_code == 200 and r.content:
+                return r.content
+    except Exception:
+        pass
+    return None
 
 
 def signed_urls(paths: list[str], expires_in: int = 3600) -> dict[str, str]:
@@ -220,19 +243,22 @@ def record_event(
     }
     synced = 1 if _sync_row_to_supabase(row) else 0
     row["synced"] = synced
-    with _db_lock:
-        with _conn() as c:
-            c.execute("""
-                INSERT OR REPLACE INTO events
-                (local_uid,camera_id,detected_at,category,label,confidence,colors_json,suspicious,reasons_json,
-                 est_height_cm,ai_summary,ai_age_range,photo_path,clip_path,local_photo,local_clip,synced)
-                VALUES (:local_uid,:camera_id,:detected_at,:category,:label,:confidence,:colors_json,:suspicious,:reasons_json,
-                        :est_height_cm,:ai_summary,:ai_age_range,:photo_path,:clip_path,:local_photo,:local_clip,:synced)
-            """, row)
+    if not C.IS_VERCEL:
+        with _db_lock:
+            with _conn() as c:
+                c.execute("""
+                    INSERT OR REPLACE INTO events
+                    (local_uid,camera_id,detected_at,category,label,confidence,colors_json,suspicious,reasons_json,
+                     est_height_cm,ai_summary,ai_age_range,photo_path,clip_path,local_photo,local_clip,synced)
+                    VALUES (:local_uid,:camera_id,:detected_at,:category,:label,:confidence,:colors_json,:suspicious,:reasons_json,
+                            :est_height_cm,:ai_summary,:ai_age_range,:photo_path,:clip_path,:local_photo,:local_clip,:synced)
+                """, row)
     return local_uid
 
 
 def update_event_ai(local_uid: str, ai_summary: str, ai_age_range: str):
+    if C.IS_VERCEL:
+        return
     with _db_lock:
         with _conn() as c:
             c.execute("UPDATE events SET ai_summary=?, ai_age_range=?, synced=0 WHERE local_uid=?",
@@ -245,6 +271,8 @@ def update_event_ai(local_uid: str, ai_summary: str, ai_age_range: str):
 
 
 def update_event_clip(local_uid: str, clip_name: str, upload_clip: bool = True):
+    if C.IS_VERCEL:
+        return
     clip_remote = ""
     if upload_clip and clip_name:
         p = C.DATA / "klip" / clip_name
@@ -260,7 +288,69 @@ def update_event_clip(local_uid: str, clip_name: str, upload_clip: bool = True):
                 c.execute("UPDATE events SET synced=1 WHERE local_uid=?", (local_uid,))
 
 
+def query_cloud_events(category: str = "", suspicious_only: bool = False, date: str = "", offset: int = 0, limit: int = 50, require_media: str = ""):
+    if not C.has_supabase():
+        return {"items": [], "total": 0, "has_more": False}
+    params = [("order", "detected_at.desc"), ("limit", str(limit)), ("offset", str(offset))]
+    if category in ("person", "animal", "vehicle"):
+        params.append(("category", f"eq.{category}"))
+    if suspicious_only:
+        params.append(("suspicious", "eq.true"))
+    if require_media == "photo":
+        params.append(("photo_path", "neq."))
+    elif require_media == "clip":
+        params.append(("clip_path", "neq."))
+    if date:
+        dt0 = datetime.strptime(date, "%Y-%m-%d")
+        dt1 = dt0 + timedelta(days=1)
+        params.append(("detected_at", f"gte.{dt0.strftime('%Y-%m-%d')}T00:00:00+07:00"))
+        params.append(("detected_at", f"lt.{dt1.strftime('%Y-%m-%d')}T00:00:00+07:00"))
+    try:
+        with _http() as cl:
+            r = cl.get(
+                f"{C.SUPABASE_URL}/rest/v1/events",
+                headers=_rest_headers({"Prefer": "count=exact"}),
+                params=params,
+            )
+        if r.status_code != 200:
+            return {"items": [], "total": 0, "has_more": False}
+        rows = r.json()
+        cr = r.headers.get("content-range", "")
+        total = int(cr.split("/")[-1]) if "/" in cr and cr.split("/")[-1].isdigit() else len(rows)
+    except Exception:
+        return {"items": [], "total": 0, "has_more": False}
+
+    need_sign = [p for row in rows for p in (row.get("photo_path"), row.get("clip_path")) if p]
+    signed = signed_urls(need_sign) if need_sign else {}
+    items = []
+    for d in rows:
+        items.append({
+            "uid": d.get("local_uid", ""),
+            "detected_at": d.get("detected_at", ""),
+            "category": d.get("category", "person"),
+            "label": d.get("label", "Orang"),
+            "confidence": d.get("confidence", 0.0),
+            "colors": d.get("colors") or [],
+            "suspicious": bool(d.get("suspicious")),
+            "reasons": d.get("suspicious_reasons") or [],
+            "est_height_cm": d.get("est_height_cm"),
+            "ai_summary": d.get("ai_summary", ""),
+            "ai_age_range": d.get("ai_age_range", ""),
+            "local_photo": d.get("local_photo", ""),
+            "local_clip": d.get("local_clip", ""),
+            "photo_path": d.get("photo_path", ""),
+            "clip_path": d.get("clip_path", ""),
+            "photo_url": signed.get(d.get("photo_path", ""), ""),
+            "clip_url": signed.get(d.get("clip_path", ""), ""),
+            "synced": True,
+        })
+    return {"items": items, "total": total, "has_more": offset + len(items) < total}
+
+
 def query_events(category: str = "", suspicious_only: bool = False, date: str = "", offset: int = 0, limit: int = 50):
+    if C.IS_VERCEL and C.has_supabase():
+        return query_cloud_events(category=category, suspicious_only=suspicious_only, date=date, offset=offset, limit=limit)
+
     where, params = [], []
     if category in ("person", "animal", "vehicle"):
         where.append("category=?")
@@ -317,20 +407,30 @@ def query_events(category: str = "", suspicious_only: bool = False, date: str = 
 
 
 def delete_event(local_uid: str):
-    with _db_lock:
-        with _conn() as c:
-            r = c.execute("SELECT photo_path, clip_path FROM events WHERE local_uid=?", (local_uid,)).fetchone()
-            c.execute("DELETE FROM events WHERE local_uid=?", (local_uid,))
+    r_paths = []
+    if not C.IS_VERCEL:
+        with _db_lock:
+            with _conn() as c:
+                r = c.execute("SELECT photo_path, clip_path FROM events WHERE local_uid=?", (local_uid,)).fetchone()
+                if r:
+                    r_paths = [p for p in (r["photo_path"], r["clip_path"]) if p]
+                c.execute("DELETE FROM events WHERE local_uid=?", (local_uid,))
     if C.has_supabase():
         try:
             with _http() as cl:
+                if not r_paths:
+                    gr = cl.get(
+                        f"{C.SUPABASE_URL}/rest/v1/events?local_uid=eq.{urllib.parse.quote(local_uid)}&select=photo_path,clip_path",
+                        headers=_rest_headers(),
+                    )
+                    if gr.status_code == 200 and gr.json():
+                        row = gr.json()[0]
+                        r_paths = [p for p in (row.get("photo_path"), row.get("clip_path")) if p]
                 cl.delete(f"{C.SUPABASE_URL}/rest/v1/events?local_uid=eq.{urllib.parse.quote(local_uid)}",
                           headers=_rest_headers())
-                if r:
-                    paths = [p for p in (r["photo_path"], r["clip_path"]) if p]
-                    if paths:
-                        cl.request("DELETE", f"{C.SUPABASE_URL}/storage/v1/object/{C.SUPABASE_BUCKET}",
-                                   headers=_admin_headers({"Content-Type": "application/json"}), json={"prefixes": paths})
+                if r_paths:
+                    cl.request("DELETE", f"{C.SUPABASE_URL}/storage/v1/object/{C.SUPABASE_BUCKET}",
+                               headers=_admin_headers({"Content-Type": "application/json"}), json={"prefixes": r_paths})
         except Exception:
             pass
 
@@ -363,6 +463,22 @@ def upsert_camera_heartbeat(stream_ok: bool, recording: bool, detector_ok: bool,
         _schema_state["err"] = str(e)
 
 
+def get_cloud_camera() -> dict | None:
+    if not C.has_supabase():
+        return None
+    try:
+        with _http() as cl:
+            r = cl.get(
+                f"{C.SUPABASE_URL}/rest/v1/cameras?id=eq.{urllib.parse.quote(C.CAMERA_ID)}&limit=1",
+                headers=_rest_headers(),
+            )
+            if r.status_code == 200 and r.json():
+                return r.json()[0]
+    except Exception:
+        pass
+    return None
+
+
 def sync_settings_cloud(cfg: dict):
     if not C.has_supabase():
         return
@@ -376,6 +492,43 @@ def sync_settings_cloud(cfg: dict):
             )
     except Exception:
         pass
+
+
+def get_cloud_settings() -> tuple[dict | None, str]:
+    if not C.has_supabase():
+        return None, ""
+    try:
+        with _http() as cl:
+            r = cl.get(
+                f"{C.SUPABASE_URL}/rest/v1/settings?camera_id=eq.{urllib.parse.quote(C.CAMERA_ID)}&limit=1",
+                headers=_rest_headers(),
+            )
+            if r.status_code == 200 and r.json():
+                row = r.json()[0]
+                return row.get("config") or {}, row.get("updated_at") or ""
+    except Exception:
+        pass
+    return None, ""
+
+
+def pull_cloud_settings() -> bool:
+    """Sinkronkan pengaturan terbaru dari Supabase (jika diubah lewat Vercel) ke .env lokal."""
+    global _last_cfg_sync
+    cfg, updated_at = get_cloud_settings()
+    if not cfg or not updated_at or updated_at == _last_cfg_sync:
+        return False
+    _last_cfg_sync = updated_at
+    allowed_keys = {
+        "DETECT_CLASSES", "ROI", "DANGER_ROI", "HEIGHT_REF",
+        "SUSPICIOUS_START", "SUSPICIOUS_END", "LOITER_SECONDS",
+        "GEMINI_MODEL", "RETENTION_DAYS", "MIN_FREE_GB",
+        "TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID",
+    }
+    updates = {k: str(v) for k, v in cfg.items() if k in allowed_keys}
+    if updates:
+        C.update_env(updates)
+        return True
+    return False
 
 
 def supabase_status() -> dict:
@@ -401,21 +554,36 @@ def supabase_status() -> dict:
 
 
 # ---------- Supabase Auth ----------
-def _auth_user_count() -> int:
+def _auth_users() -> list[dict]:
     if not C.has_supabase():
-        return 0
+        return []
     try:
         with _http() as cl:
             r = cl.get(f"{C.SUPABASE_URL}/auth/v1/admin/users?page=1&per_page=5", headers=_admin_headers())
             if r.status_code == 200:
-                return len(r.json().get("users", []))
+                return r.json().get("users", [])
     except Exception:
         pass
-    return 0
+    return []
+
+
+def _allowed_admin_email() -> str:
+    if C.ADMIN_EMAIL:
+        return C.ADMIN_EMAIL
+    now = time.time()
+    if now - _admin_cache["t"] < 60 and _admin_cache["email"]:
+        return _admin_cache["email"]
+    users = _auth_users()
+    if users:
+        em = (users[0].get("email") or "").strip().lower()
+        if em:
+            _admin_cache.update(t=now, email=em)
+            return em
+    return ""
 
 
 def needs_admin_bootstrap() -> bool:
-    return C.has_supabase() and not C.ADMIN_EMAIL and _auth_user_count() == 0
+    return C.has_supabase() and not C.ADMIN_EMAIL and len(_auth_users()) == 0
 
 
 def bootstrap_admin(email: str, password: str) -> dict:
@@ -435,12 +603,14 @@ def bootstrap_admin(email: str, password: str) -> dict:
         if r.status_code not in (200, 201):
             raise ValueError(r.json().get("msg") or r.json().get("message") or "Gagal membuat akun admin.")
     C.update_env({"ADMIN_EMAIL": email})
+    _admin_cache.update(t=time.time(), email=email)
     return sign_in(email, password)
 
 
 def sign_in(email: str, password: str) -> dict:
     email = email.strip().lower()
-    if C.ADMIN_EMAIL and email != C.ADMIN_EMAIL:
+    owner = _allowed_admin_email()
+    if owner and email != owner:
         raise PermissionError("Email ini tidak terdaftar sebagai pemilik CCTV.")
     with _http() as cl:
         r = cl.post(
@@ -507,7 +677,8 @@ def verify_jwt(token: str) -> dict | None:
     if not claims:
         return None
     email = (claims.get("email") or "").lower()
-    if C.ADMIN_EMAIL and email != C.ADMIN_EMAIL:
+    owner = _allowed_admin_email()
+    if owner and email != owner:
         return None
     exp = min(float(claims.get("exp") or now + 60), now + 60)
     _jwt_cache[key] = (exp, claims)

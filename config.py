@@ -100,6 +100,7 @@ def _resolve_data_dir(raw: str) -> pathlib.Path:
 
 
 SUBDIRS = ("rekaman", "foto", "klip", "thumb")
+IS_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
 
 
 def reload_settings():
@@ -113,12 +114,14 @@ def reload_settings():
     global SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SECRET_KEY, SUPABASE_JWKS_URL, SUPABASE_BUCKET
     global GEMINI_API_KEY, GEMINI_MODEL, GEMINI_COOLDOWN
 
-    load_dotenv(ENV_PATH, override=True)
+    if ENV_PATH.is_file():
+        load_dotenv(ENV_PATH, override=True)
 
     RTSP = os.getenv("RTSP_URL", "").strip()
     DETECT_RTSP = os.getenv("DETECT_RTSP_URL", "").strip() or RTSP
     CAMERA_ID = os.getenv("CAMERA_ID", "kamera-utama").strip() or "kamera-utama"
-    DATA = _resolve_data_dir(os.getenv("DATA_DIR", "./data"))
+    default_dir = "/tmp/cctv_data" if IS_VERCEL else "./data"
+    DATA = _resolve_data_dir(os.getenv("DATA_DIR", default_dir))
 
     RETENTION_DAYS = max(1, _i("RETENTION_DAYS", 7))
     MIN_FREE_GB = max(0.5, _f("MIN_FREE_GB", 5))
@@ -164,7 +167,10 @@ def reload_settings():
     GEMINI_COOLDOWN = max(5.0, _f("GEMINI_COOLDOWN", 45))
 
     for _s in SUBDIRS:
-        (DATA / _s).mkdir(parents=True, exist_ok=True)
+        try:
+            (DATA / _s).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
 
 
 reload_settings()
@@ -198,24 +204,28 @@ def atomic_write(path: pathlib.Path, data: bytes):
 
 def update_env(values: dict[str, str]):
     """Perbarui nilai di .env dengan aman dan muat ulang pengaturan."""
-    template = ENV_PATH if ENV_PATH.is_file() else (BASE_DIR / ".env.example")
-    lines = template.read_text(encoding="utf-8").splitlines() if template.is_file() else []
     cleaned = {k: str(v).replace("\r", "").replace("\n", "").strip() for k, v in values.items()}
-    seen = set()
-    out = []
-    for line in lines:
-        m = re.match(r"^\s*#?\s*([A-Z0-9_]+)\s*=", line)
-        if m and m.group(1) in cleaned:
-            key = m.group(1)
-            seen.add(key)
-            val = cleaned[key]
-            out.append(f"{key}={val}" if val != "" or key in ("DANGER_ROI", "HEIGHT_REF", "ADMIN_EMAIL") else f"# {key}=")
-        else:
-            out.append(line)
-    for key, val in cleaned.items():
-        if key not in seen and val != "":
-            out.append(f"{key}={val}")
-    atomic_write(ENV_PATH, ("\n".join(out) + "\n").encode("utf-8"))
+    if not IS_VERCEL:
+        try:
+            template = ENV_PATH if ENV_PATH.is_file() else (BASE_DIR / ".env.example")
+            lines = template.read_text(encoding="utf-8").splitlines() if template.is_file() else []
+            seen = set()
+            out = []
+            for line in lines:
+                m = re.match(r"^\s*#?\s*([A-Z0-9_]+)\s*=", line)
+                if m and m.group(1) in cleaned:
+                    key = m.group(1)
+                    seen.add(key)
+                    val = cleaned[key]
+                    out.append(f"{key}={val}" if val != "" or key in ("DANGER_ROI", "HEIGHT_REF", "ADMIN_EMAIL") else f"# {key}=")
+                else:
+                    out.append(line)
+            for key, val in cleaned.items():
+                if key not in seen and val != "":
+                    out.append(f"{key}={val}")
+            atomic_write(ENV_PATH, ("\n".join(out) + "\n").encode("utf-8"))
+        except OSError:
+            pass
     for key, val in cleaned.items():
         os.environ[key] = val
     reload_settings()

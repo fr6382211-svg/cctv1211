@@ -1,0 +1,15 @@
+*.bat
+detector.py
+recorder.py
+cek_kamera.py
+setup_web.py
+ai_vision.py
+requirements-local.txt
+supabase_schema.sql
+README.md
+data/
+venv/
+ffmpeg/
+*.pt
+*.db*
+.env

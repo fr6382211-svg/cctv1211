@@ -1,8 +1,5 @@
-ultralytics
-opencv-python
 python-dotenv
 fastapi
 uvicorn
 httpx
-google-genai>=2.25.0
 PyJWT[crypto]

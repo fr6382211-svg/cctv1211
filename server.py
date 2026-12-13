@@ -234,16 +234,51 @@ def index(user: dict | None = Depends(optional_user)):
 @app.get("/api/status")
 def status(user: dict = Depends(require_auth)):
     now = time.time()
+    sb = supa.supabase_status()
+    if sb.get("configured") and C.SUPABASE_URL:
+        proj = C.SUPABASE_URL.replace("https://", "").split(".")[0]
+        sb["sql_editor_url"] = f"https://supabase.com/dashboard/project/{proj}/sql/new"
+
+    if C.IS_VERCEL:
+        cam = supa.get_cloud_camera() or {}
+        last_seen_s = cam.get("last_seen", "")
+        online = False
+        if last_seen_s:
+            try:
+                online = (now - datetime.fromisoformat(last_seen_s.replace("Z", "+00:00")).timestamp()) < 90
+            except Exception:
+                pass
+        ev_head = supa.query_cloud_events(limit=1)
+        last_ev = ev_head["items"][0]["detected_at"] if ev_head["items"] else None
+        if last_ev:
+            try:
+                last_ev = datetime.fromisoformat(last_ev.replace("Z", "+00:00")).astimezone().strftime("%d-%m-%Y %H:%M:%S")
+            except Exception:
+                pass
+        return {
+            "is_vercel": True,
+            "detektor": online and bool(cam.get("detector_ok")),
+            "stream": online and bool(cam.get("stream_ok")),
+            "perekam": online and bool(cam.get("recording")),
+            "last_person": last_ev,
+            "disk_free_gb": round(float(cam.get("disk_free_gb") or 0)),
+            "disk_total_gb": round(float(cam.get("disk_total_gb") or 0)),
+            "retensi_hari": C.RETENTION_DAYS,
+            "isi": {"foto": {"n": ev_head["total"], "gb": 0}, "klip": {"n": 0, "gb": 0}, "rekaman": {"n": 0, "gb": 0}},
+            "user_email": user.get("email", ""),
+            "supabase": sb,
+            "gemini_on": bool(C.GEMINI_API_KEY and C.GEMINI_MODEL),
+            "tailscale_ip": "",
+            "web_port": C.WEB_PORT,
+        }
+
     try:
         s = json.loads((C.DATA / "status.json").read_text())
     except Exception:
         s = {}
     d = shutil.disk_usage(C.DATA)
-    sb = supa.supabase_status()
-    if sb.get("configured") and C.SUPABASE_URL:
-        proj = C.SUPABASE_URL.replace("https://", "").split(".")[0]
-        sb["sql_editor_url"] = f"https://supabase.com/dashboard/project/{proj}/sql/new"
     return {
+        "is_vercel": False,
         "detektor": now - s.get("ts", 0) < 20,
         "stream": bool(s.get("stream")) and now - s.get("ts", 0) < 20,
         "perekam": _recorder_alive(now),
@@ -290,6 +325,24 @@ def list_files(
         raise HTTPException(404)
     if date and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
         raise HTTPException(400)
+    if C.IS_VERCEL:
+        if kind == "rekaman":
+            return {"items": [], "total": 0, "has_more": False, "is_vercel": True}
+        ev = supa.query_cloud_events(
+            date=date, offset=offset, limit=min(limit, 100),
+            require_media="photo" if kind == "foto" else "clip",
+        )
+        items = []
+        for e in ev["items"]:
+            url = e["photo_url"] if kind == "foto" else e["clip_url"]
+            name = (e["local_photo"] or f"{e['uid']}.jpg") if kind == "foto" else (e["local_clip"] or f"{e['uid']}.mp4")
+            try:
+                t_str = datetime.fromisoformat(e["detected_at"].replace("Z", "+00:00")).astimezone().strftime("%d-%m-%Y %H:%M:%S")
+            except Exception:
+                t_str = e["detected_at"]
+            items.append({"name": name, "mb": 0, "time": t_str, "thumb": False, "url": url, "uid": e["uid"]})
+        return {"items": items, "total": ev["total"], "has_more": ev["has_more"], "is_vercel": True}
+
     fs = [f for f in (C.DATA / kind).glob(KINDS[kind])
           if "_raw" not in f.name and "_conv" not in f.name and f.name.startswith(date)]
     fs.sort(key=lambda p: p.name, reverse=True)
@@ -325,6 +378,11 @@ def get_thumb(kind: str, name: str, user: dict = Depends(require_auth)):
 
 @app.get("/live.jpg")
 def live(user: dict = Depends(require_auth)):
+    if C.IS_VERCEL:
+        jpg = supa.fetch_live_bytes()
+        if not jpg:
+            raise HTTPException(404)
+        return Response(content=jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
     p = C.DATA / "live.jpg"
     if not p.is_file():
         raise HTTPException(404)
@@ -347,6 +405,10 @@ def delete_file(kind: str, name: str, user: dict = Depends(require_auth)):
 @app.get("/api/settings")
 def get_settings(user: dict = Depends(require_auth)):
     C.reload_settings()
+    if C.IS_VERCEL:
+        cloud_cfg, _ = supa.get_cloud_settings()
+        if cloud_cfg:
+            C.update_env({k: str(v) for k, v in cloud_cfg.items()})
     return {
         "detect_classes": list(C.DETECT_CLASSES),
         "roi": list(C.ROI),

@@ -154,6 +154,8 @@ def sync_worker():
             elif kind == "ai":
                 _, uid, summary, age_range = job
                 supa.update_event_ai(uid, summary, age_range)
+            elif kind == "live":
+                supa.upload_bytes(job[1], "live/latest.jpg", "image/jpeg")
         except Exception as e:
             print("sync worker error:", e, flush=True)
         finally:
@@ -186,11 +188,13 @@ def detect_loop(model):
     last_notify = 0.0
     last_gemini = 0.0
     last_env_mtime = 0.0
+    last_cloud_cfg = 0.0
     person_streak_start = 0.0
     last_person_seen = 0.0
 
     while True:
         time.sleep(C.DETECT_INTERVAL)
+        now_loop = time.time()
         try:
             mt = C.ENV_PATH.stat().st_mtime if C.ENV_PATH.is_file() else 0.0
             if mt > last_env_mtime:
@@ -198,6 +202,13 @@ def detect_loop(model):
                 C.reload_settings()
         except OSError:
             pass
+        if now_loop - last_cloud_cfg > 20.0:
+            last_cloud_cfg = now_loop
+            if supa.pull_cloud_settings():
+                try:
+                    last_env_mtime = C.ENV_PATH.stat().st_mtime if C.ENV_PATH.is_file() else last_env_mtime
+                except OSError:
+                    pass
 
         with _lock:
             small, full, recording = S["small"], S["full"], S["recording"]
@@ -392,7 +403,7 @@ def main():
     buf = collections.deque(maxlen=max(1, int(C.PRE_SECONDS * 30)))
     writer = raw_path = thumb_path = None
     clip_uid = ""
-    clip_end = clip_start = handled = last_live = prev_frame_ts = 0.0
+    clip_end = clip_start = handled = last_live = last_cloud_live = prev_frame_ts = 0.0
     print(f"detektor jalan (fps~{fps_ema:.0f}, kelas={C.DETECT_CLASSES}, imgsz={C.YOLO_IMGSZ})", flush=True)
 
     while True:
@@ -444,15 +455,23 @@ def main():
                 live_img = small if (tw == lw and th == lh) else cv2.resize(small, (lw, lh))
                 good, jpg = cv2.imencode(".jpg", live_img, [cv2.IMWRITE_JPEG_QUALITY, 70])
                 if good:
-                    C.atomic_write(DATA / "live.jpg", jpg.tobytes())
+                    jpg_b = jpg.tobytes()
+                    C.atomic_write(DATA / "live.jpg", jpg_b)
+                    if C.has_supabase() and now - last_cloud_live >= 15.0:
+                        last_cloud_live = now
+                        _sync_q.put(("live", jpg_b))
             except OSError:
                 pass
             write_status(True, fps_ema)
             try:
                 du = shutil.disk_usage(DATA)
-                with _lock:
-                    is_rec = S["recording"]
-                supa.upsert_camera_heartbeat(True, is_rec, True, fps_ema, round(du.free / 1e9, 1), round(du.total / 1e9, 1))
+                rec_24h = False
+                try:
+                    rs = json.loads((DATA / "rec_status.json").read_text())
+                    rec_24h = (now - rs.get("ts", 0) < 25) and bool(rs.get("recording"))
+                except Exception:
+                    pass
+                supa.upsert_camera_heartbeat(True, rec_24h, True, fps_ema, round(du.free / 1e9, 1), round(du.total / 1e9, 1))
             except Exception:
                 pass
 

@@ -277,7 +277,7 @@ input[type=date]{border:1px solid var(--line);background:var(--card);border-radi
 
 <script>
 const $=i=>document.getElementById(i);
-let kind='live',offset=0,livePaused=false,liveTimer=null,pendingDel=null,lbItem=null,toastTimer=null,evCat='',evSus=false,curCfg=null;
+let kind='live',offset=0,livePaused=false,liveTimer=null,pendingDel=null,lbItem=null,toastTimer=null,evCat='',evSus=false,curCfg=null,isVercel=false;
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;')}
 function toast(msg){const t=$('toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),3200)}
 function localDateStr(daysAgo=0){const dt=new Date(Date.now()-daysAgo*86400000);return `${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,'0')}-${String(dt.getDate()).padStart(2,'0')}`}
@@ -302,17 +302,18 @@ const dot=(i,v)=>$(i).className='dot'+(v?' on':'');
 async function loadStatus(){
   try{
     const s=await(await apiFetch('/api/status')).json();
+    isVercel=!!s.is_vercel;
     dot('s1',s.perekam);dot('s2',s.detektor);dot('s3',s.stream);
     $('sub-hdr').textContent=s.user_email?`Masuk sebagai ${s.user_email}`:'Pantau langsung & rekaman 24 jam';
     $('m-last').textContent=s.last_person||'Belum ada deteksi';
-    $('m-counts').textContent=`${s.isi.foto.n} foto · ${s.isi.klip.n} klip · ${s.isi.rekaman.n} rekaman`;
+    $('m-counts').textContent=isVercel?`${s.isi.foto.n} kejadian tersimpan di cloud`:`${s.isi.foto.n} foto · ${s.isi.klip.n} klip · ${s.isi.rekaman.n} rekaman`;
     const pct=Math.min(100,Math.round(100*(s.disk_total_gb-s.disk_free_gb)/Math.max(1,s.disk_total_gb)));
     $('m-disk').textContent=`${s.disk_free_gb} GB kosong / ${s.disk_total_gb} GB`;
     const bar=$('m-bar');bar.style.width=pct+'%';bar.className=pct>90?'bad':pct>75?'warn':'';
     $('m-ret').textContent=`Terpakai ${pct}% · Hapus otomatis > ${s.retensi_hari} hari`;
     const sb=s.supabase||{};
     $('m-cloud').textContent=`DB: ${sb.schema_ready?'Aktif':sb.configured?'Perlu SQL':'Lokal'} · AI: ${s.gemini_on?'Aktif':'Off'}`;
-    $('m-ts').textContent=s.tailscale_ip?`Tailscale: http://${s.tailscale_ip}:${s.web_port}`:'Tailscale: belum aktif (akses Wi-Fi lokal)';
+    $('m-ts').textContent=isVercel?'Mode Cloud (Vercel)':(s.tailscale_ip?`Tailscale: http://${s.tailscale_ip}:${s.web_port}`:'Tailscale: belum aktif (akses Wi-Fi lokal)');
     $('sql-banner').classList.toggle('show',!!(sb.configured&&!sb.schema_ready));
     if(sb.sql_editor_url)$('open-sql').href=sb.sql_editor_url;
   }catch(e){if(e.message!=='auth')['s1','s2','s3'].forEach(i=>dot(i,false))}
@@ -345,7 +346,7 @@ function renderLive(){
   </div>`;
   const im=$('live'),badge=$('lbadge'),st=$('lstate'),msg=$('lmsg'),meta=$('lmeta');
   const tick=()=>{if(kind==='live'&&!livePaused)im.src='/live.jpg?'+Date.now()};
-  im.onload=()=>{msg.style.display='none';im.style.display='block';if(!livePaused){badge.className='live-badge';st.textContent='LIVE'}meta.textContent='Terakhir diperbarui: '+new Date().toLocaleTimeString('id-ID');clearTimeout(liveTimer);liveTimer=setTimeout(tick,1000)};
+  im.onload=()=>{msg.style.display='none';im.style.display='block';if(!livePaused){badge.className='live-badge';st.textContent=isVercel?'CLOUD':'LIVE'}meta.textContent=(isVercel?'Mode Cloud · Diperbarui ':'Terakhir diperbarui: ')+new Date().toLocaleTimeString('id-ID');clearTimeout(liveTimer);liveTimer=setTimeout(tick,isVercel?5000:1000)};
   im.onerror=()=>{im.style.display='none';msg.style.display='block';badge.className='live-badge off';st.textContent='MENUNGGU';meta.textContent='Kamera belum mengirim gambar';clearTimeout(liveTimer);liveTimer=setTimeout(tick,3000)};
   $('btn-pause').onclick=()=>{livePaused=!livePaused;$('btn-pause').textContent=livePaused?'Lanjutkan':'Jeda';if(livePaused){badge.className='live-badge paused';st.textContent='JEDA';clearTimeout(liveTimer)}else{tick()}};
   $('btn-fs').onclick=()=>{const b=$('live-box');if(document.fullscreenElement)document.exitFullscreen();else if(b.requestFullscreen)b.requestFullscreen()};
@@ -371,14 +372,16 @@ function eventCardHtml(e){
 }
 
 function mediaCardHtml(f){
-  const u='/files/'+kind+'/'+encodeURIComponent(f.name),th='/thumb/'+kind+'/'+encodeURIComponent(f.name);
+  const u=f.url||('/files/'+kind+'/'+encodeURIComponent(f.name)),th='/thumb/'+kind+'/'+encodeURIComponent(f.name);
+  const dlHref=u+(u.includes('?')?'':'?dl=1');
   const label=kind==='foto'?'FOTO':kind==='klip'?'KLIP':'24 JAM';
+  const delAttr=f.url&&f.uid?`data-del-ev="${esc(f.uid)}"`:`data-del="${esc(f.name)}"`;
   const m=kind==='foto'
-    ?`<img loading="lazy" src="${f.thumb?th:u}" data-lb="${u}" data-cap="${esc(f.time+' · '+f.mb+' MB')}" data-name="${esc(f.name)}">`
-    :`<video controls preload="none" ${f.thumb?`poster="${th}"`:''} src="${u}"></video>`;
+    ?`<img loading="lazy" src="${f.thumb?th:u}" data-lb="${esc(u)}" data-cap="${esc(f.time+(f.mb?' · '+f.mb+' MB':''))}" data-name="${esc(f.name)}" data-ev="${esc(f.url&&f.uid?f.uid:'')}">`
+    :`<video controls preload="none" ${f.thumb?`poster="${th}"`:''} src="${esc(u)}"></video>`;
   return `<div class="c"><div class="media">${m}<span class="tag">${label}</span></div>
-    <div class="c-body"><div class="c-top"><div class="c-time">${esc(f.time)}</div><div class="c-size">${f.mb} MB</div></div>
-    <div class="c-btns"><a class="mini" href="${u}?dl=1" download="${esc(f.name)}">Unduh</a><button class="mini bad" data-del="${esc(f.name)}">Hapus</button></div></div></div>`;
+    <div class="c-body"><div class="c-top"><div class="c-time">${esc(f.time)}</div><div class="c-size">${f.mb?f.mb+' MB':'Cloud'}</div></div>
+    <div class="c-btns"><a class="mini" href="${esc(dlHref)}" download="${esc(f.name)}">Unduh</a><button class="mini bad" ${delAttr}>Hapus</button></div></div></div>`;
 }
 
 async function loadList(append=false){
@@ -393,7 +396,12 @@ async function loadList(append=false){
     }
     const r=await apiFetch(url);const res=await r.json();const a=res.items||[];
     $('cnt').textContent=res.total?`${Math.min(offset+a.length,res.total)} / ${res.total} item`:'';
-    if(!append&&!a.length){$('v').innerHTML='<div class="empty">Belum ada data pada pilihan ini.</div>';return}
+    if(!append&&!a.length){
+      $('v').innerHTML=(res.is_vercel&&kind==='rekaman')
+        ?'<div class="empty">Rekaman 24 jam penuh tersimpan di harddisk laptop rumah. Buka lewat Tailscale untuk memutar segmen 24 jam.</div>'
+        :'<div class="empty">Belum ada data pada pilihan ini.</div>';
+      return;
+    }
     if(!append)$('v').innerHTML='<div id="g"></div>';
     $('g').insertAdjacentHTML('beforeend',a.map(kind==='events'?eventCardHtml:mediaCardHtml).join(''));
     offset+=a.length;const old=$('more');if(old)old.remove();
