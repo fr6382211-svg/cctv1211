@@ -116,6 +116,7 @@ def _is_bridge_request(request: Request) -> bool:
 
 
 def _extract_user(request: Request, response: Response) -> dict | None:
+    supa.current_user_token.set("")
     if _is_bridge_request(request):
         return {"email": "bridge@cloud", "bridge": True}
     auth_hdr = request.headers.get("authorization", "")
@@ -124,14 +125,17 @@ def _extract_user(request: Request, response: Response) -> dict | None:
         if token:
             u = supa.verify_jwt(token)
             if u:
+                supa.current_user_token.set(token)
                 return u
         rt = request.cookies.get("cctv_refresh", "")
         if rt:
             refreshed = supa.refresh_session(rt)
             if refreshed and refreshed.get("access_token"):
-                u = supa.verify_jwt(refreshed["access_token"])
+                new_tok = refreshed["access_token"]
+                u = supa.verify_jwt(new_tok)
                 if u:
-                    _set_auth_cookies(response, refreshed["access_token"], refreshed.get("refresh_token", rt))
+                    supa.current_user_token.set(new_tok)
+                    _set_auth_cookies(response, new_tok, refreshed.get("refresh_token", rt))
                     return u
         return None
     return _verify_local_token(token) if token else None
@@ -158,7 +162,19 @@ def _authorize_media(request: Request, response: Response, rel_path: str):
     raise HTTPException(401, "Sesi tidak valid atau sudah berakhir.")
 
 
-# ---------- Rute Publik (Login & PWA) ----------
+# ---------- Rute Publik (Login, PWA & Unduh APK Android) ----------
+@app.get("/CCTV-Satpam.apk")
+def download_apk():
+    p = C.BASE_DIR / "CCTV-Satpam.apk"
+    if not p.is_file():
+        raise HTTPException(404, "File APK belum tersedia.")
+    return FileResponse(
+        p,
+        filename="CCTV-Satpam.apk",
+        media_type="application/vnd.android.package-archive",
+    )
+
+
 @app.get("/manifest.webmanifest")
 def manifest():
     return JSONResponse({
@@ -334,10 +350,11 @@ def status(request: Request, user: dict = Depends(require_auth)):
         sb["sql_editor_url"] = f"https://supabase.com/dashboard/project/{proj}/sql/new"
 
     if C.IS_VERCEL:
-        tun = supa.get_cloud_tunnel_url()
+        tun, bkey = supa.get_cloud_tunnel_info()
+        bkey = bkey or C.bridge_key()
         if tun and not _is_bridge_request(request):
             try:
-                r = httpx.get(f"{tun}/api/status", headers={"X-Bridge-Key": C.bridge_key()}, timeout=3.5)
+                r = httpx.get(f"{tun}/api/status", headers={"X-Bridge-Key": bkey}, timeout=3.5)
                 if r.status_code == 200:
                     d = r.json()
                     d["is_vercel"] = True
@@ -459,13 +476,14 @@ def list_files(
     if date and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
         raise HTTPException(400)
     if C.IS_VERCEL:
-        tun = supa.get_cloud_tunnel_url()
+        tun, bkey = supa.get_cloud_tunnel_info()
+        bkey = bkey or C.bridge_key()
         if tun and not _is_bridge_request(request):
             try:
                 r = httpx.get(
                     f"{tun}/api/list/{kind}",
                     params={"date": date, "offset": offset, "limit": limit},
-                    headers={"X-Bridge-Key": C.bridge_key()},
+                    headers={"X-Bridge-Key": bkey},
                     timeout=6.0,
                 )
                 if r.status_code == 200:
@@ -473,10 +491,10 @@ def list_files(
                     for it in data.get("items", []):
                         nm = it.get("name", "")
                         q_nm = urllib.parse.quote(nm)
-                        exp, sig = C.sign_bridge_media(f"{kind}/{nm}", ttl=7200)
+                        exp, sig = C.sign_bridge_media(f"{kind}/{nm}", ttl=7200, key_override=bkey)
                         it["url"] = f"{tun}/files/{kind}/{q_nm}?b_exp={exp}&b_sig={sig}"
                         if it.get("thumb"):
-                            texp, tsig = C.sign_bridge_media(f"thumb/{kind}/{nm}", ttl=7200)
+                            texp, tsig = C.sign_bridge_media(f"thumb/{kind}/{nm}", ttl=7200, key_override=bkey)
                             it["thumb_url"] = f"{tun}/thumb/{kind}/{q_nm}?b_exp={texp}&b_sig={tsig}"
                     data["is_vercel"] = True
                     data["tunnel_active"] = True
@@ -543,10 +561,11 @@ def get_thumb(kind: str, name: str, request: Request, response: Response):
 def live(request: Request, response: Response):
     _authorize_media(request, response, "live.jpg")
     if C.IS_VERCEL:
-        tun = supa.get_cloud_tunnel_url()
+        tun, bkey = supa.get_cloud_tunnel_info()
+        bkey = bkey or C.bridge_key()
         if tun and not _is_bridge_request(request):
             try:
-                r = httpx.get(f"{tun}/live.jpg", headers={"X-Bridge-Key": C.bridge_key()}, timeout=4.0)
+                r = httpx.get(f"{tun}/live.jpg", headers={"X-Bridge-Key": bkey}, timeout=4.0)
                 if r.status_code == 200 and r.content:
                     return Response(
                         content=r.content,
@@ -568,12 +587,13 @@ def live(request: Request, response: Response):
 @app.delete("/api/files/{kind}/{name}")
 def delete_file(kind: str, name: str, request: Request, user: dict = Depends(require_auth)):
     if C.IS_VERCEL:
-        tun = supa.get_cloud_tunnel_url()
+        tun, bkey = supa.get_cloud_tunnel_info()
+        bkey = bkey or C.bridge_key()
         if not tun or _is_bridge_request(request):
             raise HTTPException(503, "Tunnel laptop rumah sedang offline.")
         r = httpx.delete(
             f"{tun}/api/files/{kind}/{urllib.parse.quote(name)}",
-            headers={"X-Bridge-Key": C.bridge_key()},
+            headers={"X-Bridge-Key": bkey},
             timeout=6.0,
         )
         if r.status_code != 200:

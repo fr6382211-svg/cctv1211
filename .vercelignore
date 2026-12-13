@@ -8,7 +8,6 @@ ai_vision.py
 tunnel.py
 tg_bot.py
 requirements-local.txt
-supabase_schema.sql
 README.md
 mobile_app/
 data/

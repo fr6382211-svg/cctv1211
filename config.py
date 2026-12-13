@@ -154,8 +154,10 @@ def reload_settings():
     WEB_PORT = max(1, min(65535, _i("WEB_PORT", 8000)))
     ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "").strip().lower()
 
-    SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
-    SUPABASE_PUBLISHABLE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "").strip()
+    SUPABASE_URL = os.getenv("SUPABASE_URL", "https://pwxiawnppsaiucoystlg.supabase.co").strip().rstrip("/")
+    SUPABASE_PUBLISHABLE_KEY = os.getenv(
+        "SUPABASE_PUBLISHABLE_KEY", "sb_publishable_wbbGF7rjswnisN_8thM_tw_R1qvc584"
+    ).strip()
     SUPABASE_SECRET_KEY = os.getenv("SUPABASE_SECRET_KEY", "").strip()
     SUPABASE_JWKS_URL = os.getenv("SUPABASE_JWKS_URL", "").strip() or (
         f"{SUPABASE_URL}/auth/v1/.well-known/jwks.json" if SUPABASE_URL else ""
@@ -187,7 +189,11 @@ reload_settings()
 
 
 def has_supabase() -> bool:
-    return bool(SUPABASE_URL and SUPABASE_SECRET_KEY and SUPABASE_PUBLISHABLE_KEY)
+    return bool(SUPABASE_URL and (SUPABASE_SECRET_KEY or SUPABASE_PUBLISHABLE_KEY))
+
+
+def has_supabase_secret() -> bool:
+    return bool(SUPABASE_URL and SUPABASE_SECRET_KEY)
 
 
 def is_configured() -> bool:
@@ -206,11 +212,12 @@ def bridge_key() -> str:
     return hmac.new(seed, b"cctv-bridge-v1", hashlib.sha256).hexdigest()
 
 
-def sign_bridge_media(rel_path: str, ttl: int = 3600) -> tuple[int, str]:
+def sign_bridge_media(rel_path: str, ttl: int = 3600, key_override: str = "") -> tuple[int, str]:
     import hashlib, hmac
     exp = int(time.time()) + ttl
     msg = f"{rel_path}|{exp}".encode()
-    sig = hmac.new(bridge_key().encode(), msg, hashlib.sha256).hexdigest()
+    k = (key_override or bridge_key()).encode()
+    sig = hmac.new(k, msg, hashlib.sha256).hexdigest()
     return exp, sig
 
 

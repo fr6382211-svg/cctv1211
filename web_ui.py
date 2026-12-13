@@ -55,6 +55,8 @@ button:disabled{opacity:.6;cursor:wait}
 .msg{margin-top:12px;padding:10px 12px;border-radius:10px;font-size:13px;display:none}
 .msg.bad{display:block;background:#ef444420;border:1px solid var(--bad);color:var(--bad)}
 .msg.ok{display:block;background:#10b98120;border:1px solid var(--ok);color:var(--ok)}
+.apk-lnk{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:14px;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--surf);color:var(--tx);text-decoration:none;font-size:13px;font-weight:600}
+.apk-lnk:hover{border-color:var(--ac)}
 </style></head><body>
 <div class="box">
   <div class="head">
@@ -68,11 +70,13 @@ button:disabled{opacity:.6;cursor:wait}
     <input id="pass" type="password" autocomplete="current-password" placeholder="Minimal 6 karakter" required>
     <button id="btn" type="submit">Masuk</button>
   </form>
+  <a class="apk-lnk" id="apk-login" href="/CCTV-Satpam.apk" download="CCTV-Satpam.apk">📲 Unduh Aplikasi Android (.apk)</a>
   <div class="msg" id="msg"></div>
 </div>
 <script>
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 const $=i=>document.getElementById(i);
+if(navigator.userAgent.includes('CCTVSatpamAndroid'))$('apk-login').style.display='none';
 let mode='login',useSupa=true;
 fetch('/api/auth/state').then(r=>r.json()).then(st=>{
   useSupa=!!st.supabase;
@@ -243,6 +247,7 @@ input[type=date],.q-in{border:1px solid var(--line);background:var(--card);borde
     <span class="pill"><i class="dot" id="s3"></i>Kamera</span>
     <span class="pill"><i class="dot" id="s1"></i>Perekam</span>
     <span class="pill"><i class="dot" id="s2"></i>Detektor</span>
+    <a class="icon-btn" id="apk-btn" href="/CCTV-Satpam.apk" download="CCTV-Satpam.apk" title="Unduh Aplikasi Android (.apk)" style="text-decoration:none">📲 APK</a>
     <button class="icon-btn" id="siren-btn" title="Bunyikan sirene browser saat ada kejadian mencurigakan">🔕 Bisu</button>
     <button class="icon-btn" id="theme-btn" title="Ganti tema"></button>
     <button class="icon-btn" id="logout-btn" title="Keluar">Keluar</button>
@@ -320,6 +325,7 @@ input[type=date],.q-in{border:1px solid var(--line);background:var(--card);borde
 <script>
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 const $=i=>document.getElementById(i);
+if(navigator.userAgent.includes('CCTVSatpamAndroid'))$('apk-btn').style.display='none';
 let kind='live',offset=0,livePaused=false,liveTimer=null,pendingDel=null,lbItem=null,toastTimer=null;
 let evCat='',evSus=false,evQuery='',qTimer=null,anDays=7,curCfg=null,isVercel=false,tunnelActive=false;
 let sirenOn=localStorage.getItem('cctv_siren')==='1',audioCtx=null,lastSusUid=null;

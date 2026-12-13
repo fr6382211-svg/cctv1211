@@ -1,5 +1,6 @@
 """Integrasi database lokal (SQLite) + Supabase (PostgreSQL, Storage, Auth JWT/JWKS)."""
 import collections
+import contextvars
 import csv
 import hashlib
 import io
@@ -13,12 +14,13 @@ from datetime import datetime, timedelta
 import httpx
 import config as C
 
+current_user_token: contextvars.ContextVar[str] = contextvars.ContextVar("cctv_jwt", default="")
 _db_lock = threading.Lock()
 _jwt_cache: dict[str, tuple[float, dict]] = {}
 _jwk_client = {"url": "", "client": None}
 _schema_state = {"ok": None, "bucket_ok": None, "err": ""}
 _admin_cache = {"t": 0.0, "email": ""}
-_tunnel_cache = {"t": 0.0, "url": ""}
+_tunnel_cache = {"t": 0.0, "url": "", "key": ""}
 _last_cam_push = 0.0
 _last_cfg_sync = ""
 
@@ -69,14 +71,26 @@ def _http() -> httpx.Client:
 
 
 def _rest_headers(extra: dict | None = None) -> dict:
-    h = {"apikey": C.SUPABASE_SECRET_KEY, "Content-Type": "application/json"}
+    if C.SUPABASE_SECRET_KEY:
+        h = {"apikey": C.SUPABASE_SECRET_KEY, "Content-Type": "application/json"}
+    else:
+        h = {"apikey": C.SUPABASE_PUBLISHABLE_KEY, "Content-Type": "application/json"}
+        tok = current_user_token.get()
+        if tok:
+            h["Authorization"] = f"Bearer {tok}"
     if extra:
         h.update(extra)
     return h
 
 
 def _admin_headers(extra: dict | None = None) -> dict:
-    h = {"apikey": C.SUPABASE_SECRET_KEY, "Authorization": f"Bearer {C.SUPABASE_SECRET_KEY}"}
+    if C.SUPABASE_SECRET_KEY:
+        h = {"apikey": C.SUPABASE_SECRET_KEY, "Authorization": f"Bearer {C.SUPABASE_SECRET_KEY}"}
+    else:
+        h = {"apikey": C.SUPABASE_PUBLISHABLE_KEY}
+        tok = current_user_token.get()
+        if tok:
+            h["Authorization"] = f"Bearer {tok}"
     if extra:
         h.update(extra)
     return h
@@ -85,6 +99,8 @@ def _admin_headers(extra: dict | None = None) -> dict:
 def ensure_bucket() -> bool:
     if not C.has_supabase():
         return False
+    if not C.SUPABASE_SECRET_KEY:
+        return True
     if _schema_state["bucket_ok"]:
         return True
     try:
@@ -624,7 +640,11 @@ def publish_tunnel_url(url: str):
                 headers=_rest_headers({"Prefer": "resolution=merge-duplicates,return=minimal"}),
                 json={
                     "camera_id": f"{C.CAMERA_ID}:tunnel",
-                    "config": {"tunnel_url": clean, "ts": time.time()},
+                    "config": {
+                        "tunnel_url": clean,
+                        "bridge_token": C.bridge_key(),
+                        "ts": time.time(),
+                    },
                     "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 },
             )
@@ -632,13 +652,13 @@ def publish_tunnel_url(url: str):
         pass
 
 
-def get_cloud_tunnel_url() -> str:
+def get_cloud_tunnel_info() -> tuple[str, str]:
     if not C.has_supabase():
-        return ""
+        return "", ""
     now = time.time()
     if now - _tunnel_cache["t"] < 15:
-        return _tunnel_cache["url"]
-    active = ""
+        return _tunnel_cache["url"], _tunnel_cache["key"]
+    active, bkey = "", ""
     try:
         key = urllib.parse.quote(f"{C.CAMERA_ID}:tunnel")
         with _http() as cl:
@@ -649,10 +669,15 @@ def get_cloud_tunnel_url() -> str:
                 ts = float(cfg.get("ts") or 0)
                 if u.startswith("https://") and (now - ts < 180):
                     active = u
+                    bkey = str(cfg.get("bridge_token") or "").strip()
     except Exception:
         pass
-    _tunnel_cache.update(t=now, url=active)
-    return active
+    _tunnel_cache.update(t=now, url=active, key=bkey)
+    return active, bkey
+
+
+def get_cloud_tunnel_url() -> str:
+    return get_cloud_tunnel_info()[0]
 
 
 def upsert_camera_heartbeat(stream_ok: bool, recording: bool, detector_ok: bool, fps: float, free_gb: float, total_gb: float):
@@ -764,22 +789,22 @@ def supabase_status() -> dict:
         except Exception as e:
             _schema_state["ok"] = False
             _schema_state["err"] = str(e)
-    ensure_bucket()
+    b_ok = ensure_bucket()
     return {
         "configured": True,
         "schema_ready": bool(_schema_state["ok"]),
-        "bucket_ready": bool(_schema_state["bucket_ok"]),
+        "bucket_ready": bool(_schema_state["bucket_ok"] or b_ok),
         "error": _schema_state["err"],
     }
 
 
 # ---------- Supabase Auth ----------
 def _auth_users() -> list[dict]:
-    if not C.has_supabase():
+    if not C.has_supabase_secret():
         return []
     try:
         with _http() as cl:
-            r = cl.get(f"{C.SUPABASE_URL}/auth/v1/admin/users?page=1&per_page=5", headers=_admin_headers())
+            r = cl.get(f"{C.SUPABASE_URL}/auth/v1/admin/users?page=1&per_page=25", headers=_admin_headers())
             if r.status_code == 200:
                 return r.json().get("users", [])
     except Exception:
@@ -787,29 +812,22 @@ def _auth_users() -> list[dict]:
     return []
 
 
-def _allowed_admin_email() -> str:
-    if C.ADMIN_EMAIL:
-        return C.ADMIN_EMAIL
-    now = time.time()
-    if now - _admin_cache["t"] < 60 and _admin_cache["email"]:
-        return _admin_cache["email"]
-    users = _auth_users()
-    if users:
-        em = (users[0].get("email") or "").strip().lower()
-        if em:
-            _admin_cache.update(t=now, email=em)
-            return em
-    return ""
+def _allowed_admin_emails() -> set[str]:
+    if not C.ADMIN_EMAIL:
+        return set()
+    return {e.strip().lower() for e in C.ADMIN_EMAIL.split(",") if e.strip()}
 
 
 def needs_admin_bootstrap() -> bool:
-    return C.has_supabase() and not C.ADMIN_EMAIL and len(_auth_users()) == 0
+    if not C.has_supabase_secret():
+        return False
+    return not C.ADMIN_EMAIL and len(_auth_users()) == 0
 
 
 def bootstrap_admin(email: str, password: str) -> dict:
     email = email.strip().lower()
-    if not C.has_supabase():
-        raise ValueError("Supabase belum dikonfigurasi.")
+    if not C.has_supabase_secret():
+        raise ValueError("Supabase Admin Key belum dikonfigurasi.")
     if not needs_admin_bootstrap():
         raise PermissionError("Akun admin sudah terdaftar, silakan login.")
     if "@" not in email or len(password) < 6:
@@ -822,15 +840,13 @@ def bootstrap_admin(email: str, password: str) -> dict:
         )
         if r.status_code not in (200, 201):
             raise ValueError(r.json().get("msg") or r.json().get("message") or "Gagal membuat akun admin.")
-    C.update_env({"ADMIN_EMAIL": email})
-    _admin_cache.update(t=time.time(), email=email)
     return sign_in(email, password)
 
 
 def sign_in(email: str, password: str) -> dict:
     email = email.strip().lower()
-    owner = _allowed_admin_email()
-    if owner and email != owner:
+    allowed = _allowed_admin_emails()
+    if allowed and email not in allowed:
         raise PermissionError("Email ini tidak terdaftar sebagai pemilik CCTV.")
     with _http() as cl:
         r = cl.post(
@@ -841,10 +857,7 @@ def sign_in(email: str, password: str) -> dict:
     if r.status_code != 200:
         data = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
         raise PermissionError(data.get("error_description") or data.get("msg") or "Email atau password salah.")
-    data = r.json()
-    if not C.ADMIN_EMAIL:
-        C.update_env({"ADMIN_EMAIL": email})
-    return data
+    return r.json()
 
 
 def refresh_session(refresh_token: str) -> dict | None:
@@ -897,8 +910,8 @@ def verify_jwt(token: str) -> dict | None:
     if not claims:
         return None
     email = (claims.get("email") or "").lower()
-    owner = _allowed_admin_email()
-    if owner and email != owner:
+    allowed = _allowed_admin_emails()
+    if allowed and email not in allowed:
         return None
     exp = min(float(claims.get("exp") or now + 60), now + 60)
     _jwt_cache[key] = (exp, claims)
