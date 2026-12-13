@@ -1,5 +1,8 @@
 """Integrasi database lokal (SQLite) + Supabase (PostgreSQL, Storage, Auth JWT/JWKS)."""
+import collections
+import csv
 import hashlib
+import io
 import json
 import pathlib
 import sqlite3
@@ -15,6 +18,7 @@ _jwt_cache: dict[str, tuple[float, dict]] = {}
 _jwk_client = {"url": "", "client": None}
 _schema_state = {"ok": None, "bucket_ok": None, "err": ""}
 _admin_cache = {"t": 0.0, "email": ""}
+_tunnel_cache = {"t": 0.0, "url": ""}
 _last_cam_push = 0.0
 _last_cfg_sync = ""
 
@@ -288,10 +292,32 @@ def update_event_clip(local_uid: str, clip_name: str, upload_clip: bool = True):
                 c.execute("UPDATE events SET synced=1 WHERE local_uid=?", (local_uid,))
 
 
-def query_cloud_events(category: str = "", suspicious_only: bool = False, date: str = "", offset: int = 0, limit: int = 50, require_media: str = ""):
+def _row_matches_tokens(d: dict, tokens: list[str]) -> bool:
+    if not tokens:
+        return True
+    colors = d.get("colors") if isinstance(d.get("colors"), list) else []
+    reasons = d.get("suspicious_reasons") if isinstance(d.get("suspicious_reasons"), list) else []
+    blob = " ".join([
+        str(d.get("label") or ""),
+        str(d.get("category") or ""),
+        " ".join(str(x) for x in colors),
+        " ".join(str(x) for x in reasons),
+        str(d.get("ai_summary") or ""),
+        str(d.get("ai_age_range") or ""),
+        "mencurigakan" if d.get("suspicious") else "",
+    ]).lower()
+    return all(t in blob for t in tokens)
+
+
+def query_cloud_events(category: str = "", suspicious_only: bool = False, date: str = "", offset: int = 0, limit: int = 50, require_media: str = "", q: str = ""):
     if not C.has_supabase():
         return {"items": [], "total": 0, "has_more": False}
-    params = [("order", "detected_at.desc"), ("limit", str(limit)), ("offset", str(offset))]
+    tokens = [t for t in q.strip().lower().split() if t]
+    params = [("order", "detected_at.desc")]
+    if tokens:
+        params.append(("limit", "500"))
+    else:
+        params.extend([("limit", str(limit)), ("offset", str(offset))])
     if category in ("person", "animal", "vehicle"):
         params.append(("category", f"eq.{category}"))
     if suspicious_only:
@@ -315,8 +341,13 @@ def query_cloud_events(category: str = "", suspicious_only: bool = False, date: 
         if r.status_code != 200:
             return {"items": [], "total": 0, "has_more": False}
         rows = r.json()
-        cr = r.headers.get("content-range", "")
-        total = int(cr.split("/")[-1]) if "/" in cr and cr.split("/")[-1].isdigit() else len(rows)
+        if tokens:
+            rows = [d for d in rows if _row_matches_tokens(d, tokens)]
+            total = len(rows)
+            rows = rows[offset:offset + limit]
+        else:
+            cr = r.headers.get("content-range", "")
+            total = int(cr.split("/")[-1]) if "/" in cr and cr.split("/")[-1].isdigit() else len(rows)
     except Exception:
         return {"items": [], "total": 0, "has_more": False}
 
@@ -347,9 +378,9 @@ def query_cloud_events(category: str = "", suspicious_only: bool = False, date: 
     return {"items": items, "total": total, "has_more": offset + len(items) < total}
 
 
-def query_events(category: str = "", suspicious_only: bool = False, date: str = "", offset: int = 0, limit: int = 50):
+def query_events(category: str = "", suspicious_only: bool = False, date: str = "", offset: int = 0, limit: int = 50, q: str = ""):
     if C.IS_VERCEL and C.has_supabase():
-        return query_cloud_events(category=category, suspicious_only=suspicious_only, date=date, offset=offset, limit=limit)
+        return query_cloud_events(category=category, suspicious_only=suspicious_only, date=date, offset=offset, limit=limit, q=q)
 
     where, params = [], []
     if category in ("person", "animal", "vehicle"):
@@ -360,6 +391,12 @@ def query_events(category: str = "", suspicious_only: bool = False, date: str = 
     if date:
         where.append("detected_at LIKE ?")
         params.append(f"{date}%")
+    for tok in [t for t in q.strip().lower().split() if t]:
+        where.append(
+            "LOWER(label || ' ' || category || ' ' || colors_json || ' ' || reasons_json || ' ' || "
+            "ai_summary || ' ' || ai_age_range || ' ' || CASE WHEN suspicious=1 THEN 'mencurigakan' ELSE '' END) LIKE ?"
+        )
+        params.append(f"%{tok}%")
     clause = ("WHERE " + " AND ".join(where)) if where else ""
     with _db_lock:
         with _conn() as c:
@@ -406,6 +443,147 @@ def query_events(category: str = "", suspicious_only: bool = False, date: str = 
     return {"items": items, "total": total, "has_more": offset + len(items) < total}
 
 
+def _fetch_analytics_rows(cutoff: datetime) -> list[dict]:
+    cutoff_iso = cutoff.isoformat()
+    if C.IS_VERCEL and C.has_supabase():
+        try:
+            with _http() as cl:
+                r = cl.get(
+                    f"{C.SUPABASE_URL}/rest/v1/events",
+                    headers=_rest_headers(),
+                    params=[
+                        ("select", "detected_at,category,label,confidence,colors,suspicious,suspicious_reasons,est_height_cm,ai_age_range,ai_summary"),
+                        ("detected_at", f"gte.{cutoff_iso}"),
+                        ("order", "detected_at.desc"),
+                        ("limit", "2000"),
+                    ],
+                )
+            if r.status_code == 200:
+                return [
+                    {
+                        "detected_at": d.get("detected_at", ""),
+                        "category": d.get("category", "person"),
+                        "label": d.get("label", "Orang"),
+                        "confidence": d.get("confidence", 0.0),
+                        "colors": d.get("colors") or [],
+                        "suspicious": bool(d.get("suspicious")),
+                        "reasons": d.get("suspicious_reasons") or [],
+                        "est_height_cm": d.get("est_height_cm"),
+                        "ai_age_range": d.get("ai_age_range", ""),
+                        "ai_summary": d.get("ai_summary", ""),
+                    }
+                    for d in r.json()
+                ]
+        except Exception:
+            pass
+        return []
+
+    cutoff_day = cutoff.strftime("%Y-%m-%d")
+    with _db_lock:
+        with _conn() as c:
+            rows = c.execute(
+                "SELECT * FROM events WHERE detected_at >= ? ORDER BY detected_at DESC LIMIT 5000",
+                (cutoff_day,),
+            ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        out.append({
+            "detected_at": d["detected_at"],
+            "category": d["category"],
+            "label": d["label"],
+            "confidence": d["confidence"],
+            "colors": json.loads(d["colors_json"]),
+            "suspicious": bool(d["suspicious"]),
+            "reasons": json.loads(d["reasons_json"]),
+            "est_height_cm": d["est_height_cm"],
+            "ai_age_range": d["ai_age_range"],
+            "ai_summary": d["ai_summary"],
+        })
+    return out
+
+
+def compute_analytics(days: int = 7) -> dict:
+    days = max(1, min(90, int(days)))
+    now_local = datetime.now().astimezone()
+    start_day = (now_local - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    rows = _fetch_analytics_rows(start_day)
+
+    by_cat = {"person": 0, "vehicle": 0, "animal": 0}
+    by_hour = [{"hour": h, "total": 0, "suspicious": 0} for h in range(24)]
+    day_keys = [(start_day + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(days)]
+    day_map = {k: {"date": k, "label": f"{k[8:10]}/{k[5:7]}", "total": 0, "suspicious": 0} for k in day_keys}
+    tags_counter: collections.Counter = collections.Counter()
+    total = 0
+    suspicious_cnt = 0
+
+    for r in rows:
+        dt_raw = str(r["detected_at"] or "")
+        try:
+            dt = datetime.fromisoformat(dt_raw.replace("Z", "+00:00")).astimezone()
+        except Exception:
+            continue
+        dkey = dt.strftime("%Y-%m-%d")
+        if dkey < day_keys[0]:
+            continue
+        total += 1
+        is_sus = bool(r["suspicious"])
+        if is_sus:
+            suspicious_cnt += 1
+        cat = r["category"] if r["category"] in by_cat else "person"
+        by_cat[cat] += 1
+        by_hour[dt.hour]["total"] += 1
+        if is_sus:
+            by_hour[dt.hour]["suspicious"] += 1
+        if dkey in day_map:
+            day_map[dkey]["total"] += 1
+            if is_sus:
+                day_map[dkey]["suspicious"] += 1
+        for col in r["colors"]:
+            if col:
+                tags_counter[str(col)] += 1
+        for rsn in r["reasons"]:
+            if rsn:
+                tags_counter[f"⚠️ {rsn}"] += 1
+
+    return {
+        "days": days,
+        "total": total,
+        "suspicious": suspicious_cnt,
+        "by_category": by_cat,
+        "by_hour": by_hour,
+        "by_day": [day_map[k] for k in day_keys],
+        "top_tags": [{"name": k, "count": v} for k, v in tags_counter.most_common(10)],
+    }
+
+
+def export_events_csv(days: int = 30) -> str:
+    days = max(1, min(365, int(days)))
+    start_day = (datetime.now().astimezone() - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    rows = _fetch_analytics_rows(start_day)
+    buf = io.StringIO()
+    buf.write("\ufeff")
+    w = csv.writer(buf)
+    w.writerow([
+        "Waktu", "Kategori", "Objek", "Keyakinan (%)", "Mencurigakan",
+        "Alasan", "Warna / Ciri", "Estimasi Tinggi (cm)", "Rentang Usia", "Ringkasan AI",
+    ])
+    for r in rows:
+        w.writerow([
+            r["detected_at"],
+            r["category"],
+            r["label"],
+            round(float(r["confidence"] or 0) * 100, 1),
+            "Ya" if r["suspicious"] else "Tidak",
+            "; ".join(r["reasons"]),
+            "; ".join(r["colors"]),
+            r["est_height_cm"] or "",
+            r["ai_age_range"] or "",
+            r["ai_summary"] or "",
+        ])
+    return buf.getvalue()
+
+
 def delete_event(local_uid: str):
     r_paths = []
     if not C.IS_VERCEL:
@@ -433,6 +611,48 @@ def delete_event(local_uid: str):
                                headers=_admin_headers({"Content-Type": "application/json"}), json={"prefixes": r_paths})
         except Exception:
             pass
+
+
+def publish_tunnel_url(url: str):
+    clean = (url or "").strip().rstrip("/")
+    if not (C.has_supabase() and clean):
+        return
+    try:
+        with _http() as cl:
+            cl.post(
+                f"{C.SUPABASE_URL}/rest/v1/settings?on_conflict=camera_id",
+                headers=_rest_headers({"Prefer": "resolution=merge-duplicates,return=minimal"}),
+                json={
+                    "camera_id": f"{C.CAMERA_ID}:tunnel",
+                    "config": {"tunnel_url": clean, "ts": time.time()},
+                    "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                },
+            )
+    except Exception:
+        pass
+
+
+def get_cloud_tunnel_url() -> str:
+    if not C.has_supabase():
+        return ""
+    now = time.time()
+    if now - _tunnel_cache["t"] < 15:
+        return _tunnel_cache["url"]
+    active = ""
+    try:
+        key = urllib.parse.quote(f"{C.CAMERA_ID}:tunnel")
+        with _http() as cl:
+            r = cl.get(f"{C.SUPABASE_URL}/rest/v1/settings?camera_id=eq.{key}&limit=1", headers=_rest_headers())
+            if r.status_code == 200 and r.json():
+                cfg = r.json()[0].get("config") or {}
+                u = str(cfg.get("tunnel_url") or "").strip().rstrip("/")
+                ts = float(cfg.get("ts") or 0)
+                if u.startswith("https://") and (now - ts < 180):
+                    active = u
+    except Exception:
+        pass
+    _tunnel_cache.update(t=now, url=active)
+    return active
 
 
 def upsert_camera_heartbeat(stream_ok: bool, recording: bool, detector_ok: bool, fps: float, free_gb: float, total_gb: float):
@@ -522,7 +742,7 @@ def pull_cloud_settings() -> bool:
         "DETECT_CLASSES", "ROI", "DANGER_ROI", "HEIGHT_REF",
         "SUSPICIOUS_START", "SUSPICIOUS_END", "LOITER_SECONDS",
         "GEMINI_MODEL", "RETENTION_DAYS", "MIN_FREE_GB",
-        "TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID",
+        "TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID", "INSTANT_ALARM",
     }
     updates = {k: str(v) for k, v in cfg.items() if k in allowed_keys}
     if updates:

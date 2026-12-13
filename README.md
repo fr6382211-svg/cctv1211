@@ -1,25 +1,27 @@
-# CCTV Satpam (EZVIZ H8C + AI + Supabase + Tailscale)
+# CCTV Satpam (EZVIZ H8C + AI + Supabase + Vercel Cloud Tunnel + Flutter App)
 
-Rekam 24 jam, deteksi AI (Orang, Hewan, Kendaraan, Warna, Aturan Mencurigakan, Gemini Vision), sinkronisasi database/storage **Supabase**, akses luar rumah via **Tailscale**, dan dashboard **PWA** (bisa dipasang seperti aplikasi di HP).
+Sistem NVR & Keamanan AI lengkap: rekam 24 jam, deteksi multi-objek (Orang, Hewan, Kendaraan, Warna Pakaian/Kendaraan, Estimasi Tinggi, Aturan Mencurigakan, & **Gemini Vision**), sinkronisasi **Supabase**, jembatan **Cloudflare Tunnel** otomatis agar **Live Cepat & Rekaman 24 Jam** bisa diputar langsung di **Vercel**, **Bot Telegram 2 Arah**, **Analitik & Ekspor CSV**, **Sirene Web/PWA**, serta **Aplikasi Android Flutter (`mobile_app/`)**.
 
-## Langkah Instalasi & Pemakaian
-1. Klik dua kali **`install.bat`** di laptop server — otomatis memasang Python, FFmpeg, seluruh library, dan menjalankan aplikasi.
-2. Buka alamat yang tampil di layar (`http://192.168.x.x:8000`) dari browser HP.
-3. **Jika memakai Supabase:**
-   - Jalankan isi file **`supabase_schema.sql`** 1 kali di **Supabase Dashboard → SQL Editor** (tombol *Salin SQL* juga tersedia di dashboard setelah login).
-   - Saat pertama membuka web, buat **Akun Admin Pertama** (Email & Password).
-4. **Akses dari luar rumah (Tailscale) + Aplikasi HP (PWA):**
-   - Pasang **Tailscale** di laptop server dan HP dengan akun yang sama.
-   - Buka `http://IP_TAILSCALE:8000` di Chrome HP (berfungsi dari luar rumah pakai kuota seluler) → pilih menu Chrome **Add to Home screen / Install app**.
-5. Klik dua kali **`autostart.bat`** sekali agar CCTV menyala otomatis setiap laptop dihidupkan.
+## Langkah Instalasi & Pemakaian (Tanpa Keyboard di Laptop Server)
+1. Klik dua kali **`install.bat`** di laptop server — otomatis memasang Python, FFmpeg, Cloudflared, seluruh library AI, dan langsung menyalakan semua layanan.
+2. Buka alamat lokal (`http://192.168.x.x:8000`) atau domain **Vercel** Anda dari browser HP.
+3. **Database Supabase:**
+   - Jalankan isi **`supabase_schema.sql`** 1 kali di **Supabase Dashboard → SQL Editor** (tombol *Salin SQL* tersedia di dashboard).
+   - Buat **Akun Admin Pertama** (Email & Password) saat pertama kali membuka web.
+4. **Bot Telegram Interaktif 2 Arah (Opsional):**
+   - Isi `TELEGRAM_TOKEN` & `TELEGRAM_CHAT_ID` di tab **Pengaturan**.
+   - Kirim perintah ke bot kapan saja: `/foto`, `/live`, `/status`, `/terakhir`, `/alarm on`, `/alarm off`.
+5. **Menyala Otomatis Saat Laptop Hidup:**
+   - Klik dua kali **`autostart.bat`** satu kali.
 
-## File Utama
-- `install.bat` / `run_all.bat` / `autostart.bat` / `hapus_autostart.bat` — skrip 1-klik Windows
-- `main.py` — pengawas proses & port
-- `config.py` — konfigurasi `.env`, FFmpeg auto-detect, IP LAN & Tailscale
-- `supa.py` — database lokal SQLite + sinkronisasi PostgreSQL, Storage, & Auth Supabase
-- `ai_vision.py` — deteksi warna HSV/IR, aturan mencurigakan, estimasi tinggi, & Gemini Vision (`google-genai`)
-- `detector.py` — deteksi multi-objek, foto, klip H.264, Telegram, & heartbeat
-- `recorder.py` — perekam 24 jam (`-c:v copy` fragmented MP4) + pembersihan disk
-- `server.py` & `web_ui.py` — dashboard web PWA, login, kejadian AI, gambar zona ROI/kalibrasi tinggi visual
-- `supabase_schema.sql` — skrip tabel database & RLS Supabase
+## Arsitektur & File Utama
+- `install.bat` / `run_all.bat` / `autostart.bat` / `hapus_autostart.bat` — skrip 1-klik Windows (ramah mouse, tanpa perlu mengetik)
+- `main.py` — pengawas proses (`recorder`, `detector`, `website`, `tunnel`) dengan Windows Job Object
+- `tunnel.py` — jembatan otomatis Cloudflare Tunnel dari laptop rumah ke Vercel (HMAC-signed media & API bridge)
+- `tg_bot.py` — bot Telegram 2 arah (`/foto`, `/live`, `/status`, `/terakhir`, `/alarm on|off`)
+- `ai_vision.py` & `detector.py` — deteksi YOLOv8n, warna HSV/IR malam, aturan mencurigakan, estimasi tinggi, & Gemini Vision (`google-genai`)
+- `recorder.py` — perekam 24 jam (`-c:v copy` fragmented MP4) + rotasi disk otomatis
+- `supa.py` — database lokal SQLite + Supabase PostgreSQL/Storage/Auth (`ES256` JWKS) + Analitik + Pencarian Pintar + CSV
+- `server.py` & `web_ui.py` — FastAPI + PWA Service Worker (`/sw.js`), Sirene Audio Web, Grafik Analitik, & Editor Zona Visual
+- `api/index.py` & `vercel.json` — entrypoint ringan untuk Vercel Serverless (`< 500 MB`)
+- `mobile_app/` — aplikasi Android & Tablet berbasis **Flutter** (arsitektur MVVM)

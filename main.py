@@ -166,6 +166,8 @@ if __name__ == "__main__":
     pid_file.write_text(str(os.getpid()))
 
     SERVICES["website"][-1] = str(active_port)
+    if C.ENABLE_TUNNEL:
+        SERVICES["tunnel"] = [sys.executable, "tunnel.py", str(active_port)]
     _print_urls(active_port)
     job = _create_windows_job()
     procs, started_at, backoff, next_try = {}, {}, {}, {}

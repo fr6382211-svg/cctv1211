@@ -1,4 +1,4 @@
-"""Template HTML, CSS, JS, dan aset PWA untuk login dan dashboard CCTV Satpam."""
+"""Template HTML, CSS, JS, dan aset PWA (termasuk Service Worker) untuk login dan dashboard CCTV Satpam."""
 
 ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
 <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3b82f6"/><stop offset="1" stop-color="#6366f1"/></linearGradient></defs>
@@ -7,6 +7,31 @@ ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
 <circle cx="64" cy="67" r="16" fill="none" stroke="#fff" stroke-width="7"/>
 <circle cx="90" cy="52" r="4" fill="#10b981"/>
 </svg>"""
+
+SW_JS = r"""const CACHE='cctv-satpam-v2';
+const ASSETS=['/manifest.webmanifest','/icon.svg','/login'];
+self.addEventListener('install',e=>{
+  e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS)).then(()=>self.skipWaiting()));
+});
+self.addEventListener('activate',e=>{
+  e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));
+});
+self.addEventListener('fetch',e=>{
+  const u=new URL(e.request.url);
+  if(e.request.method!=='GET'||u.pathname.startsWith('/api/')||u.pathname==='/live.jpg'||u.pathname.startsWith('/files/')||u.pathname.startsWith('/thumb/'))return;
+  e.respondWith(fetch(e.request).then(r=>{
+    if(r.ok&&u.origin===location.origin){const cl=r.clone();caches.open(CACHE).then(c=>c.put(e.request,cl));}
+    return r;
+  }).catch(()=>caches.match(e.request)));
+});
+self.addEventListener('notificationclick',e=>{
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({type:'window',includeUncontrolled:true}).then(cs=>{
+    for(const c of cs){if('focus' in c)return c.focus();}
+    if(self.clients.openWindow)return self.clients.openWindow('/');
+  }));
+});
+"""
 
 LOGIN_HTML = r"""<!doctype html><html lang="id"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -46,6 +71,7 @@ button:disabled{opacity:.6;cursor:wait}
   <div class="msg" id="msg"></div>
 </div>
 <script>
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 const $=i=>document.getElementById(i);
 let mode='login',useSupa=true;
 fetch('/api/auth/state').then(r=>r.json()).then(st=>{
@@ -110,6 +136,7 @@ header{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--card)
 .dot.on{background:var(--ok);box-shadow:0 0 0 3px #10b98126}
 .icon-btn{height:34px;padding:0 10px;border-radius:10px;border:1px solid var(--line);background:var(--surf);display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:600}
 .icon-btn:hover{border-color:var(--ac)}
+.icon-btn.armed{border-color:var(--bad);color:var(--bad);background:#ef444418}
 .wrap{max-width:1360px;margin:auto;padding:16px}
 .metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:16px}
 .metric{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;box-shadow:var(--sh)}
@@ -128,11 +155,12 @@ header{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--card)
 .tabs button.on{background:var(--ac);color:#fff}
 .filters{display:none;flex-wrap:wrap;gap:8px;align-items:center}
 .filters.show{display:flex}
-.chip{border:1px solid var(--line);background:var(--card);color:var(--mut);padding:6px 11px;border-radius:999px;font-size:12px;font-weight:600;cursor:pointer}
+.chip{border:1px solid var(--line);background:var(--card);color:var(--mut);padding:6px 11px;border-radius:999px;font-size:12px;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:4px}
 .chip.on,.chip:hover{border-color:var(--ac);color:var(--tx)}
 .chip.on{background:color-mix(in srgb,var(--ac) 16%,transparent);color:var(--ac)}
 .chip.bad.on{background:#ef444424;border-color:var(--bad);color:var(--bad)}
-input[type=date]{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:6px 10px;font-size:13px}
+input[type=date],.q-in{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:6px 10px;font-size:13px}
+.q-in{min-width:190px}
 .count{font-size:12px;color:var(--mut)}
 .live-card{background:var(--card);border:1px solid var(--line);border-radius:16px;overflow:hidden;box-shadow:var(--sh);max-width:1020px;margin:auto}
 .live-box{position:relative;aspect-ratio:16/9;background:#05070b;display:grid;place-items:center}
@@ -168,6 +196,15 @@ input[type=date]{border:1px solid var(--line);background:var(--card);border-radi
 .mini:hover{border-color:var(--ac)}.mini.bad{color:var(--bad)}
 .empty{background:var(--card);border:1px dashed var(--line);border-radius:16px;padding:44px 20px;text-align:center;color:var(--mut);font-size:14px}
 .more{display:block;margin:20px auto 6px;padding:10px 22px}
+.an-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:16px}
+.an-grid{display:grid;grid-template-columns:1.4fr 1fr;gap:16px}
+.bars{display:flex;align-items:flex-end;gap:4px;height:175px;padding:16px 4px 4px;border-bottom:1px solid var(--line)}
+.bcol{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;height:100%;justify-content:flex-end;gap:4px}
+.bstack{width:100%;max-width:28px;background:color-mix(in srgb,var(--ac) 35%,var(--surf));border:1px solid color-mix(in srgb,var(--ac) 70%,transparent);border-radius:5px 5px 0 0;position:relative;overflow:hidden;min-height:2px;transition:height .3s}
+.bstack i{position:absolute;left:0;right:0;bottom:0;background:var(--bad);display:block}
+.blbl{font-size:10px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.tag-row{margin:9px 0}
+.tag-head{display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px}
 .set-grid{display:grid;grid-template-columns:1.25fr 1fr;gap:16px;align-items:start}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;box-shadow:var(--sh)}
 .panel h2{margin:0 0 6px;font-size:16px}.panel p.hint{margin:0 0 12px;font-size:12px;color:var(--mut)}
@@ -187,12 +224,13 @@ input[type=date]{border:1px solid var(--line);background:var(--card);border-radi
 .cm-box{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px;max-width:400px;width:100%;box-shadow:var(--sh)}
 .cm-box h3{margin:0 0 8px;font-size:16px}.cm-box p{margin:0 0 16px;font-size:13px;color:var(--mut);word-break:break-all}
 .cm-acts{display:flex;justify-content:flex-end;gap:8px}
-#toast{position:fixed;right:16px;bottom:16px;background:var(--card);border:1px solid var(--line);color:var(--tx);padding:10px 14px;border-radius:10px;font-size:13px;box-shadow:var(--sh);z-index:60;display:none}
+#toast{position:fixed;right:16px;bottom:16px;background:var(--card);border:1px solid var(--line);color:var(--tx);padding:10px 14px;border-radius:10px;font-size:13px;box-shadow:var(--sh);z-index:60;display:none;max-width:360px}
 #toast.show{display:block}
-@media(max-width:900px){.set-grid{grid-template-columns:1fr}}
+#toast.bad{border-color:var(--bad);background:color-mix(in srgb,var(--bad) 16%,var(--card))}
+@media(max-width:900px){.set-grid,.an-grid{grid-template-columns:1fr}.an-kpis{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:760px){
   .metrics{grid-template-columns:1fr}
-  .tabs{width:100%}.tabs button{flex:1;padding:8px 6px;font-size:12px}
+  .tabs{width:100%}.tabs button{flex:1;padding:8px 5px;font-size:12px}
   .wrap{padding:12px}
 }
 </style></head><body>
@@ -205,6 +243,7 @@ input[type=date]{border:1px solid var(--line);background:var(--card);border-radi
     <span class="pill"><i class="dot" id="s3"></i>Kamera</span>
     <span class="pill"><i class="dot" id="s1"></i>Perekam</span>
     <span class="pill"><i class="dot" id="s2"></i>Detektor</span>
+    <button class="icon-btn" id="siren-btn" title="Bunyikan sirene browser saat ada kejadian mencurigakan">🔕 Bisu</button>
     <button class="icon-btn" id="theme-btn" title="Ganti tema"></button>
     <button class="icon-btn" id="logout-btn" title="Keluar">Keluar</button>
   </div>
@@ -219,19 +258,21 @@ input[type=date]{border:1px solid var(--line);background:var(--card);border-radi
   <div class="metrics">
     <div class="metric"><div class="lbl">Orang Terakhir</div><div class="val" id="m-last">Memuat...</div><div class="sub" id="m-counts">-</div></div>
     <div class="metric"><div class="lbl">Penyimpanan Disk</div><div class="val" id="m-disk">-</div><div class="pbar"><i id="m-bar" style="width:0"></i></div><div class="sub" id="m-ret">-</div></div>
-    <div class="metric"><div class="lbl">Cloud, AI &amp; Tailscale</div><div class="val" id="m-cloud">-</div><div class="sub" id="m-ts">-</div></div>
+    <div class="metric"><div class="lbl">Cloud, AI &amp; Jaringan</div><div class="val" id="m-cloud">-</div><div class="sub" id="m-ts">-</div></div>
   </div>
 
   <div class="toolbar">
     <div class="tabs" role="tablist">
       <button data-k="live" class="on">Live</button>
       <button data-k="events">Kejadian AI</button>
+      <button data-k="analytics">Analitik</button>
       <button data-k="foto">Foto</button>
       <button data-k="klip">Klip</button>
       <button data-k="rekaman">24 Jam</button>
       <button data-k="settings">Pengaturan</button>
     </div>
     <div class="filters" id="filters">
+      <input type="search" class="q-in" id="q" placeholder="Cari: merah, motor, malam..." style="display:none">
       <button class="chip on" data-q="all">Semua</button>
       <button class="chip bad" data-cat="sus" style="display:none" id="chip-sus">Mencurigakan</button>
       <button class="chip" data-cat="person" style="display:none" id="chip-p">Orang</button>
@@ -240,6 +281,7 @@ input[type=date]{border:1px solid var(--line);background:var(--card);border-radi
       <button class="chip" data-q="today">Hari Ini</button>
       <button class="chip" data-q="yest">Kemarin</button>
       <input type="date" id="d" title="Pilih tanggal">
+      <a class="chip" id="csv-btn" href="/api/events/export.csv?days=30" download style="display:none">Unduh CSV</a>
       <span class="count" id="cnt"></span>
     </div>
   </div>
@@ -276,12 +318,55 @@ input[type=date]{border:1px solid var(--line);background:var(--card);border-radi
 <div id="toast"></div>
 
 <script>
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 const $=i=>document.getElementById(i);
-let kind='live',offset=0,livePaused=false,liveTimer=null,pendingDel=null,lbItem=null,toastTimer=null,evCat='',evSus=false,curCfg=null,isVercel=false;
+let kind='live',offset=0,livePaused=false,liveTimer=null,pendingDel=null,lbItem=null,toastTimer=null;
+let evCat='',evSus=false,evQuery='',qTimer=null,anDays=7,curCfg=null,isVercel=false,tunnelActive=false;
+let sirenOn=localStorage.getItem('cctv_siren')==='1',audioCtx=null,lastSusUid=null;
+
 function esc(s){return String(s).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;')}
-function toast(msg){const t=$('toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),3200)}
+function toast(msg,isBad=false){const t=$('toast');t.textContent=msg;t.className=isBad?'show bad':'show';clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.className='',isBad?6000:3200)}
 function localDateStr(daysAgo=0){const dt=new Date(Date.now()-daysAgo*86400000);return `${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,'0')}-${String(dt.getDate()).padStart(2,'0')}`}
 function fmtIso(s){try{return new Date(s).toLocaleString('id-ID')}catch{return s}}
+
+function ensureAudio(){
+  const AC=window.AudioContext||window.webkitAudioContext;
+  if(!AC)return null;
+  if(!audioCtx)audioCtx=new AC();
+  if(audioCtx.state==='suspended')audioCtx.resume();
+  return audioCtx;
+}
+function playSiren(pulses=3){
+  const ctx=ensureAudio();
+  if(!ctx)return;
+  const now=ctx.currentTime;
+  for(let i=0;i<pulses;i++){
+    const o=ctx.createOscillator(),g=ctx.createGain();
+    o.type='sawtooth';
+    o.frequency.setValueAtTime(880,now+i*0.42);
+    o.frequency.setValueAtTime(640,now+i*0.42+0.2);
+    g.gain.setValueAtTime(0.14,now+i*0.42);
+    g.gain.exponentialRampToValueAtTime(0.001,now+i*0.42+0.39);
+    o.connect(g);g.connect(ctx.destination);
+    o.start(now+i*0.42);o.stop(now+i*0.42+0.4);
+  }
+}
+function syncSirenBtn(){
+  const b=$('siren-btn');
+  b.textContent=sirenOn?'🔔 Alarm':'🔕 Bisu';
+  b.classList.toggle('armed',sirenOn);
+}
+syncSirenBtn();
+$('siren-btn').onclick=async()=>{
+  sirenOn=!sirenOn;
+  localStorage.setItem('cctv_siren',sirenOn?'1':'0');
+  syncSirenBtn();
+  if(sirenOn){
+    playSiren(1);
+    if('Notification' in window&&Notification.permission==='default'){try{await Notification.requestPermission()}catch{}}
+    toast('Sirene browser aktif! Akan berbunyi saat ada deteksi mencurigakan baru.');
+  }else toast('Sirene browser dibisukan.');
+};
 
 function applyTheme(t){
   document.documentElement.setAttribute('data-theme',t);
@@ -303,19 +388,41 @@ async function loadStatus(){
   try{
     const s=await(await apiFetch('/api/status')).json();
     isVercel=!!s.is_vercel;
+    tunnelActive=!!s.tunnel_active;
     dot('s1',s.perekam);dot('s2',s.detektor);dot('s3',s.stream);
-    $('sub-hdr').textContent=s.user_email?`Masuk sebagai ${s.user_email}`:'Pantau langsung & rekaman 24 jam';
+    $('sub-hdr').textContent=(s.user_email?`Masuk sebagai ${s.user_email}`:'Pantau langsung & rekaman 24 jam')+(s.instant_alarm?' · 🔔 SIAGA PENUH':'');
     $('m-last').textContent=s.last_person||'Belum ada deteksi';
-    $('m-counts').textContent=isVercel?`${s.isi.foto.n} kejadian tersimpan di cloud`:`${s.isi.foto.n} foto · ${s.isi.klip.n} klip · ${s.isi.rekaman.n} rekaman`;
+    $('m-counts').textContent=(isVercel&&!tunnelActive)?`${s.isi.foto.n} kejadian di cloud`:`${s.isi.foto.n} foto · ${s.isi.klip.n} klip · ${s.isi.rekaman.n} rekaman`;
     const pct=Math.min(100,Math.round(100*(s.disk_total_gb-s.disk_free_gb)/Math.max(1,s.disk_total_gb)));
     $('m-disk').textContent=`${s.disk_free_gb} GB kosong / ${s.disk_total_gb} GB`;
     const bar=$('m-bar');bar.style.width=pct+'%';bar.className=pct>90?'bad':pct>75?'warn':'';
     $('m-ret').textContent=`Terpakai ${pct}% · Hapus otomatis > ${s.retensi_hari} hari`;
     const sb=s.supabase||{};
     $('m-cloud').textContent=`DB: ${sb.schema_ready?'Aktif':sb.configured?'Perlu SQL':'Lokal'} · AI: ${s.gemini_on?'Aktif':'Off'}`;
-    $('m-ts').textContent=isVercel?'Mode Cloud (Vercel)':(s.tailscale_ip?`Tailscale: http://${s.tailscale_ip}:${s.web_port}`:'Tailscale: belum aktif (akses Wi-Fi lokal)');
+    if(isVercel){
+      $('m-ts').textContent=tunnelActive?'Tunnel Laptop Rumah: Terhubung 🟢 (Live & 24 Jam Aktif)':'Mode Cloud (Nyalakan laptop rumah untuk Live Cepat & 24 Jam)';
+    }else{
+      const tsTxt=s.tailscale_ip?`Tailscale: http://${s.tailscale_ip}:${s.web_port}`:'Wi-Fi Lokal';
+      $('m-ts').textContent=tsTxt+(tunnelActive?' · Tunnel Cloud Aktif 🟢':'');
+    }
     $('sql-banner').classList.toggle('show',!!(sb.configured&&!sb.schema_ready));
     if(sb.sql_editor_url)$('open-sql').href=sb.sql_editor_url;
+
+    const ls=s.latest_suspicious;
+    if(ls&&ls.uid){
+      if(lastSusUid!==null&&ls.uid!==lastSusUid){
+        const rsn=(ls.reasons&&ls.reasons.length)?` (${ls.reasons.join(', ')})`:'';
+        const alertMsg=`⚠️ MENCURIGAKAN: ${ls.label}${rsn}`;
+        toast(alertMsg,true);
+        if(sirenOn)playSiren(3);
+        if('Notification' in window&&Notification.permission==='granted'){
+          try{new Notification('⚠️ CCTV Satpam: Mencurigakan!',{body:`${ls.label}${rsn}`,icon:'/icon.svg',tag:ls.uid})}catch{}
+        }
+      }
+      lastSusUid=ls.uid;
+    }else if(lastSusUid===null){
+      lastSusUid='';
+    }
   }catch(e){if(e.message!=='auth')['s1','s2','s3'].forEach(i=>dot(i,false))}
 }
 
@@ -346,7 +453,14 @@ function renderLive(){
   </div>`;
   const im=$('live'),badge=$('lbadge'),st=$('lstate'),msg=$('lmsg'),meta=$('lmeta');
   const tick=()=>{if(kind==='live'&&!livePaused)im.src='/live.jpg?'+Date.now()};
-  im.onload=()=>{msg.style.display='none';im.style.display='block';if(!livePaused){badge.className='live-badge';st.textContent=isVercel?'CLOUD':'LIVE'}meta.textContent=(isVercel?'Mode Cloud · Diperbarui ':'Terakhir diperbarui: ')+new Date().toLocaleTimeString('id-ID');clearTimeout(liveTimer);liveTimer=setTimeout(tick,isVercel?5000:1000)};
+  im.onload=()=>{
+    msg.style.display='none';im.style.display='block';
+    const modeLbl=!isVercel?'LIVE':(tunnelActive?'LIVE TUNNEL':'CLOUD');
+    const delayMs=!isVercel?1000:(tunnelActive?1400:5000);
+    if(!livePaused){badge.className='live-badge';st.textContent=modeLbl}
+    meta.textContent=`${modeLbl} · Diperbarui `+new Date().toLocaleTimeString('id-ID');
+    clearTimeout(liveTimer);liveTimer=setTimeout(tick,delayMs);
+  };
   im.onerror=()=>{im.style.display='none';msg.style.display='block';badge.className='live-badge off';st.textContent='MENUNGGU';meta.textContent='Kamera belum mengirim gambar';clearTimeout(liveTimer);liveTimer=setTimeout(tick,3000)};
   $('btn-pause').onclick=()=>{livePaused=!livePaused;$('btn-pause').textContent=livePaused?'Lanjutkan':'Jeda';if(livePaused){badge.className='live-badge paused';st.textContent='JEDA';clearTimeout(liveTimer)}else{tick()}};
   $('btn-fs').onclick=()=>{const b=$('live-box');if(document.fullscreenElement)document.exitFullscreen();else if(b.requestFullscreen)b.requestFullscreen()};
@@ -364,7 +478,7 @@ function eventCardHtml(e){
   if(e.ai_age_range&&e.ai_age_range!=='Tidak jelas')badges.push(`<span class="b">Usia: ${esc(e.ai_age_range)}</span>`);
   const aiBox=e.ai_summary?`<div class="ai-note">${esc(e.ai_summary)}</div>`:'';
   const clipBtn=e.clip_url?`<button class="mini" data-vid="${esc(e.clip_url)}" data-cap="${esc(fmtIso(e.detected_at))}" data-name="${esc(e.local_clip||'klip.mp4')}">Putar Klip</button>`:'';
-  const dlBtn=e.photo_url?`<a class="mini" href="${esc(e.photo_url)}${e.photo_url.includes('?')?'':'?dl=1'}" download="${esc(e.local_photo||'foto.jpg')}">Unduh</a>`:'';
+  const dlBtn=e.photo_url?`<a class="mini" href="${esc(e.photo_url)}${e.photo_url.includes('?')?'&dl=1':'?dl=1'}" download="${esc(e.local_photo||'foto.jpg')}">Unduh</a>`:'';
   return `<div class="c ${e.suspicious?'sus':''}"><div class="media">${img}<span class="tag ${tagCls}">${esc(tagTxt)}</span></div>
     <div class="c-body"><div class="c-top"><div class="c-time">${esc(fmtIso(e.detected_at))}</div><div class="c-size">${Math.round((e.confidence||0)*100)}%</div></div>
     <div class="badges">${badges.join('')}</div>${aiBox}
@@ -372,13 +486,14 @@ function eventCardHtml(e){
 }
 
 function mediaCardHtml(f){
-  const u=f.url||('/files/'+kind+'/'+encodeURIComponent(f.name)),th='/thumb/'+kind+'/'+encodeURIComponent(f.name);
-  const dlHref=u+(u.includes('?')?'':'?dl=1');
+  const u=f.url||('/files/'+kind+'/'+encodeURIComponent(f.name));
+  const th=f.thumb_url||('/thumb/'+kind+'/'+encodeURIComponent(f.name));
+  const dlHref=u+(u.includes('?')?'&dl=1':'?dl=1');
   const label=kind==='foto'?'FOTO':kind==='klip'?'KLIP':'24 JAM';
-  const delAttr=f.url&&f.uid?`data-del-ev="${esc(f.uid)}"`:`data-del="${esc(f.name)}"`;
+  const delAttr=(f.url&&f.uid)?`data-del-ev="${esc(f.uid)}"`:`data-del="${esc(f.name)}"`;
   const m=kind==='foto'
-    ?`<img loading="lazy" src="${f.thumb?th:u}" data-lb="${esc(u)}" data-cap="${esc(f.time+(f.mb?' · '+f.mb+' MB':''))}" data-name="${esc(f.name)}" data-ev="${esc(f.url&&f.uid?f.uid:'')}">`
-    :`<video controls preload="none" ${f.thumb?`poster="${th}"`:''} src="${esc(u)}"></video>`;
+    ?`<img loading="lazy" src="${f.thumb?esc(th):esc(u)}" data-lb="${esc(u)}" data-cap="${esc(f.time+(f.mb?' · '+f.mb+' MB':''))}" data-name="${esc(f.name)}" data-ev="${esc(f.url&&f.uid?f.uid:'')}">`
+    :`<video controls preload="none" ${f.thumb?`poster="${esc(th)}"`:''} src="${esc(u)}"></video>`;
   return `<div class="c"><div class="media">${m}<span class="tag">${label}</span></div>
     <div class="c-body"><div class="c-top"><div class="c-time">${esc(f.time)}</div><div class="c-size">${f.mb?f.mb+' MB':'Cloud'}</div></div>
     <div class="c-btns"><a class="mini" href="${esc(dlHref)}" download="${esc(f.name)}">Unduh</a><button class="mini bad" ${delAttr}>Hapus</button></div></div></div>`;
@@ -390,15 +505,15 @@ async function loadList(append=false){
   try{
     let url='';
     if(kind==='events'){
-      url=`/api/events?offset=${offset}&limit=50`+(evCat?`&category=${evCat}`:'')+(evSus?'&suspicious=1':'')+(d?`&date=${d}`:'');
+      url=`/api/events?offset=${offset}&limit=50`+(evCat?`&category=${evCat}`:'')+(evSus?'&suspicious=1':'')+(d?`&date=${d}`:'')+(evQuery?`&q=${encodeURIComponent(evQuery)}`:'');
     }else{
       url=`/api/list/${kind}?offset=${offset}&limit=100`+(d?`&date=${d}`:'');
     }
     const r=await apiFetch(url);const res=await r.json();const a=res.items||[];
     $('cnt').textContent=res.total?`${Math.min(offset+a.length,res.total)} / ${res.total} item`:'';
     if(!append&&!a.length){
-      $('v').innerHTML=(res.is_vercel&&kind==='rekaman')
-        ?'<div class="empty">Rekaman 24 jam penuh tersimpan di harddisk laptop rumah. Buka lewat Tailscale untuk memutar segmen 24 jam.</div>'
+      $('v').innerHTML=(res.is_vercel&&kind==='rekaman'&&!res.tunnel_active)
+        ?'<div class="empty">Laptop server rumah sedang offline atau Cloudflare Tunnel belum aktif. Jalankan <b>install.bat</b> / <b>run_all.bat</b> di laptop rumah agar rekaman 24 jam bisa diputar langsung di Vercel.</div>'
         :'<div class="empty">Belum ada data pada pilihan ini.</div>';
       return;
     }
@@ -407,6 +522,70 @@ async function loadList(append=false){
     offset+=a.length;const old=$('more');if(old)old.remove();
     if(res.has_more){const b=document.createElement('button');b.id='more';b.className='btn more';b.textContent=`Muat lebih banyak (${offset} / ${res.total})`;b.onclick=()=>loadList(true);$('v').appendChild(b)}
   }catch(e){if(e.message!=='auth')$('v').innerHTML='<div class="empty">Gagal memuat daftar data.</div>'}
+}
+
+async function renderAnalytics(){
+  $('v').innerHTML='<div class="empty">Menghitung statistik & grafik analitik...</div>';
+  try{
+    const a=await(await apiFetch(`/api/analytics?days=${anDays}`)).json();
+    const maxHr=Math.max(1,...a.by_hour.map(x=>x.total));
+    const maxDay=Math.max(1,...a.by_day.map(x=>x.total));
+    const maxTag=Math.max(1,...(a.top_tags.length?a.top_tags.map(x=>x.count):[1]));
+    const hrBars=a.by_hour.map(x=>{
+      const hPct=Math.round((x.total/maxHr)*100);
+      const sPct=x.total?Math.round((x.suspicious/x.total)*100):0;
+      return `<div class="bcol" title="Jam ${String(x.hour).padStart(2,'0')}:00 — ${x.total} kejadian (${x.suspicious} mencurigakan)">
+        <div class="bstack" style="height:${Math.max(2,hPct)}%"><i style="height:${sPct}%"></i></div>
+        <span class="blbl">${String(x.hour).padStart(2,'0')}</span>
+      </div>`;
+    }).join('');
+    const dayBars=a.by_day.map(x=>{
+      const hPct=Math.round((x.total/maxDay)*100);
+      const sPct=x.total?Math.round((x.suspicious/x.total)*100):0;
+      return `<div class="bcol" title="${x.date} — ${x.total} kejadian (${x.suspicious} mencurigakan)">
+        <div class="bstack" style="height:${Math.max(2,hPct)}%"><i style="height:${sPct}%"></i></div>
+        <span class="blbl">${esc(x.label)}</span>
+      </div>`;
+    }).join('');
+    const tagsHtml=a.top_tags.length?a.top_tags.map(t=>`<div class="tag-row">
+      <div class="tag-head"><span>${esc(t.name)}</span><b>${t.count}</b></div>
+      <div class="pbar"><i class="${t.name.startsWith('⚠️')?'bad':''}" style="width:${Math.round((t.count/maxTag)*100)}%"></i></div>
+    </div>`).join(''):'<p class="hint">Belum ada data warna/ciri pada periode ini.</p>';
+
+    $('v').innerHTML=`
+      <div class="actions" style="margin-bottom:14px;justify-content:space-between">
+        <div class="actions">
+          ${[7,14,30].map(d=>`<button class="chip ${anDays===d?'on':''}" data-andays="${d}">${d} Hari Terakhir</button>`).join('')}
+        </div>
+        <a class="btn" href="/api/events/export.csv?days=${anDays}" download>Unduh Laporan CSV (${anDays} Hari)</a>
+      </div>
+      <div class="an-kpis">
+        <div class="metric"><div class="lbl">Total Kejadian</div><div class="val">${a.total}</div><div class="sub">${anDays} hari terakhir</div></div>
+        <div class="metric"><div class="lbl">Mencurigakan</div><div class="val" style="color:var(--bad)">${a.suspicious}</div><div class="sub">Prioritas keamanan</div></div>
+        <div class="metric"><div class="lbl">Deteksi Orang</div><div class="val">${a.by_category.person||0}</div><div class="sub">Tamu / pejalan kaki</div></div>
+        <div class="metric"><div class="lbl">Kendaraan &amp; Hewan</div><div class="val">${(a.by_category.vehicle||0)+(a.by_category.animal||0)}</div><div class="sub">${a.by_category.vehicle||0} kendaraan · ${a.by_category.animal||0} hewan</div></div>
+      </div>
+      <div class="an-grid">
+        <div style="display:flex;flex-direction:column;gap:16px">
+          <div class="panel">
+            <h2>Pola Aktivitas per Jam (00:00 – 23:00)</h2>
+            <p class="hint">Biru = total kejadian, Merah = kejadian mencurigakan. Arahkan kursor/sentuh batang untuk detail.</p>
+            <div class="bars">${hrBars}</div>
+          </div>
+          <div class="panel">
+            <h2>Tren Harian (${anDays} Hari)</h2>
+            <p class="hint">Perbandingan jumlah aktivitas per hari.</p>
+            <div class="bars">${dayBars}</div>
+          </div>
+        </div>
+        <div class="panel">
+          <h2>Warna, Ciri &amp; Pemicu Terbanyak</h2>
+          <p class="hint">Dominasi warna pakaian/kendaraan dan alasan mencurigakan yang paling sering terekam.</p>
+          ${tagsHtml}
+        </div>
+      </div>`;
+    document.querySelectorAll('[data-andays]').forEach(b=>b.onclick=()=>{anDays=+b.dataset.andays;renderAnalytics()});
+  }catch(e){if(e.message!=='auth')$('v').innerHTML='<div class="empty">Gagal memuat analitik.</div>'}
 }
 
 async function renderSettings(){
@@ -440,6 +619,12 @@ async function renderSettings(){
           <label><input type="checkbox" id="c-animal" ${cfg.detect_classes.includes('animal')?'checked':''}> Hewan</label>
         </div>
       </div>
+      <div class="fld">
+        <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;color:var(--tx)">
+          <input type="checkbox" id="s-instant" ${cfg.instant_alarm?'checked':''} style="width:auto">
+          <span>🔔 <b>Mode Siaga Penuh</b> (setiap orang langsung ditandai Mencurigakan)</span>
+        </label>
+      </div>
       <div class="row2">
         <div class="fld"><label>Jam Rawan Mulai</label><input id="s-start" type="time" value="${esc(cfg.suspicious_start)}"></div>
         <div class="fld"><label>Jam Rawan Selesai</label><input id="s-end" type="time" value="${esc(cfg.suspicious_end)}"></div>
@@ -458,10 +643,10 @@ async function renderSettings(){
         <div class="fld"><label>Simpan Rekaman (Hari)</label><input id="s-ret" type="number" min="1" value="${cfg.retention_days}"></div>
         <div class="fld"><label>Minimal Disk Kosong (GB)</label><input id="s-free" type="number" min="1" step="0.5" value="${cfg.min_free_gb}"></div>
       </div>
-      <div class="fld"><label>Telegram Bot Token (opsional)</label><input id="s-tgt" type="text" value="${esc(cfg.telegram_token)}"></div>
-      <div class="fld"><label>Telegram Chat ID (opsional)</label><input id="s-tgc" type="text" value="${esc(cfg.telegram_chat_id)}"></div>
+      <div class="fld"><label>Telegram Bot Token (2 arah: /foto, /status, /terakhir, /alarm)</label><input id="s-tgt" type="text" value="${esc(cfg.telegram_token)}"></div>
+      <div class="fld"><label>Telegram Chat ID</label><input id="s-tgc" type="text" value="${esc(cfg.telegram_chat_id)}"></div>
       <button class="btn pri" id="save-set" style="width:100%;justify-content:center;margin-top:8px">Simpan Pengaturan</button>
-      <p class="hint" style="margin-top:12px"><b>Akses Luar Rumah (Tailscale) &amp; Aplikasi HP:</b> Pasang Tailscale di laptop server &amp; HP menggunakan akun yang sama, lalu buka alamat Tailscale dari Chrome HP → pilih <i>Add to Home screen / Install app</i>.</p>
+      <p class="hint" style="margin-top:12px"><b>Cloudflare Tunnel &amp; Aplikasi Mobile:</b> Laptop rumah otomatis membuka jembatan HTTPS aman ke Vercel untuk Live cepat &amp; rekaman 24 jam, serta mendukung aplikasi Flutter Android di folder <code>mobile_app/</code>.</p>
     </div>
   </div>`;
 
@@ -532,6 +717,7 @@ async function renderSettings(){
       suspicious_start:$('s-start').value||'22:00',
       suspicious_end:$('s-end').value||'05:00',
       loiter_seconds:+$('s-loiter').value||20,
+      instant_alarm:$('s-instant').checked,
       gemini_model:gem==='off'?'':gem,
       retention_days:+$('s-ret').value||7,
       min_free_gb:+$('s-free').value||5,
@@ -563,14 +749,14 @@ $('v').onclick=e=>{
   if(lb){
     lbItem={url:lb,name:e.target.dataset.name,uid:e.target.dataset.ev||''};
     $('lbv').pause();$('lbv').style.display='none';$('lbi').style.display='block';$('lbi').src=lb;
-    $('lb-cap').textContent=e.target.dataset.cap;$('lb-dl').href=lb+(lb.includes('?')?'':'?dl=1');$('lb-dl').download=lbItem.name;
+    $('lb-cap').textContent=e.target.dataset.cap;$('lb-dl').href=lb+(lb.includes('?')?'&dl=1':'?dl=1');$('lb-dl').download=lbItem.name;
     $('lb-del').style.display='';$('lb').classList.add('open');return;
   }
   const vid=e.target.dataset.vid;
   if(vid){
     lbItem={url:vid,name:e.target.dataset.name};
     $('lbi').style.display='none';$('lbv').style.display='block';$('lbv').src=vid;
-    $('lb-cap').textContent=e.target.dataset.cap;$('lb-dl').href=vid+(vid.includes('?')?'':'?dl=1');$('lb-dl').download=lbItem.name;
+    $('lb-cap').textContent=e.target.dataset.cap;$('lb-dl').href=vid+(vid.includes('?')?'&dl=1':'?dl=1');$('lb-dl').download=lbItem.name;
     $('lb-del').style.display='none';$('lb').classList.add('open');return;
   }
   const delEv=e.target.dataset.delEv;if(delEv){askDelete({uid:delEv,label:'Kejadian '+delEv});return}
@@ -593,12 +779,18 @@ document.querySelectorAll('.chip[data-cat]').forEach(c=>c.onclick=()=>{
   loadList(false);
 });
 $('d').onchange=()=>{document.querySelectorAll('.chip[data-q]').forEach(c=>c.classList.remove('on'));loadList(false)};
+$('q').oninput=()=>{
+  clearTimeout(qTimer);
+  qTimer=setTimeout(()=>{evQuery=$('q').value.trim();if(kind==='events')loadList(false)},300);
+};
 
 function show(){
-  const showFilt=kind!=='live'&&kind!=='settings';
+  const showFilt=kind!=='live'&&kind!=='settings'&&kind!=='analytics';
   $('filters').classList.toggle('show',showFilt);
-  ['chip-sus','chip-p','chip-v','chip-a'].forEach(id=>$(id).style.display=kind==='events'?'':'none');
+  const isEv=kind==='events';
+  ['chip-sus','chip-p','chip-v','chip-a','q','csv-btn'].forEach(id=>$(id).style.display=isEv?'':'none');
   if(kind==='live')renderLive();
+  else if(kind==='analytics'){clearTimeout(liveTimer);renderAnalytics()}
   else if(kind==='settings'){clearTimeout(liveTimer);renderSettings()}
   else{clearTimeout(liveTimer);loadList(false)}
 }

@@ -122,6 +122,15 @@ if errorlevel 1 (
     echo [PERINGATAN] Model yolov8n.pt akan diunduh saat detektor mulai berjalan.
 )
 
+where cloudflared >nul 2>&1
+if errorlevel 1 if not exist "%BASE%\cloudflared.exe" (
+    echo       - Mengunduh jembatan Cloudflare Tunnel ^(cloudflared.exe^)...
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe' -OutFile (Join-Path $env:BASE 'cloudflared.exe') -UseBasicParsing" >> "%LOG%" 2>&1
+    if errorlevel 1 (
+        echo [PERINGATAN] cloudflared.exe belum bisa diunduh otomatis. Tunnel Vercel bisa menyusul nanti.
+    )
+)
+
 if not exist ".env" if exist ".env.example" (
     copy /Y ".env.example" ".env" >nul
 )

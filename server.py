@@ -1,4 +1,4 @@
-"""Website dashboard CCTV + PWA + API: Auth (Supabase / lokal), Live, Kejadian AI, Galeri, & Pengaturan Visual."""
+"""Website dashboard CCTV + PWA + API: Auth (Supabase / lokal / Bridge Tunnel), Live, Kejadian AI, Analitik, Galeri, & Pengaturan Visual."""
 import asyncio
 import hashlib
 import hmac
@@ -7,7 +7,9 @@ import re
 import secrets
 import shutil
 import time
+import urllib.parse
 from datetime import datetime
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
@@ -17,7 +19,49 @@ import web_ui
 
 KINDS = {"foto": "*.jpg", "klip": "*.mp4", "rekaman": "*.mp4"}
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-_cache = {"t": 0.0, "v": None, "rec_t": 0.0, "rec_newest": 0.0, "ts_t": 0.0, "ts_ip": ""}
+_cache = {
+    "t": 0.0, "v": None, "rec_t": 0.0, "rec_newest": 0.0,
+    "ts_t": 0.0, "ts_ip": "", "sus_t": 0.0, "sus": None,
+}
+
+
+class _VercelPathNormalizeMiddleware:
+    """Normalisasi path ASGI pada Vercel Serverless Functions (rewrite __vp & /api/index)."""
+
+    def __init__(self, asgi_app):
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            qs_raw = scope.get("query_string", b"").decode("latin-1")
+            vp = None
+            if "__vp=" in qs_raw:
+                pairs = urllib.parse.parse_qsl(qs_raw, keep_blank_values=True)
+                kept = []
+                for k, v in pairs:
+                    if k == "__vp" and vp is None:
+                        vp = v
+                    else:
+                        kept.append((k, v))
+                scope = dict(scope)
+                scope["query_string"] = urllib.parse.urlencode(kept, doseq=True).encode("latin-1")
+            else:
+                scope = dict(scope)
+
+            path = ("/" + vp.lstrip("/")) if vp is not None else scope.get("path", "/")
+            if path in ("/api/index", "/api/index.py"):
+                path = "/"
+            elif path.startswith("/api/index/"):
+                path = path[len("/api/index"):]
+            elif path.startswith("/api/index.py/"):
+                path = path[len("/api/index.py"):]
+
+            scope["path"] = path
+            scope["raw_path"] = urllib.parse.quote(path, safe="/:@!$&'()*+,;=-._~").encode("latin-1")
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(_VercelPathNormalizeMiddleware)
 
 
 class LoginReq(BaseModel):
@@ -33,6 +77,7 @@ class SettingsReq(BaseModel):
     suspicious_start: str = "22:00"
     suspicious_end: str = "05:00"
     loiter_seconds: float = 20.0
+    instant_alarm: bool = False
     gemini_model: str = ""
     retention_days: int = 7
     min_free_gb: float = 5.0
@@ -65,7 +110,14 @@ def _set_auth_cookies(resp: Response, access: str, refresh: str = ""):
         resp.set_cookie("cctv_refresh", refresh, httponly=True, samesite="lax", max_age=86400 * 30)
 
 
+def _is_bridge_request(request: Request) -> bool:
+    bk = request.headers.get("x-bridge-key", "")
+    return bool(bk and secrets.compare_digest(bk, C.bridge_key()))
+
+
 def _extract_user(request: Request, response: Response) -> dict | None:
+    if _is_bridge_request(request):
+        return {"email": "bridge@cloud", "bridge": True}
     auth_hdr = request.headers.get("authorization", "")
     token = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else request.cookies.get("cctv_access", "")
     if C.has_supabase():
@@ -96,6 +148,16 @@ def require_auth(request: Request, response: Response) -> dict:
     return u
 
 
+def _authorize_media(request: Request, response: Response, rel_path: str):
+    b_exp = request.query_params.get("b_exp", "")
+    b_sig = request.query_params.get("b_sig", "")
+    if b_exp and b_sig and C.verify_bridge_media(rel_path, b_exp, b_sig):
+        return True
+    if _extract_user(request, response):
+        return True
+    raise HTTPException(401, "Sesi tidak valid atau sudah berakhir.")
+
+
 # ---------- Rute Publik (Login & PWA) ----------
 @app.get("/manifest.webmanifest")
 def manifest():
@@ -113,6 +175,11 @@ def manifest():
 @app.get("/icon.svg")
 def icon_svg():
     return Response(content=web_ui.ICON_SVG, media_type="image/svg+xml")
+
+
+@app.get("/sw.js")
+def service_worker():
+    return Response(content=web_ui.SW_JS, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/login", response_class=HTMLResponse)
@@ -223,6 +290,33 @@ def _cached_tailscale_ip(now: float) -> str:
     return _cache["ts_ip"]
 
 
+def _latest_suspicious_meta(now: float) -> dict | None:
+    if now - _cache["sus_t"] < 6:
+        return _cache["sus"]
+    ev = supa.query_events(suspicious_only=True, limit=1)
+    res = None
+    if ev["items"]:
+        it = ev["items"][0]
+        res = {
+            "uid": it["uid"],
+            "detected_at": it["detected_at"],
+            "label": it["label"],
+            "reasons": it["reasons"],
+        }
+    _cache.update(sus_t=now, sus=res)
+    return res
+
+
+def _local_tunnel_url() -> str:
+    try:
+        p = C.DATA / "tunnel_url.txt"
+        if p.is_file() and (time.time() - p.stat().st_mtime < 3600):
+            return p.read_text(encoding="utf-8", errors="ignore").strip()
+    except OSError:
+        pass
+    return ""
+
+
 # ---------- Rute Terlindungi ----------
 @app.get("/", response_class=HTMLResponse)
 def index(user: dict | None = Depends(optional_user)):
@@ -232,7 +326,7 @@ def index(user: dict | None = Depends(optional_user)):
 
 
 @app.get("/api/status")
-def status(user: dict = Depends(require_auth)):
+def status(request: Request, user: dict = Depends(require_auth)):
     now = time.time()
     sb = supa.supabase_status()
     if sb.get("configured") and C.SUPABASE_URL:
@@ -240,6 +334,20 @@ def status(user: dict = Depends(require_auth)):
         sb["sql_editor_url"] = f"https://supabase.com/dashboard/project/{proj}/sql/new"
 
     if C.IS_VERCEL:
+        tun = supa.get_cloud_tunnel_url()
+        if tun and not _is_bridge_request(request):
+            try:
+                r = httpx.get(f"{tun}/api/status", headers={"X-Bridge-Key": C.bridge_key()}, timeout=3.5)
+                if r.status_code == 200:
+                    d = r.json()
+                    d["is_vercel"] = True
+                    d["tunnel_active"] = True
+                    d["user_email"] = user.get("email", "")
+                    d["supabase"] = sb
+                    return d
+            except Exception:
+                pass
+
         cam = supa.get_cloud_camera() or {}
         last_seen_s = cam.get("last_seen", "")
         online = False
@@ -257,10 +365,13 @@ def status(user: dict = Depends(require_auth)):
                 pass
         return {
             "is_vercel": True,
+            "tunnel_active": False,
             "detektor": online and bool(cam.get("detector_ok")),
             "stream": online and bool(cam.get("stream_ok")),
             "perekam": online and bool(cam.get("recording")),
             "last_person": last_ev,
+            "latest_suspicious": _latest_suspicious_meta(now),
+            "instant_alarm": C.INSTANT_ALARM,
             "disk_free_gb": round(float(cam.get("disk_free_gb") or 0)),
             "disk_total_gb": round(float(cam.get("disk_total_gb") or 0)),
             "retensi_hari": C.RETENTION_DAYS,
@@ -277,12 +388,16 @@ def status(user: dict = Depends(require_auth)):
     except Exception:
         s = {}
     d = shutil.disk_usage(C.DATA)
+    tun_local = _local_tunnel_url()
     return {
         "is_vercel": False,
+        "tunnel_active": bool(tun_local),
         "detektor": now - s.get("ts", 0) < 20,
         "stream": bool(s.get("stream")) and now - s.get("ts", 0) < 20,
         "perekam": _recorder_alive(now),
         "last_person": s.get("last_person") and datetime.fromtimestamp(s["last_person"]).strftime("%d-%m-%Y %H:%M:%S"),
+        "latest_suspicious": _latest_suspicious_meta(now),
+        "instant_alarm": C.INSTANT_ALARM,
         "disk_free_gb": round(d.free / 1e9), "disk_total_gb": round(d.total / 1e9),
         "retensi_hari": C.RETENTION_DAYS, "isi": storage_stats(),
         "user_email": user.get("email", ""),
@@ -298,23 +413,41 @@ def get_events(
     category: str = "",
     suspicious: int = 0,
     date: str = "",
+    q: str = "",
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
     user: dict = Depends(require_auth),
 ):
     if date and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
         raise HTTPException(400)
-    return supa.query_events(category=category, suspicious_only=bool(suspicious), date=date, offset=offset, limit=limit)
+    return supa.query_events(category=category, suspicious_only=bool(suspicious), date=date, offset=offset, limit=limit, q=q)
+
+
+@app.get("/api/analytics")
+def get_analytics(days: int = Query(7, ge=1, le=90), user: dict = Depends(require_auth)):
+    return supa.compute_analytics(days=days)
+
+
+@app.get("/api/events/export.csv")
+def export_csv(days: int = Query(30, ge=1, le=365), user: dict = Depends(require_auth)):
+    csv_text = supa.export_events_csv(days=days)
+    return Response(
+        content=csv_text,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="cctv_kejadian_{days}hari.csv"'},
+    )
 
 
 @app.delete("/api/events/{uid}")
 def remove_event(uid: str, user: dict = Depends(require_auth)):
     supa.delete_event(uid)
+    _cache["sus_t"] = 0
     return {"ok": True}
 
 
 @app.get("/api/list/{kind}")
 def list_files(
+    request: Request,
     kind: str,
     date: str = "",
     offset: int = Query(0, ge=0),
@@ -326,8 +459,33 @@ def list_files(
     if date and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
         raise HTTPException(400)
     if C.IS_VERCEL:
+        tun = supa.get_cloud_tunnel_url()
+        if tun and not _is_bridge_request(request):
+            try:
+                r = httpx.get(
+                    f"{tun}/api/list/{kind}",
+                    params={"date": date, "offset": offset, "limit": limit},
+                    headers={"X-Bridge-Key": C.bridge_key()},
+                    timeout=6.0,
+                )
+                if r.status_code == 200:
+                    data = r.json()
+                    for it in data.get("items", []):
+                        nm = it.get("name", "")
+                        q_nm = urllib.parse.quote(nm)
+                        exp, sig = C.sign_bridge_media(f"{kind}/{nm}", ttl=7200)
+                        it["url"] = f"{tun}/files/{kind}/{q_nm}?b_exp={exp}&b_sig={sig}"
+                        if it.get("thumb"):
+                            texp, tsig = C.sign_bridge_media(f"thumb/{kind}/{nm}", ttl=7200)
+                            it["thumb_url"] = f"{tun}/thumb/{kind}/{q_nm}?b_exp={texp}&b_sig={tsig}"
+                    data["is_vercel"] = True
+                    data["tunnel_active"] = True
+                    return data
+            except Exception:
+                pass
+
         if kind == "rekaman":
-            return {"items": [], "total": 0, "has_more": False, "is_vercel": True}
+            return {"items": [], "total": 0, "has_more": False, "is_vercel": True, "tunnel_active": False}
         ev = supa.query_cloud_events(
             date=date, offset=offset, limit=min(limit, 100),
             require_media="photo" if kind == "foto" else "clip",
@@ -341,7 +499,7 @@ def list_files(
             except Exception:
                 t_str = e["detected_at"]
             items.append({"name": name, "mb": 0, "time": t_str, "thumb": False, "url": url, "uid": e["uid"]})
-        return {"items": items, "total": ev["total"], "has_more": ev["has_more"], "is_vercel": True}
+        return {"items": items, "total": ev["total"], "has_more": ev["has_more"], "is_vercel": True, "tunnel_active": False}
 
     fs = [f for f in (C.DATA / kind).glob(KINDS[kind])
           if "_raw" not in f.name and "_conv" not in f.name and f.name.startswith(date)]
@@ -363,34 +521,66 @@ def list_files(
 
 
 @app.get("/files/{kind}/{name}")
-def get_file(kind: str, name: str, dl: int = 0, user: dict = Depends(require_auth)):
-    p = safe_path(kind, name)
-    return FileResponse(p, filename=p.name) if dl else FileResponse(p)
+def get_file(kind: str, name: str, request: Request, response: Response, dl: int = 0):
+    clean_name = name.replace("\\", "/").split("/")[-1]
+    _authorize_media(request, response, f"{kind}/{clean_name}")
+    p = safe_path(kind, clean_name)
+    hdrs = {"Access-Control-Allow-Origin": "*"}
+    return FileResponse(p, filename=p.name, headers=hdrs) if dl else FileResponse(p, headers=hdrs)
 
 
 @app.get("/thumb/{kind}/{name}")
-def get_thumb(kind: str, name: str, user: dict = Depends(require_auth)):
-    t = thumb_of(kind, safe_path(kind, name))
+def get_thumb(kind: str, name: str, request: Request, response: Response):
+    clean_name = name.replace("\\", "/").split("/")[-1]
+    _authorize_media(request, response, f"thumb/{kind}/{clean_name}")
+    t = thumb_of(kind, safe_path(kind, clean_name))
     if not t.is_file():
         raise HTTPException(404)
-    return FileResponse(t)
+    return FileResponse(t, headers={"Access-Control-Allow-Origin": "*"})
 
 
 @app.get("/live.jpg")
-def live(user: dict = Depends(require_auth)):
+def live(request: Request, response: Response):
+    _authorize_media(request, response, "live.jpg")
     if C.IS_VERCEL:
+        tun = supa.get_cloud_tunnel_url()
+        if tun and not _is_bridge_request(request):
+            try:
+                r = httpx.get(f"{tun}/live.jpg", headers={"X-Bridge-Key": C.bridge_key()}, timeout=4.0)
+                if r.status_code == 200 and r.content:
+                    return Response(
+                        content=r.content,
+                        media_type="image/jpeg",
+                        headers={"Cache-Control": "no-store", "X-Live-Source": "tunnel"},
+                    )
+            except Exception:
+                pass
         jpg = supa.fetch_live_bytes()
         if not jpg:
             raise HTTPException(404)
-        return Response(content=jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+        return Response(content=jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store", "X-Live-Source": "storage"})
     p = C.DATA / "live.jpg"
     if not p.is_file():
         raise HTTPException(404)
-    return FileResponse(p, headers={"Cache-Control": "no-store"})
+    return FileResponse(p, headers={"Cache-Control": "no-store", "Access-Control-Allow-Origin": "*"})
 
 
 @app.delete("/api/files/{kind}/{name}")
-def delete_file(kind: str, name: str, user: dict = Depends(require_auth)):
+def delete_file(kind: str, name: str, request: Request, user: dict = Depends(require_auth)):
+    if C.IS_VERCEL:
+        tun = supa.get_cloud_tunnel_url()
+        if not tun or _is_bridge_request(request):
+            raise HTTPException(503, "Tunnel laptop rumah sedang offline.")
+        r = httpx.delete(
+            f"{tun}/api/files/{kind}/{urllib.parse.quote(name)}",
+            headers={"X-Bridge-Key": C.bridge_key()},
+            timeout=6.0,
+        )
+        if r.status_code != 200:
+            detail = r.json().get("detail", "Gagal menghapus di server rumah.") if "json" in r.headers.get("content-type", "") else "Gagal menghapus."
+            raise HTTPException(r.status_code, detail)
+        return {"ok": True}
+
     p = safe_path(kind, name)
     t = thumb_of(kind, p)
     try:
@@ -417,6 +607,7 @@ def get_settings(user: dict = Depends(require_auth)):
         "suspicious_start": C.SUSPICIOUS_START,
         "suspicious_end": C.SUSPICIOUS_END,
         "loiter_seconds": C.LOITER_SECONDS,
+        "instant_alarm": C.INSTANT_ALARM,
         "gemini_enabled": bool(C.GEMINI_API_KEY and C.GEMINI_MODEL),
         "gemini_model": C.GEMINI_MODEL or "gemini-3.5-flash-lite",
         "retention_days": C.RETENTION_DAYS,
@@ -444,6 +635,7 @@ def save_settings(req: SettingsReq, user: dict = Depends(require_auth)):
         "SUSPICIOUS_START": req.suspicious_start,
         "SUSPICIOUS_END": req.suspicious_end,
         "LOITER_SECONDS": str(max(3.0, float(req.loiter_seconds))),
+        "INSTANT_ALARM": "1" if req.instant_alarm else "0",
         "GEMINI_MODEL": req.gemini_model.strip(),
         "RETENTION_DAYS": str(max(1, int(req.retention_days))),
         "MIN_FREE_GB": str(max(0.5, float(req.min_free_gb))),

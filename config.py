@@ -166,6 +166,12 @@ def reload_settings():
     GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     GEMINI_COOLDOWN = max(5.0, _f("GEMINI_COOLDOWN", 45))
 
+    global ENABLE_TUNNEL, CLOUDFLARE_TUNNEL_TOKEN, PUBLIC_TUNNEL_URL, INSTANT_ALARM
+    ENABLE_TUNNEL = os.getenv("ENABLE_TUNNEL", "1").strip().lower() not in ("0", "false", "off")
+    CLOUDFLARE_TUNNEL_TOKEN = os.getenv("CLOUDFLARE_TUNNEL_TOKEN", "").strip()
+    PUBLIC_TUNNEL_URL = os.getenv("PUBLIC_TUNNEL_URL", "").strip().rstrip("/")
+    INSTANT_ALARM = os.getenv("INSTANT_ALARM", "0").strip() == "1"
+
     for _s in SUBDIRS:
         try:
             (DATA / _s).mkdir(parents=True, exist_ok=True)
@@ -173,6 +179,10 @@ def reload_settings():
             pass
 
 
+ENABLE_TUNNEL = True
+CLOUDFLARE_TUNNEL_TOKEN = ""
+PUBLIC_TUNNEL_URL = ""
+INSTANT_ALARM = False
 reload_settings()
 
 
@@ -188,6 +198,33 @@ def is_configured() -> bool:
 def need_rtsp():
     if not RTSP:
         raise SystemExit("RTSP_URL belum diisi di file .env")
+
+
+def bridge_key() -> str:
+    import hashlib, hmac
+    seed = (SUPABASE_SECRET_KEY or WEB_PASS or "cctv-local").encode()
+    return hmac.new(seed, b"cctv-bridge-v1", hashlib.sha256).hexdigest()
+
+
+def sign_bridge_media(rel_path: str, ttl: int = 3600) -> tuple[int, str]:
+    import hashlib, hmac
+    exp = int(time.time()) + ttl
+    msg = f"{rel_path}|{exp}".encode()
+    sig = hmac.new(bridge_key().encode(), msg, hashlib.sha256).hexdigest()
+    return exp, sig
+
+
+def verify_bridge_media(rel_path: str, exp_s: str, sig: str) -> bool:
+    import hashlib, hmac, secrets
+    try:
+        exp = int(exp_s)
+    except (TypeError, ValueError):
+        return False
+    if exp < int(time.time()) or not sig:
+        return False
+    msg = f"{rel_path}|{exp}".encode()
+    expected = hmac.new(bridge_key().encode(), msg, hashlib.sha256).hexdigest()
+    return secrets.compare_digest(sig, expected)
 
 
 def atomic_write(path: pathlib.Path, data: bytes):
@@ -217,7 +254,7 @@ def update_env(values: dict[str, str]):
                     key = m.group(1)
                     seen.add(key)
                     val = cleaned[key]
-                    out.append(f"{key}={val}" if val != "" or key in ("DANGER_ROI", "HEIGHT_REF", "ADMIN_EMAIL") else f"# {key}=")
+                    out.append(f"{key}={val}" if val != "" or key in ("DANGER_ROI", "HEIGHT_REF", "ADMIN_EMAIL", "INSTANT_ALARM") else f"# {key}=")
                 else:
                     out.append(line)
             for key, val in cleaned.items():

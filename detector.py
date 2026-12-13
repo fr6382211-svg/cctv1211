@@ -16,6 +16,7 @@ import cv2
 import ai_vision as ai
 import config as C
 import supa
+import tg_bot
 from ultralytics import YOLO
 
 C.need_rtsp()
@@ -92,16 +93,8 @@ def telegram_photo(img, caption):
         h = max(2, int(img.shape[0] * w / max(1, img.shape[1])))
         resized = img if w == img.shape[1] else cv2.resize(img, (w, h))
         ok, jpg = cv2.imencode(".jpg", resized, [cv2.IMWRITE_JPEG_QUALITY, 85])
-        if not ok:
-            return
-        b = uuid.uuid4().hex
-        fld = lambda n, v: f'--{b}\r\nContent-Disposition: form-data; name="{n}"\r\n\r\n{v}\r\n'.encode()
-        body = fld("chat_id", C.TG_CHAT) + fld("caption", caption)
-        body += (f'--{b}\r\nContent-Disposition: form-data; name="photo"; filename="cctv.jpg"\r\n'
-                 f'Content-Type: image/jpeg\r\n\r\n').encode() + jpg.tobytes() + f"\r\n--{b}--\r\n".encode()
-        req = urllib.request.Request(f"https://api.telegram.org/bot{C.TG_TOKEN}/sendPhoto", data=body,
-                                     headers={"Content-Type": f"multipart/form-data; boundary={b}"})
-        urllib.request.urlopen(req, timeout=20).read()
+        if ok:
+            tg_bot.send_photo_bytes(jpg.tobytes(), caption)
     except Exception as e:
         print("telegram gagal:", e, flush=True)
 
@@ -283,6 +276,8 @@ def detect_loop(model):
                 if d["category"] != "person":
                     continue
                 reasons = []
+                if C.INSTANT_ALARM:
+                    reasons.append("Mode Siaga Penuh")
                 if in_night:
                     reasons.append("Jam Rawan")
                 if streak >= C.LOITER_SECONDS:
@@ -386,6 +381,12 @@ def open_cap():
         time.sleep(10)
 
 
+def _current_full_frame():
+    with _lock:
+        f = S["full"]
+        return f.copy() if f is not None else None
+
+
 def main():
     if not shutil.which("ffmpeg"):
         raise SystemExit("FFmpeg tidak ditemukan. Jalankan install.bat terlebih dahulu.")
@@ -395,6 +396,7 @@ def main():
     threading.Thread(target=sync_worker, daemon=True).start()
     threading.Thread(target=ai_worker, daemon=True).start()
     threading.Thread(target=detect_loop, args=(model,), daemon=True).start()
+    threading.Thread(target=tg_bot.poll_forever, args=(_current_full_frame,), daemon=True).start()
     threading.Thread(target=watchdog, daemon=True).start()
 
     cap = open_cap()
