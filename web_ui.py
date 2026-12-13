@@ -34,7 +34,7 @@ self.addEventListener('notificationclick',e=>{
 """
 
 LOGIN_HTML = r"""<!doctype html><html lang="id"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0b0e14">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
@@ -57,8 +57,21 @@ button:disabled{opacity:.6;cursor:wait}
 .msg.ok{display:block;background:#10b98120;border:1px solid var(--ok);color:var(--ok)}
 .apk-lnk{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:14px;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--surf);color:var(--tx);text-decoration:none;font-size:13px;font-weight:600}
 .apk-lnk:hover{border-color:var(--ac)}
-</style></head><body>
-<div class="box">
+body{background:radial-gradient(900px 500px at 15% -10%,#3b82f633,transparent 60%),radial-gradient(700px 500px at 100% 110%,#6366f133,transparent 60%),var(--bg);padding:max(16px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom))}
+.box{max-width:420px;padding:28px 24px;border-radius:24px;backdrop-filter:blur(14px);animation:rise .5s ease both}
+@keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+.head{flex-direction:column;text-align:center;gap:12px;margin-bottom:22px}
+.logo{width:68px;height:68px;border-radius:20px;box-shadow:0 10px 30px #3b82f655}
+.logo svg{width:32px;height:32px}
+h1{font-size:23px}
+input{padding:14px 14px;font-size:16px;border-radius:12px}
+input:focus{outline:2px solid color-mix(in srgb,var(--ac) 60%,transparent);border-color:var(--ac)}
+button#btn{padding:14px;font-size:16px;border-radius:12px;background:linear-gradient(135deg,var(--ac),#6366f1);box-shadow:0 8px 22px #3b82f64d}
+button#btn:active{transform:scale(.98)}
+.pw{position:relative}.pw input{padding-right:48px}
+.eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:42px;height:42px;margin:0;padding:0;background:transparent;box-shadow:none;font-size:18px;color:var(--mut);border-radius:10px}
+.apk-lnk{padding:13px;border-radius:12px}
+</style></head><body><div class="box">
   <div class="head">
     <div class="logo"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></div>
     <div><h1 id="title">Masuk CCTV Satpam</h1><p id="sub">Memeriksa status autentikasi...</p></div>
@@ -67,7 +80,7 @@ button:disabled{opacity:.6;cursor:wait}
     <label id="lbl-user">Email</label>
     <input id="email" type="email" autocomplete="username" placeholder="nama@email.com" required>
     <label>Password</label>
-    <input id="pass" type="password" autocomplete="current-password" placeholder="Minimal 6 karakter" required>
+    <div class="pw"><input id="pass" type="password" autocomplete="current-password" placeholder="Password" required><button type="button" class="eye" id="eye" aria-label="Lihat password">👁</button></div>
     <button id="btn" type="submit">Masuk</button>
   </form>
   <a class="apk-lnk" id="apk-login" href="/CCTV-Satpam.apk" download="CCTV-Satpam.apk">📲 Unduh Aplikasi Android (.apk)</a>
@@ -77,6 +90,7 @@ button:disabled{opacity:.6;cursor:wait}
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 const $=i=>document.getElementById(i);
 if(navigator.userAgent.includes('CCTVSatpamAndroid'))$('apk-login').style.display='none';
+$('eye').onclick=()=>{const p=$('pass');p.type=p.type==='password'?'text':'password'};
 let mode='login',useSupa=true;
 fetch('/api/auth/state').then(r=>r.json()).then(st=>{
   useSupa=!!st.supabase;
@@ -237,6 +251,14 @@ input[type=date],.q-in{border:1px solid var(--line);background:var(--card);borde
   .tabs{width:100%}.tabs button{flex:1;padding:8px 5px;font-size:12px}
   .wrap{padding:12px}
 }
+.c,.metric,.panel{transition:transform .18s ease,box-shadow .18s ease,border-color .18s}
+.c:hover{transform:translateY(-2px);border-color:color-mix(in srgb,var(--ac) 55%,var(--line))}
+header{background:linear-gradient(180deg,color-mix(in srgb,var(--ac) 9%,var(--card)),color-mix(in srgb,var(--card) 92%,transparent))}
+.metric{background:linear-gradient(160deg,var(--card),color-mix(in srgb,var(--ac) 5%,var(--card)))}
+.live-card{box-shadow:0 18px 50px #0006,0 0 0 1px color-mix(in srgb,var(--ac) 18%,var(--line))}
+.btn.pri,.tabs button.on{box-shadow:0 6px 16px color-mix(in srgb,var(--ac) 35%,transparent)}
+.btn:active,.chip:active,.mini:active,.icon-btn:active{transform:scale(.96)}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 .tabs button{display:inline-flex;align-items:center;gap:6px}.tabs .ti{font-style:normal}
 @media(max-width:760px){
   body{padding-bottom:calc(76px + env(safe-area-inset-bottom));-webkit-tap-highlight-color:transparent;overscroll-behavior-y:contain}
