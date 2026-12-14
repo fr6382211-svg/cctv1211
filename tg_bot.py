@@ -53,11 +53,50 @@ def _handle_command(cmd_text: str, get_frame_fn):
             "🤖 Bot CCTV Satpam Aktif!\n\n"
             "Perintah:\n"
             "/foto atau /live - Ambil foto kamera saat ini\n"
+            "/analisis - Analisis AI langsung kondisi kamera sekarang\n"
+            "/ringkas - Ringkasan keamanan rumah hari ini dari AI\n"
             "/status - Cek status kamera, perekam, disk, & link akses\n"
             "/terakhir - Lihat kejadian AI terakhir\n"
-            "/alarm on - Mode siaga penuh (semua orang dianggap mencurigakan)\n"
-            "/alarm off - Mode jadwal normal"
+            "/alarm on / off - Nyalakan / matikan Mode Siaga Penuh"
         )
+        return
+
+    if cmd in ("/analisis", "/cek"):
+        import ai_client
+        frame = get_frame_fn()
+        jpg_b = b""
+        if frame is not None:
+            ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 82])
+            if ok:
+                jpg_b = jpg.tobytes()
+        elif (C.DATA / "live.jpg").is_file():
+            jpg_b = (C.DATA / "live.jpg").read_bytes()
+        if not jpg_b:
+            send_text("⚠️ Kamera belum mengirim gambar saat ini.")
+            return
+        res = ai_client.analyze_event_photo(jpg_b, "Permintaan analisis langsung via Telegram")
+        if not res:
+            send_text("⚠️ Analisis AI gagal atau belum dikonfigurasi.")
+            return
+        cap = (
+            f"🤖 Analisis AI ({res.get('provider', 'AI')})\n"
+            f"• Risiko: {str(res.get('risk_level', 'normal')).upper()}\n"
+            f"• Ringkasan: {res.get('summary', '-')}\n"
+        )
+        if res.get("clothing_desc") and res["clothing_desc"] != "-":
+            cap += f"• Pakaian: {res['clothing_desc']}\n"
+        if res.get("vehicle_desc") and res["vehicle_desc"] != "-":
+            cap += f"• Kendaraan: {res['vehicle_desc']}\n"
+        send_photo_bytes(jpg_b, cap.strip())
+        return
+
+    if cmd in ("/ringkas", "/summary"):
+        import ai_client
+        ev = supa.query_events(limit=25)
+        an = supa.compute_analytics(days=7)
+        ctx = {"recent_events": ev.get("items", [])[:15], "analytics_7d": an}
+        ans = ai_client.ask_security_assistant("Ringkas keamanan rumah hari ini & tren 7 hari terakhir dengan singkat dan jelas.", ctx)
+        send_text(f"🛡️ Ringkasan AI Satpam:\n\n{ans.get('answer', 'Tidak ada data.')}")
         return
 
     if cmd in ("/foto", "/live"):

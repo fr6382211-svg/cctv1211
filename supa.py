@@ -772,6 +772,8 @@ def pull_cloud_settings() -> bool:
         "AI_PROVIDER", "DEEPSEEK_MODEL",
         "GEMINI_MODEL", "RETENTION_DAYS", "MIN_FREE_GB",
         "TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID", "INSTANT_ALARM",
+        "DISCORD_WEBHOOK_URL", "NTFY_TOPIC", "NTFY_SERVER",
+        "FONNTE_TOKEN", "WA_TARGET", "CUSTOM_WEBHOOK_URL", "WEBHOOK_SECRET",
     }
     updates = {k: str(v) for k, v in cfg.items() if k in allowed_keys}
     if updates:

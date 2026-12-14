@@ -14,8 +14,10 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel
+import ai_client
 import cam_net
 import config as C
+import integrations
 import supa
 import web_ui
 
@@ -99,6 +101,27 @@ class CameraConfigReq(BaseModel):
     path: str = ""
     transport: str = "auto"
     test_only: bool = False
+
+
+class AiAskReq(BaseModel):
+    question: str
+    days: int = 7
+
+
+class IntegrationsReq(BaseModel):
+    telegram_token: str = ""
+    telegram_chat_id: str = ""
+    discord_webhook_url: str = ""
+    ntfy_topic: str = ""
+    ntfy_server: str = "https://ntfy.sh"
+    fonnte_token: str = ""
+    wa_target: str = ""
+    custom_webhook_url: str = ""
+    webhook_secret: str = ""
+
+
+class IntegrationTestReq(BaseModel):
+    channel: str
 
 
 def _local_token(user: str) -> str:
@@ -898,3 +921,180 @@ def schema_sql(user: dict = Depends(require_auth)):
     if not p.is_file():
         raise HTTPException(404)
     return Response(content=p.read_text(encoding="utf-8"), media_type="text/plain; charset=utf-8")
+
+
+# ---------- Asisten AI Satpam & Analisis Live ----------
+@app.post("/api/ai/analyze-live")
+def ai_analyze_live(request: Request, user: dict = Depends(require_auth)):
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.post(f"{tun}/api/ai/analyze-live", headers={"X-Bridge-Key": bkey}, timeout=32.0)
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:
+                _mark_tunnel_failed(tun)
+        if not C.has_ai_vision():
+            raise HTTPException(503, "Laptop server rumah sedang offline atau kunci AI hanya terpasang di laptop lokal.")
+        jpg = supa.fetch_live_bytes()
+        if not jpg:
+            raise HTTPException(404, "Belum ada gambar kamera terbaru untuk dianalisis.")
+    else:
+        p = C.DATA / "live.jpg"
+        if not p.is_file():
+            raise HTTPException(404, "Kamera belum mengirim gambar live.")
+        jpg = p.read_bytes()
+
+    C.reload_settings()
+    if not C.has_ai_vision():
+        raise HTTPException(400, "AI Vision belum aktif. Pastikan DEEPSEEK_API_KEY atau GEMINI_API_KEY terisi di .env.")
+    res = ai_client.analyze_event_photo(jpg, "Permintaan analisis live langsung dari pengguna")
+    if not res:
+        raise HTTPException(502, "Analisis AI gagal merespons. Coba lagi sebentar.")
+    return {"ok": True, "analysis": res, "checked_at": datetime.now().strftime("%H:%M:%S")}
+
+
+@app.post("/api/ai/ask")
+def ai_ask(req: AiAskReq, request: Request, user: dict = Depends(require_auth)):
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.post(
+                    f"{tun}/api/ai/ask",
+                    json={"question": req.question, "days": req.days},
+                    headers={"X-Bridge-Key": bkey},
+                    timeout=32.0,
+                )
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:
+                _mark_tunnel_failed(tun)
+        if not C.has_ai_vision():
+            raise HTTPException(503, "Asisten AI membutuhkan laptop rumah aktif (tunnel terhubung) agar bisa memakai token DeepSeek lokal.")
+
+    C.reload_settings()
+    days = max(1, min(30, int(req.days or 7)))
+    ev = supa.query_events(limit=20)
+    an = supa.compute_analytics(days=days)
+    recent_brief = [
+        {
+            "waktu": it.get("detected_at", ""),
+            "objek": it.get("label", ""),
+            "mencurigakan": bool(it.get("suspicious")),
+            "alasan": it.get("reasons", []),
+            "ciri": it.get("colors", []),
+            "ringkasan_ai": it.get("ai_summary", ""),
+        }
+        for it in (ev.get("items") or [])[:15]
+    ]
+    disk_info = {}
+    if not C.IS_VERCEL:
+        du = shutil.disk_usage(C.DATA)
+        disk_info = {"disk_free_gb": round(du.free / 1e9, 1), "disk_total_gb": round(du.total / 1e9, 1)}
+    ctx = {
+        "waktu_sekarang": datetime.now().strftime("%d-%m-%Y %H:%M:%S"),
+        "mode_siaga_penuh": C.INSTANT_ALARM,
+        "kamera_diag": cam_net.read_diag() if not C.IS_VERCEL else {},
+        "disk": disk_info,
+        "ringkasan_analitik": {
+            "hari": days,
+            "total_kejadian": an.get("total", 0),
+            "mencurigakan": an.get("suspicious", 0),
+            "per_kategori": an.get("by_category", {}),
+            "tag_teratas": an.get("top_tags", [])[:6],
+        },
+        "kejadian_terbaru": recent_brief,
+    }
+    return ai_client.ask_security_assistant(req.question, ctx)
+
+
+# ---------- Hub Integrasi Pihak Ketiga ----------
+@app.get("/api/integrations")
+def get_integrations(request: Request, user: dict = Depends(require_auth)):
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.get(f"{tun}/api/integrations", headers={"X-Bridge-Key": bkey}, timeout=6.0)
+                if r.status_code == 200:
+                    d = r.json()
+                    d["tunnel_active"] = True
+                    return d
+            except Exception:
+                _mark_tunnel_failed(tun)
+        cloud_cfg, _ = supa.get_cloud_settings()
+        if cloud_cfg:
+            C.update_env({k: str(v) for k, v in cloud_cfg.items()})
+        d = integrations.integration_summary()
+        d["tunnel_active"] = False
+        return d
+
+    C.reload_settings()
+    d = integrations.integration_summary()
+    d["tunnel_active"] = True
+    return d
+
+
+@app.post("/api/integrations")
+def save_integrations(req: IntegrationsReq, request: Request, user: dict = Depends(require_auth)):
+    updates = {
+        "TELEGRAM_CHAT_ID": req.telegram_chat_id.strip(),
+        "DISCORD_WEBHOOK_URL": req.discord_webhook_url.strip(),
+        "NTFY_TOPIC": req.ntfy_topic.strip(),
+        "NTFY_SERVER": req.ntfy_server.strip() or "https://ntfy.sh",
+        "WA_TARGET": req.wa_target.strip(),
+        "CUSTOM_WEBHOOK_URL": req.custom_webhook_url.strip(),
+    }
+    # Hanya timpa token/secret bila pengguna mengisi nilai baru (tidak menimpa dengan kosong saat tidak diubah)
+    if req.telegram_token.strip():
+        updates["TELEGRAM_TOKEN"] = req.telegram_token.strip()
+    if req.fonnte_token.strip():
+        updates["FONNTE_TOKEN"] = req.fonnte_token.strip()
+    if req.webhook_secret.strip():
+        updates["WEBHOOK_SECRET"] = req.webhook_secret.strip()
+
+    C.update_env(updates)
+    cloud_cfg, _ = supa.get_cloud_settings()
+    merged = dict(cloud_cfg or {})
+    merged.update(updates)
+    supa.sync_settings_cloud(merged)
+
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                httpx.post(f"{tun}/api/integrations", json=req.model_dump(), headers={"X-Bridge-Key": bkey}, timeout=8.0)
+            except Exception:
+                pass
+    return {"ok": True, "summary": integrations.integration_summary()}
+
+
+@app.post("/api/integrations/test")
+def test_integration(req: IntegrationTestReq, request: Request, user: dict = Depends(require_auth)):
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.post(
+                    f"{tun}/api/integrations/test",
+                    json={"channel": req.channel},
+                    headers={"X-Bridge-Key": bkey},
+                    timeout=18.0,
+                )
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:
+                _mark_tunnel_failed(tun)
+        cloud_cfg, _ = supa.get_cloud_settings()
+        if cloud_cfg:
+            C.update_env({k: str(v) for k, v in cloud_cfg.items()})
+        jpg = supa.fetch_live_bytes() or b""
+    else:
+        C.reload_settings()
+        p = C.DATA / "live.jpg"
+        jpg = p.read_bytes() if p.is_file() else b""
+
+    ok, msg = integrations.test_channel(req.channel, jpg_bytes=jpg)
+    return {"ok": ok, "message": msg}

@@ -15,6 +15,7 @@ import cv2
 import ai_vision as ai
 import cam_net
 import config as C
+import integrations
 import supa
 import tg_bot
 from ultralytics import YOLO
@@ -102,18 +103,19 @@ def annotate(full, detections: list[dict]):
     return img
 
 
-def telegram_photo(img, caption):
-    if not (C.TG_TOKEN and C.TG_CHAT):
-        return
+def notify_all_channels(img, title: str, message: str, event_payload: dict, suspicious: bool = False):
     try:
-        w = min(1280, img.shape[1])
-        h = max(2, int(img.shape[0] * w / max(1, img.shape[1])))
-        resized = img if w == img.shape[1] else cv2.resize(img, (w, h))
-        ok, jpg = cv2.imencode(".jpg", resized, [cv2.IMWRITE_JPEG_QUALITY, 85])
-        if ok:
-            tg_bot.send_photo_bytes(jpg.tobytes(), caption)
+        jpg_b = b""
+        if img is not None:
+            w = min(1280, img.shape[1])
+            h = max(2, int(img.shape[0] * w / max(1, img.shape[1])))
+            resized = img if w == img.shape[1] else cv2.resize(img, (w, h))
+            ok, jpg = cv2.imencode(".jpg", resized, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            if ok:
+                jpg_b = jpg.tobytes()
+        integrations.dispatch_alert(title, message, event_payload, suspicious=suspicious, jpg_bytes=jpg_b)
     except Exception as e:
-        print("[detektor] telegram gagal:", e, flush=True)
+        print("[detektor] notifikasi gagal:", e, flush=True)
 
 
 def to_h264(src, thumb_path=None, clip_uid=""):
@@ -359,12 +361,30 @@ def detect_loop(model):
 
             if (has_person or any_suspicious) and (now - last_notify > C.NOTIFY_COOLDOWN or any_suspicious):
                 last_notify = now
-                cap_txt = f"{'⚠️ MENCURIGAKAN' if any_suspicious else primary['label']} terdeteksi: {stamp}"
+                title = f"{'🚨 MENCURIGAKAN' if any_suspicious else '📌 ' + primary['label']} Terdeteksi"
+                msg_lines = [f"Waktu: {stamp}"]
                 if colors:
-                    cap_txt += f"\nCiri: {', '.join(colors)}"
+                    msg_lines.append(f"Ciri: {', '.join(colors)}")
                 if reasons:
-                    cap_txt += f"\nAlasan: {', '.join(reasons)}"
-                threading.Thread(target=telegram_photo, args=(img, cap_txt), daemon=True).start()
+                    msg_lines.append(f"Alasan: {', '.join(reasons)}")
+                ev_payload = {
+                    "event": "detection",
+                    "uid": uid,
+                    "camera_id": C.CAMERA_ID,
+                    "detected_at": dt_now.astimezone().isoformat(),
+                    "category": pcat,
+                    "label": primary["label"],
+                    "confidence": round(float(primary["conf"]), 3),
+                    "suspicious": any_suspicious,
+                    "reasons": reasons,
+                    "colors": colors,
+                    "est_height_cm": primary["height_cm"],
+                }
+                threading.Thread(
+                    target=notify_all_channels,
+                    args=(img, title, "\n".join(msg_lines), ev_payload, any_suspicious),
+                    daemon=True,
+                ).start()
         elif has_person or any_suspicious:
             with _lock:
                 S["person_time"] = now

@@ -681,6 +681,57 @@ input[type=date].date-in{
   .cm-box{border-radius:22px 22px 0 0;max-width:none;padding:14px 18px calc(22px + env(safe-area-inset-bottom))}
   #toast{bottom:calc(88px + env(safe-area-inset-bottom))}
 }
+/* AI Assistant, Live AI Card, Mini Feed & Integration Hub */
+.ai-live-card{
+  display:none;margin-top:12px;background:var(--card);border:1px solid rgba(59,130,246,.38);
+  border-radius:18px;padding:14px 16px;box-shadow:var(--sh);
+}
+.ai-live-card.show{display:block;animation:rise .25s ease both}
+.ai-live-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.risk-pill{padding:3px 9px;border-radius:999px;font-size:10.5px;font-weight:800;text-transform:uppercase;letter-spacing:.4px}
+.risk-pill.normal{background:rgba(16,185,129,.16);color:var(--ok)}
+.risk-pill.waspada{background:rgba(245,158,11,.18);color:var(--warn)}
+.risk-pill.mencurigakan{background:rgba(239,68,68,.2);color:var(--bad)}
+.mini-feed{margin-top:12px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:13px 14px;box-shadow:var(--sh)}
+.mini-feed-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.mf-row{
+  display:flex;align-items:center;gap:10px;padding:8px;border-radius:12px;cursor:pointer;
+  transition:.14s;border:1px solid transparent;
+}
+.mf-row:hover{background:var(--surf);border-color:var(--line)}
+.mf-row img{width:54px;height:36px;border-radius:8px;object-fit:cover;background:#04060a;flex-shrink:0}
+.mf-meta{min-width:0;flex:1}
+.mf-meta b{display:block;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mf-meta span{display:block;font-size:11.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.b.tap{cursor:pointer;transition:.14s}.b.tap:hover{border-color:var(--ac);color:var(--ac)}
+.tag-row.tap{cursor:pointer;padding:6px 8px;margin:4px -8px;border-radius:10px;transition:.14s}
+.tag-row.tap:hover{background:var(--surf)}
+.ai-sheet{
+  background:var(--card);border:1px solid var(--line);border-radius:22px;width:min(540px,100%);
+  max-height:86dvh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,.6);
+}
+.ai-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:14px 16px;border-bottom:1px solid var(--line)}
+.ai-head h3{margin:0;font-size:15.5px;font-weight:800;display:flex;align-items:center;gap:8px}
+.ai-prompts{display:flex;gap:6px;overflow-x:auto;padding:10px 14px 4px;scrollbar-width:none}
+.ai-prompts::-webkit-scrollbar{display:none}
+.ai-log{flex:1;overflow-y:auto;padding:12px 14px;display:flex;flex-direction:column;gap:10px;min-height:180px}
+.amsg{max-width:90%;padding:10px 13px;border-radius:15px;font-size:13.5px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
+.amsg.u{align-self:flex-end;background:linear-gradient(135deg,var(--ac),var(--ac2));color:#fff;border-bottom-right-radius:5px}
+.amsg.a{align-self:flex-start;background:var(--surf);border:1px solid var(--line);border-bottom-left-radius:5px}
+.amsg .aprov{display:block;font-size:10.5px;color:var(--mut);margin-top:5px;font-weight:700}
+.ai-form{display:flex;gap:8px;padding:10px 12px calc(12px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--bg2)}
+.ai-form input{flex:1;padding:10px 13px;border-radius:12px;border:1px solid var(--line);background:var(--card);font-size:14.5px}
+.ai-form input:focus{outline:none;border-color:var(--ac)}
+.int-card{padding:12px;border-radius:14px;background:var(--surf);border:1px solid var(--line);margin-bottom:10px}
+.int-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.int-head b{font-size:13.5px;display:flex;align-items:center;gap:7px}
+.ibtn.ai-btn{background:linear-gradient(135deg,rgba(59,130,246,.18),rgba(99,102,241,.22));border-color:rgba(99,102,241,.45);color:var(--ac)}
+.lb-ai{font-size:12.5px;color:var(--tx);background:var(--surf);padding:8px 14px;border-top:1px solid var(--line);display:none}
+.lb-ai.show{display:block}
+@media(max-width:780px){
+  .ai-sheet{width:100%;max-height:90dvh;border-radius:22px 22px 0 0;border-width:1px 0 0}
+  .ai-form input{font-size:16px}
+}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style></head><body>
 
@@ -698,6 +749,10 @@ input[type=date].date-in{
     </div>
   </div>
   <div class="hdr-acts">
+    <button class="ibtn ai-btn" id="ai-open-btn" title="Tanya Asisten AI Satpam (DeepSeek)">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg>
+      <span class="lbl-d">Tanya AI</span>
+    </button>
     <button class="ibtn" id="siren-btn" title="Sirene peringatan saat ada kejadian mencurigakan">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
       <span class="lbl-d" id="siren-lbl">Bisu</span>
@@ -755,6 +810,7 @@ input[type=date].date-in{
     <div class="sheet-grip"></div>
     <img id="lbi" alt="Foto deteksi" style="display:none">
     <video id="lbv" controls playsinline style="display:none"></video>
+    <div class="lb-ai" id="lb-ai"></div>
     <div class="lb-bar">
       <span id="lb-cap" style="font-size:13px;color:var(--mut);font-weight:600"></span>
       <div class="actions">
@@ -775,6 +831,29 @@ input[type=date].date-in{
       <button class="btn" id="cm-cancel">Batal</button>
       <button class="btn bad" id="cm-ok">Ya, Hapus</button>
     </div>
+  </div>
+</div>
+
+<div class="modal" id="ai-modal">
+  <div class="ai-sheet">
+    <div class="sheet-grip"></div>
+    <div class="ai-head">
+      <h3><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--ac)"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg> Asisten AI Satpam</h3>
+      <button class="btn" id="ai-close" style="padding:6px 11px">Tutup</button>
+    </div>
+    <div class="ai-prompts">
+      <button class="chip" data-aip="Ringkas keamanan rumah hari ini dan kejadian terpenting.">Ringkas hari ini</button>
+      <button class="chip" data-aip="Apakah ada aktivitas mencurigakan akhir-akhir ini? Jelaskan singkat.">Cek mencurigakan</button>
+      <button class="chip" data-aip="Bagaimana kesehatan kamera, disk penyimpanan, dan status siaga saat ini?">Cek sistem &amp; disk</button>
+      <button class="chip" data-aip="Kapan jam paling ramai dan ciri objek yang paling sering muncul 7 hari terakhir?">Pola jam ramai</button>
+    </div>
+    <div class="ai-log" id="ai-log">
+      <div class="amsg a">Halo! Saya Asisten AI Satpam (terhubung langsung ke data kamera, kejadian, dan analitik rumahmu). Ketuk tombol cepat di atas atau tulis pertanyaanmu di bawah.</div>
+    </div>
+    <form class="ai-form" id="ai-form">
+      <input type="text" id="ai-in" placeholder="Tanya soal keamanan rumah hari ini..." autocomplete="off">
+      <button class="btn pri" type="submit" id="ai-send">Kirim</button>
+    </form>
   </div>
 </div>
 
@@ -802,6 +881,8 @@ const ICO={
   search:'<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
   wifi:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>',
   bell:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>',
+  spark:'<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg>',
+  plug:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>',
   chev:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>',
 };
 
@@ -1007,6 +1088,10 @@ function renderLive(){
           <div class="qi">${ICO.shield}</div>
           <span>Siaga Penuh</span>
         </button>
+        <button class="qtile" id="qa-ai">
+          <div class="qi">${ICO.spark}</div>
+          <span>Analisis AI</span>
+        </button>
         <a class="qtile" href="/live.jpg" download="cctv_snapshot.jpg" id="qa-snap">
           <div class="qi">${ICO.cam}</div>
           <span>Simpan Foto</span>
@@ -1015,10 +1100,19 @@ function renderLive(){
           <div class="qi" id="qa-pause-i">${livePaused?ICO.play:ICO.pause}</div>
           <span id="qa-pause-t">${livePaused?'Lanjutkan':'Jeda Live'}</span>
         </button>
-        <button class="qtile" id="qa-fs">
-          <div class="qi">${ICO.fs}</div>
-          <span>Layar Penuh</span>
-        </button>
+      </div>
+
+      <div class="ai-live-card" id="live-ai-card">
+        <div class="ai-live-head">
+          <b style="font-size:13.5px;display:flex;align-items:center;gap:6px">${ICO.spark} <span id="lac-prov">Analisis AI Live</span></b>
+          <span class="risk-pill normal" id="lac-risk">NORMAL</span>
+        </div>
+        <div id="lac-sum" style="font-size:13.5px;line-height:1.5"></div>
+        <div class="badges" id="lac-tags" style="margin-top:8px"></div>
+        <div class="actions" style="margin-top:10px;justify-content:space-between;align-items:center">
+          <span id="lac-ts" style="font-size:11.5px;color:var(--mut)"></span>
+          <button class="mini pri" type="button" id="lac-ask">Tanya AI Lebih Lanjut →</button>
+        </div>
       </div>
     </div>
 
@@ -1054,6 +1148,14 @@ function renderLive(){
         <div><b id="ac-title">Aktivitas Mencurigakan</b><span id="ac-time">-</span></div>
         ${ICO.chev}
       </div>
+
+      <div class="mini-feed" id="live-recent">
+        <div class="mini-feed-head">
+          <span class="tile-lbl">Kejadian Terbaru</span>
+          <button class="mini" type="button" id="mf-all">Lihat Semua →</button>
+        </div>
+        <div id="mf-rows"><span class="tile-sub">Memuat kejadian terbaru...</span></div>
+      </div>
     </div>
   </div>`;
 
@@ -1079,12 +1181,40 @@ function renderLive(){
     clearTimeout(liveTimer);liveTimer=setTimeout(tick,3500);
   };
   const toggleFs=()=>{const b=$('live-box');if(document.fullscreenElement)document.exitFullscreen();else if(b.requestFullscreen)b.requestFullscreen()};
-  $('hud-fs').onclick=toggleFs;$('qa-fs').onclick=toggleFs;
+  $('hud-fs').onclick=toggleFs;
   $('lov-retry').onclick=()=>{haptic(12);tick()};
   $('lov-scan').onclick=()=>{haptic(15);window.openTab('settings')};
   $('tile-ev').onclick=()=>{haptic(12);window.openTab('events')};
   $('tile-set').onclick=()=>{haptic(12);window.openTab('settings')};
+  $('mf-all').onclick=()=>{haptic(12);window.openTab('events')};
   $('alert-callout').onclick=()=>{haptic(15);evSus=true;window.openTab('events')};
+  $('lac-ask').onclick=()=>{haptic(12);openAiDrawer('Berdasarkan kondisi kamera sekarang dan kejadian hari ini, apakah rumah aman?')};
+  $('qa-ai').onclick=async()=>{
+    haptic(18);
+    const btn=$('qa-ai'),lbl=btn.querySelector('span');
+    btn.disabled=true;lbl.textContent='Menganalisis...';
+    try{
+      const r=await apiFetch('/api/ai/analyze-live',{method:'POST'});
+      const d=await r.json();
+      if(!r.ok){toast(d.detail||'Analisis AI gagal',true)}
+      else{
+        const a=d.analysis||{};
+        const rk=(a.risk_level||'normal').toLowerCase();
+        $('lac-prov').textContent=a.provider||'Analisis AI Live';
+        $('lac-risk').textContent=rk.toUpperCase();
+        $('lac-risk').className='risk-pill '+(rk==='mencurigakan'?'mencurigakan':rk==='waspada'?'waspada':'normal');
+        $('lac-sum').textContent=a.summary||'Tidak ada ringkasan.';
+        const tgs=[];
+        if(a.clothing_desc&&a.clothing_desc!=='-')tgs.push(`<span class="b">Pakaian: ${esc(a.clothing_desc)}</span>`);
+        if(a.vehicle_desc&&a.vehicle_desc!=='-')tgs.push(`<span class="b">Kendaraan: ${esc(a.vehicle_desc)}</span>`);
+        if(a.age_range&&a.age_range!=='Tidak jelas')tgs.push(`<span class="b">Usia: ${esc(a.age_range)}</span>`);
+        $('lac-tags').innerHTML=tgs.join('');
+        $('lac-ts').textContent='Dianalisis pukul '+(d.checked_at||new Date().toLocaleTimeString('id-ID'));
+        $('live-ai-card').classList.add('show');
+      }
+    }catch(e){if(e.message!=='auth')toast('Gagal menjalankan analisis AI live',true)}
+    btn.disabled=false;lbl.textContent='Analisis AI';
+  };
   $('qa-pause').onclick=()=>{
     haptic(12);livePaused=!livePaused;
     $('qa-pause-i').innerHTML=livePaused?ICO.play:ICO.pause;
@@ -1109,6 +1239,25 @@ function renderLive(){
   }
   updateLiveTelemetry();
   if(!livePaused)tick();else{badge.className='live-badge paused';st.textContent='JEDA'}
+
+  // Muat 3 kejadian terbaru langsung di layar Live agar terintegrasi dengan tab Kejadian
+  apiFetch('/api/events?limit=3').then(r=>r.json()).then(res=>{
+    const box=$('mf-rows');if(!box)return;
+    const items=res.items||[];
+    if(!items.length){box.innerHTML='<span class="tile-sub">Belum ada kejadian tercatat.</span>';return}
+    box.innerHTML=items.map(e=>{
+      const th=e.photo_url?`<img src="${esc(e.photo_url)}" loading="lazy" alt="">`:`<div style="width:54px;height:36px;border-radius:8px;background:var(--surf);display:grid;place-items:center;font-size:11px;color:var(--mut)">AI</div>`;
+      const sub=e.ai_summary||(e.colors&&e.colors.length?e.colors.join(' · '):fmtIso(e.detected_at));
+      return `<div class="mf-row" ${e.photo_url?`data-lb="${esc(e.photo_url)}" data-cap="${esc(fmtIso(e.detected_at))}" data-name="${esc(e.local_photo||'kejadian.jpg')}" data-ev="${esc(e.uid)}" data-ai="${esc(e.ai_summary||'')}"`:''}>
+        ${th}
+        <div class="mf-meta">
+          <b style="color:${e.suspicious?'var(--bad)':'var(--tx)'}">${e.suspicious?'MENCURIGAKAN · ':''}${esc(e.label)} · ${esc(fmtIso(e.detected_at))}</b>
+          <span>${esc(sub)}</span>
+        </div>
+        ${ICO.chev}
+      </div>`;
+    }).join('');
+  }).catch(()=>{});
 }
 
 /* ---------- TAB 2: KEJADIAN AI & TAB 3: GALERI TERPADU ---------- */
@@ -1116,15 +1265,15 @@ function eventCardHtml(e){
   const tagCls=e.suspicious?'sus':e.category;
   const tagTxt=e.suspicious?'MENCURIGAKAN':(e.label||'ORANG').toUpperCase();
   const img=e.photo_url
-    ?`<img loading="lazy" src="${esc(e.photo_url)}" data-lb="${esc(e.photo_url)}" data-cap="${esc(fmtIso(e.detected_at))}" data-name="${esc(e.local_photo||'kejadian.jpg')}" data-ev="${esc(e.uid)}">`
+    ?`<img loading="lazy" src="${esc(e.photo_url)}" data-lb="${esc(e.photo_url)}" data-cap="${esc(fmtIso(e.detected_at))}" data-name="${esc(e.local_photo||'kejadian.jpg')}" data-ev="${esc(e.uid)}" data-ai="${esc(e.ai_summary||'')}">`
     :`<div class="empty" style="border:0;padding:30px;height:100%;justify-content:center">Tanpa foto</div>`;
   const badges=[];
-  if(e.reasons&&e.reasons.length)e.reasons.forEach(r=>badges.push(`<span class="b red">${esc(r)}</span>`));
-  if(e.colors&&e.colors.length)e.colors.forEach(c=>badges.push(`<span class="b">${esc(c)}</span>`));
+  if(e.reasons&&e.reasons.length)e.reasons.forEach(r=>badges.push(`<span class="b red tap" data-filterq="${esc(r)}" title="Filter kejadian ini">${esc(r)}</span>`));
+  if(e.colors&&e.colors.length)e.colors.forEach(c=>badges.push(`<span class="b tap" data-filterq="${esc(c)}" title="Cari ciri ini">${esc(c)}</span>`));
   if(e.est_height_cm)badges.push(`<span class="b">~${e.est_height_cm} cm</span>`);
-  if(e.ai_age_range&&e.ai_age_range!=='Tidak jelas')badges.push(`<span class="b">Usia: ${esc(e.ai_age_range)}</span>`);
+  if(e.ai_age_range&&e.ai_age_range!=='Tidak jelas')badges.push(`<span class="b tap" data-filterq="${esc(e.ai_age_range)}">Usia: ${esc(e.ai_age_range)}</span>`);
   const aiBox=e.ai_summary?`<div class="ai-note">${esc(e.ai_summary)}</div>`:'';
-  const clipBtn=e.clip_url?`<button class="mini pri" data-vid="${esc(e.clip_url)}" data-cap="${esc(fmtIso(e.detected_at))}" data-name="${esc(e.local_clip||'klip.mp4')}">Putar Klip</button>`:'';
+  const clipBtn=e.clip_url?`<button class="mini pri" data-vid="${esc(e.clip_url)}" data-cap="${esc(fmtIso(e.detected_at))}" data-name="${esc(e.local_clip||'klip.mp4')}" data-ai="${esc(e.ai_summary||'')}">Putar Klip</button>`:'';
   const dlBtn=e.photo_url?`<a class="mini" href="${esc(e.photo_url)}${e.photo_url.includes('?')?'&dl=1':'?dl=1'}" download="${esc(e.local_photo||'foto.jpg')}">Unduh</a>`:'';
   return `<div class="c ${e.suspicious?'sus':''}">
     <div class="media">${img}<span class="tag ${tagCls}">${esc(tagTxt)}</span><span class="conf-pill">${Math.round((e.confidence||0)*100)}%</span></div>
@@ -1257,25 +1406,31 @@ async function renderAnalytics(){
       const hPct=Math.round((x.total/maxDay)*100);
       const sPct=x.total?Math.round((x.suspicious/x.total)*100):0;
       const tip=`${x.date} — ${x.total} kejadian (${x.suspicious} mencurigakan)`;
-      return `<div class="bcol" data-tip="${esc(tip)}" data-target="day-tip" title="${esc(tip)}">
+      return `<div class="bcol" data-tip="${esc(tip)}" data-target="day-tip" data-day="${esc(x.date)}" title="${esc(tip)}">
         <div class="bstack" style="height:${Math.max(3,hPct)}%"><i style="height:${sPct}%"></i></div>
         <span class="blbl">${esc(x.label)}</span></div>`;
     }).join('');
-    const tagsHtml=a.top_tags.length?a.top_tags.map(t=>`<div class="tag-row">
-      <div class="tag-head"><span>${esc(t.name)}</span><b>${t.count}</b></div>
+    const tagsHtml=a.top_tags.length?a.top_tags.map(t=>{
+      const cleanQ=t.name.replace(/^⚠️\s*/,'');
+      return `<div class="tag-row tap" data-tagjump="${esc(cleanQ)}" title="Ketuk untuk melihat semua kejadian '${esc(cleanQ)}'">
+      <div class="tag-head"><span>${esc(t.name)}</span><b>${t.count} →</b></div>
       <div class="pbar"><i class="${t.name.startsWith('⚠️')?'bad':''}" style="width:${Math.round((t.count/maxTag)*100)}%"></i></div>
-    </div>`).join(''):'<p class="hint">Belum ada data ciri/warna pada rentang ini.</p>';
+    </div>`;
+    }).join(''):'<p class="hint">Belum ada data ciri/warna pada rentang ini.</p>';
 
     $('v').innerHTML=`
       <div class="actions" style="margin-bottom:14px;justify-content:space-between;align-items:center">
         <div class="actions">${[7,14,30].map(d=>`<button class="chip ${anDays===d?'on':''}" data-andays="${d}">${d} Hari</button>`).join('')}</div>
-        <a class="btn" href="/api/events/export.csv?days=${anDays}" download>Unduh CSV</a>
+        <div class="actions">
+          <button class="btn pri" type="button" id="an-ai-btn">${ICO.spark} Ringkas AI</button>
+          <a class="btn" href="/api/events/export.csv?days=${anDays}" download>CSV</a>
+        </div>
       </div>
       <div class="an-kpis">
-        <div class="tile"><span class="tile-lbl">Total Kejadian</span><div class="tile-val" style="font-size:24px">${a.total}</div><span class="tile-sub">${anDays} hari terakhir</span></div>
-        <div class="tile"><span class="tile-lbl">Mencurigakan</span><div class="tile-val" style="font-size:24px;color:var(--bad)">${a.suspicious}</div><span class="tile-sub">Prioritas tinggi</span></div>
-        <div class="tile"><span class="tile-lbl">Orang</span><div class="tile-val" style="font-size:24px;color:var(--ok)">${a.by_category.person||0}</div><span class="tile-sub">Tamu &amp; pejalan</span></div>
-        <div class="tile"><span class="tile-lbl">Kendaraan &amp; Hewan</span><div class="tile-val" style="font-size:24px;color:var(--warn)">${(a.by_category.vehicle||0)+(a.by_category.animal||0)}</div><span class="tile-sub">${a.by_category.vehicle||0} kend. · ${a.by_category.animal||0} hewan</span></div>
+        <div class="tile tap" id="ak-all"><span class="tile-lbl">Total Kejadian</span><div class="tile-val" style="font-size:24px">${a.total}</div><span class="tile-sub">${anDays} hari terakhir</span></div>
+        <div class="tile tap" id="ak-sus"><span class="tile-lbl">Mencurigakan</span><div class="tile-val" style="font-size:24px;color:var(--bad)">${a.suspicious}</div><span class="tile-sub">Ketuk untuk lihat →</span></div>
+        <div class="tile tap" id="ak-per"><span class="tile-lbl">Orang</span><div class="tile-val" style="font-size:24px;color:var(--ok)">${a.by_category.person||0}</div><span class="tile-sub">Tamu &amp; pejalan</span></div>
+        <div class="tile tap" id="ak-veh"><span class="tile-lbl">Kendaraan &amp; Hewan</span><div class="tile-val" style="font-size:24px;color:var(--warn)">${(a.by_category.vehicle||0)+(a.by_category.animal||0)}</div><span class="tile-sub">${a.by_category.vehicle||0} kend. · ${a.by_category.animal||0} hewan</span></div>
       </div>
       <div class="an-grid">
         <div class="set-col">
@@ -1287,29 +1442,44 @@ async function renderAnalytics(){
           </div>
           <div class="panel">
             <h2>Tren Harian (${anDays} Hari)</h2>
+            <p class="hint">Ketuk batang tanggal untuk langsung membuka daftar kejadian pada tanggal tersebut.</p>
             <div class="bar-tip" id="day-tip"></div>
             <div class="bars">${dayBars}</div>
           </div>
         </div>
         <div class="panel">
           <h2>Warna, Ciri &amp; Pemicu Teratas</h2>
-          <p class="hint">Dominasi pakaian, kendaraan, dan alasan mencurigakan.</p>
+          <p class="hint">Ketuk item mana saja untuk langsung menyaring kejadian di tab Kejadian.</p>
           ${tagsHtml}
         </div>
       </div>`;
     document.querySelectorAll('[data-andays]').forEach(b=>b.onclick=()=>{haptic(10);anDays=+b.dataset.andays;renderAnalytics()});
+    $('an-ai-btn').onclick=()=>{haptic(15);openAiDrawer(`Ringkas pola keamanan rumah selama ${anDays} hari terakhir: jam paling ramai, jumlah mencurigakan, dan rekomendasi keamanan singkat.`,anDays)};
+    $('ak-all').onclick=()=>{evSus=false;evCat='';evQuery='';curDate='';curDateChip='all';window.openTab('events')};
+    $('ak-sus').onclick=()=>{evSus=true;evCat='';evQuery='';curDate='';curDateChip='all';window.openTab('events')};
+    $('ak-per').onclick=()=>{evSus=false;evCat='person';evQuery='';window.openTab('events')};
+    $('ak-veh').onclick=()=>{evSus=false;evCat='vehicle';evQuery='';window.openTab('events')};
     document.querySelectorAll('.bcol[data-tip]').forEach(c=>c.onclick=()=>{
       const t=$(c.dataset.target);if(t)t.textContent=c.dataset.tip;
+      if(c.dataset.day){
+        haptic(12);curDate=c.dataset.day;curDateChip='';evQuery='';evSus=false;evCat='';
+        toast('Membuka kejadian tanggal '+c.dataset.day);window.openTab('events');
+      }
+    });
+    document.querySelectorAll('[data-tagjump]').forEach(el=>el.onclick=()=>{
+      haptic(12);evQuery=el.dataset.tagjump;evSus=false;evCat='';curDate='';curDateChip='all';
+      window.openTab('events');
     });
   }catch(e){if(e.message!=='auth')$('v').innerHTML='<div class="empty">Gagal memuat analitik.</div>'}
 }
 
-/* ---------- TAB 5: PENGATURAN LENGKAP (KAMERA + ANDROID PUSH + ZONA + AI) ---------- */
+/* ---------- TAB 5: PENGATURAN LENGKAP (KAMERA + ANDROID PUSH + INTEGRASI PIHAK KETIGA + ZONA + AI) ---------- */
 async function renderSettings(){
   $('v').innerHTML='<div class="skel-grid"><div class="skel"></div><div class="skel"></div></div>';
-  const [cfg,camCfg]=await Promise.all([
+  const [cfg,camCfg,intCfg]=await Promise.all([
     apiFetch('/api/settings').then(r=>r.json()),
     apiFetch('/api/camera/config').then(r=>r.json()).catch(()=>({tunnel_active:false,diag:{}})),
+    apiFetch('/api/integrations').then(r=>r.json()).catch(()=>({telegram:{},discord:{},ntfy:{},whatsapp:{},webhook:{}})),
   ]);
   curCfg=JSON.parse(JSON.stringify(cfg));
   const diag=camCfg.diag||{};
@@ -1434,9 +1604,62 @@ async function renderSettings(){
           <div class="fld"><label>Simpan Rekaman (Hari)</label><input id="s-ret" type="number" min="1" value="${cfg.retention_days}"></div>
           <div class="fld"><label>Minimal Disk Kosong (GB)</label><input id="s-free" type="number" min="1" step="0.5" value="${cfg.min_free_gb}"></div>
         </div>
-        <div class="fld"><label>Telegram Bot Token (2 arah: /foto, /status, /alarm)</label><input id="s-tgt" type="text" value="${esc(cfg.telegram_token)}"></div>
-        <div class="fld"><label>Telegram Chat ID</label><input id="s-tgc" type="text" value="${esc(cfg.telegram_chat_id)}"></div>
-        <button class="btn pri" id="save-set" style="width:100%;padding:13px;margin-top:8px">Simpan Pengaturan</button>
+        <button class="btn pri" id="save-set" style="width:100%;padding:13px;margin-top:8px">Simpan Pengaturan Deteksi &amp; AI</button>
+      </div>
+
+      <div class="panel">
+        <h2>${ICO.plug} Integrasi Pihak Ketiga (Notifikasi &amp; Otomasi)</h2>
+        <p class="hint">Hubungkan CCTV ke Telegram, Discord, ntfy.sh, WhatsApp, atau Home Assistant / n8n / IFTTT. Semua kanal aktif otomatis menerima peringatan.</p>
+
+        <div class="int-card">
+          <div class="int-head">
+            <b>Telegram Bot 2-Arah <span class="pill-sm ${intCfg.telegram&&intCfg.telegram.enabled?'ok':'warn'}">${intCfg.telegram&&intCfg.telegram.enabled?'Aktif':'Belum'}</span></b>
+            <button class="mini" type="button" data-testch="telegram">Tes</button>
+          </div>
+          <div class="fld" style="margin:6px 0"><label>Bot Token (/foto, /analisis, /ringkas, /status, /alarm)</label><input id="s-tgt" type="text" value="${esc(cfg.telegram_token)}" placeholder="123456:ABC-..."></div>
+          <div class="fld" style="margin:6px 0 0"><label>Chat ID</label><input id="s-tgc" type="text" value="${esc(cfg.telegram_chat_id)}" placeholder="123456789"></div>
+        </div>
+
+        <div class="int-card">
+          <div class="int-head">
+            <b>Discord Webhook <span class="pill-sm ${intCfg.discord&&intCfg.discord.enabled?'ok':'warn'}">${intCfg.discord&&intCfg.discord.enabled?'Aktif':'Gratis'}</span></b>
+            <button class="mini" type="button" data-testch="discord">Tes</button>
+          </div>
+          <div class="fld" style="margin:6px 0 0"><label>Webhook URL (kirim embed + foto CCTV langsung)</label><input id="i-disc" type="url" value="${esc((intCfg.discord&&intCfg.discord.webhook_url)||'')}" placeholder="https://discord.com/api/webhooks/..."></div>
+        </div>
+
+        <div class="int-card">
+          <div class="int-head">
+            <b>ntfy.sh Push Instan <span class="pill-sm ${intCfg.ntfy&&intCfg.ntfy.enabled?'ok':'warn'}">${intCfg.ntfy&&intCfg.ntfy.enabled?'Aktif':'Gratis'}</span></b>
+            <button class="mini" type="button" data-testch="ntfy">Tes</button>
+          </div>
+          <div class="row2">
+            <div class="fld" style="margin:6px 0 0"><label>Nama Topik Rahasia</label><input id="i-ntfy" type="text" value="${esc((intCfg.ntfy&&intCfg.ntfy.topic)||'')}" placeholder="cctv-rumah-rahasia99"></div>
+            <div class="fld" style="margin:6px 0 0"><label>Server ntfy</label><input id="i-ntfys" type="url" value="${esc((intCfg.ntfy&&intCfg.ntfy.server)||'https://ntfy.sh')}"></div>
+          </div>
+        </div>
+
+        <div class="int-card">
+          <div class="int-head">
+            <b>WhatsApp (Fonnte) <span class="pill-sm ${intCfg.whatsapp&&intCfg.whatsapp.enabled?'ok':'warn'}">${intCfg.whatsapp&&intCfg.whatsapp.enabled?'Aktif':'Opsional'}</span></b>
+            <button class="mini" type="button" data-testch="whatsapp">Tes</button>
+          </div>
+          <div class="row2">
+            <div class="fld" style="margin:6px 0 0"><label>Token Fonnte ${intCfg.whatsapp&&intCfg.whatsapp.has_token?'(tersimpan)':''}</label><input id="i-wat" type="password" placeholder="Kosongkan jika tidak diubah"></div>
+            <div class="fld" style="margin:6px 0 0"><label>No. WA Tujuan (628...)</label><input id="i-wan" type="text" value="${esc((intCfg.whatsapp&&intCfg.whatsapp.target)||'')}" placeholder="6281234567890"></div>
+          </div>
+        </div>
+
+        <div class="int-card">
+          <div class="int-head">
+            <b>Custom Webhook (Home Assistant / n8n / IFTTT) <span class="pill-sm ${intCfg.webhook&&intCfg.webhook.enabled?'ok':'warn'}">${intCfg.webhook&&intCfg.webhook.enabled?'Aktif':'IoT'}</span></b>
+            <button class="mini" type="button" data-testch="webhook">Tes</button>
+          </div>
+          <div class="fld" style="margin:6px 0"><label>Webhook Endpoint URL (POST JSON + X-CCTV-Signature)</label><input id="i-whu" type="url" value="${esc((intCfg.webhook&&intCfg.webhook.url)||'')}" placeholder="https://homeassistant.local/api/webhook/cctv"></div>
+          <div class="fld" style="margin:6px 0 0"><label>HMAC Secret (opsional) ${intCfg.webhook&&intCfg.webhook.has_secret?'(tersimpan)':''}</label><input id="i-whs" type="password" placeholder="Kosongkan jika tidak diubah"></div>
+        </div>
+
+        <button class="btn ok" type="button" id="save-int" style="width:100%;padding:12px">Simpan Semua Integrasi</button>
       </div>
     </div>
   </div>`;
@@ -1453,6 +1676,37 @@ async function renderSettings(){
     if($('ab-notif'))$('ab-notif').onclick=()=>{try{AndroidBridge.openNotifSettings()}catch{}};
     if($('ab-srv'))$('ab-srv').onclick=()=>{try{AndroidBridge.openServerSettings()}catch{}};
   }
+
+  // Wire Third-Party Integrations save & test
+  $('save-int').onclick=async()=>{
+    haptic(15);const b=$('save-int');b.disabled=true;
+    try{
+      const payload={
+        telegram_token:$('s-tgt').value.trim(),
+        telegram_chat_id:$('s-tgc').value.trim(),
+        discord_webhook_url:$('i-disc').value.trim(),
+        ntfy_topic:$('i-ntfy').value.trim(),
+        ntfy_server:$('i-ntfys').value.trim()||'https://ntfy.sh',
+        fonnte_token:$('i-wat').value.trim(),
+        wa_target:$('i-wan').value.trim(),
+        custom_webhook_url:$('i-whu').value.trim(),
+        webhook_secret:$('i-whs').value.trim(),
+      };
+      const r=await apiFetch('/api/integrations',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      if(r.ok){toast('Integrasi pihak ketiga disimpan!');renderSettings()}
+      else toast('Gagal menyimpan integrasi',true);
+    }catch(e){if(e.message!=='auth')toast('Gagal menyimpan integrasi',true)}
+    b.disabled=false;
+  };
+  document.querySelectorAll('[data-testch]').forEach(btn=>btn.onclick=async()=>{
+    haptic(15);const ch=btn.dataset.testch;btn.disabled=true;btn.textContent='...';
+    try{
+      const r=await apiFetch('/api/integrations/test',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({channel:ch})});
+      const d=await r.json();
+      toast(d.message||(d.ok?'Tes berhasil!':'Tes gagal.'),!d.ok);
+    }catch(e){if(e.message!=='auth')toast('Gagal menghubungi server untuk tes',true)}
+    btn.disabled=false;btn.textContent='Tes';
+  });
 
   // Wire Camera Scan & Config
   $('btn-scan').onclick=async()=>{
@@ -1582,7 +1836,49 @@ async function renderSettings(){
   };
 }
 
-/* ---------- LIGHTBOX & DELETE ---------- */
+/* ---------- ASISTEN AI SATPAM DRAWER ---------- */
+function appendAiMsg(role,text,prov=''){
+  const log=$('ai-log');
+  const d=document.createElement('div');
+  d.className='amsg '+role;
+  d.textContent=text;
+  if(prov){const sp=document.createElement('span');sp.className='aprov';sp.textContent=prov;d.appendChild(sp)}
+  log.appendChild(d);log.scrollTop=log.scrollHeight;
+  return d;
+}
+async function askAi(question,days=7){
+  const q=(question||'').trim();if(!q)return;
+  appendAiMsg('u',q);
+  const wait=appendAiMsg('a','Sedang memeriksa data CCTV & menyusun jawaban...');
+  const sendBtn=$('ai-send');sendBtn.disabled=true;
+  try{
+    const r=await apiFetch('/api/ai/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question:q,days})});
+    const d=await r.json();
+    wait.remove();
+    if(!r.ok)appendAiMsg('a',d.detail||'Gagal menghubungi Asisten AI.');
+    else appendAiMsg('a',d.answer||'Tidak ada jawaban.',d.provider||'');
+  }catch(e){
+    wait.remove();
+    if(e.message!=='auth')appendAiMsg('a','Gagal menghubungi server AI. Pastikan koneksi internet & laptop rumah aktif.');
+  }
+  sendBtn.disabled=false;
+}
+function openAiDrawer(autoPrompt='',days=7){
+  $('ai-modal').classList.add('open');
+  if(autoPrompt)askAi(autoPrompt,days);
+}
+const closeAi=()=>$('ai-modal').classList.remove('open');
+$('ai-open-btn').onclick=()=>{haptic(12);openAiDrawer()};
+$('ai-close').onclick=closeAi;
+$('ai-modal').onclick=e=>{if(e.target===$('ai-modal'))closeAi()};
+document.querySelectorAll('[data-aip]').forEach(b=>b.onclick=()=>{haptic(10);askAi(b.dataset.aip,anDays)});
+$('ai-form').onsubmit=e=>{
+  e.preventDefault();
+  const v=$('ai-in').value.trim();if(!v)return;
+  $('ai-in').value='';askAi(v,anDays);
+};
+
+/* ---------- LIGHTBOX, FILTER BADGE & DELETE ---------- */
 function askDelete(item){pendingDel=item;$('cm-name').textContent=item.label||item.name;$('cm').classList.add('open')}
 $('cm-cancel').onclick=()=>{$('cm').classList.remove('open');pendingDel=null};
 $('cm').onclick=e=>{if(e.target===$('cm'))$('cm-cancel').click()};
@@ -1599,12 +1895,21 @@ $('cm-ok').onclick=async()=>{
 };
 
 $('v').onclick=e=>{
+  const fq=e.target.closest('[data-filterq]');
+  if(fq){
+    haptic(10);evQuery=fq.dataset.filterq;evSus=false;evCat='';
+    if(tab!=='events')window.openTab('events');
+    else{if($('q'))$('q').value=evQuery;loadList(false)}
+    toast('Menyaring: '+evQuery);return;
+  }
   const t=e.target.closest('[data-lb],[data-vid],[data-del-ev],[data-del]');
   if(!t)return;
+  const aiNote=t.dataset.ai||'';
   const lb=t.dataset.lb;
   if(lb){
     lbItem={url:lb,name:t.dataset.name,uid:t.dataset.ev||''};
     $('lbv').pause();$('lbv').style.display='none';$('lbi').style.display='block';$('lbi').src=lb;
+    $('lb-ai').textContent=aiNote;$('lb-ai').classList.toggle('show',!!aiNote);
     $('lb-cap').textContent=t.dataset.cap;$('lb-dl').href=lb+(lb.includes('?')?'&dl=1':'?dl=1');$('lb-dl').download=lbItem.name;
     $('lb-del').style.display='';$('lb').classList.add('open');return;
   }
@@ -1612,6 +1917,7 @@ $('v').onclick=e=>{
   if(vid){
     lbItem={url:vid,name:t.dataset.name};
     $('lbi').style.display='none';$('lbv').style.display='block';$('lbv').src=vid;
+    $('lb-ai').textContent=aiNote;$('lb-ai').classList.toggle('show',!!aiNote);
     $('lb-cap').textContent=t.dataset.cap;$('lb-dl').href=vid+(vid.includes('?')?'&dl=1':'?dl=1');$('lb-dl').download=lbItem.name;
     $('lb-del').style.display='none';$('lb').classList.add('open');return;
   }
@@ -1621,7 +1927,7 @@ $('v').onclick=e=>{
 const closeLb=()=>{$('lb').classList.remove('open');$('lbv').pause();$('lbv').removeAttribute('src')};
 $('lb-close').onclick=closeLb;$('lb').onclick=e=>{if(e.target===$('lb'))closeLb()};
 $('lb-del').onclick=()=>{if(lbItem)askDelete(lbItem.uid?{uid:lbItem.uid,label:lbItem.name}:{kind:galKind,name:lbItem.name})};
-document.onkeydown=e=>{if(e.key==='Escape'){closeLb();$('cm-cancel').click()}};
+document.onkeydown=e=>{if(e.key==='Escape'){closeAi();closeLb();$('cm-cancel').click()}};
 
 /* ---------- NAVIGATION & ANDROID DEEP-LINK HOOKS ---------- */
 function show(){
@@ -1640,6 +1946,7 @@ window.openTab=function(k){
   btn.classList.add('on');tab=k;show();
 };
 window.handleBack=function(){
+  if($('ai-modal').classList.contains('open')){closeAi();return true}
   if($('cm').classList.contains('open')){$('cm-cancel').click();return true}
   if($('lb').classList.contains('open')){closeLb();return true}
   if(document.fullscreenElement){document.exitFullscreen();return true}

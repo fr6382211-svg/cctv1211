@@ -1,0 +1,215 @@
+"""Klien AI ringan (tanpa OpenCV/NumPy, aman untuk laptop lokal & Vercel):
+mendukung DeepSeek Vision/Chat (OpenAI-compatible) dan Gemini API dengan fallback otomatis."""
+import base64
+import json
+import urllib.error
+import urllib.request
+import config as C
+
+_genai_client = {"key": "", "client": None}
+
+VISION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string", "description": "Ringkasan singkat 1-2 kalimat dalam bahasa Indonesia tentang kejadian di gambar."},
+        "clothing_desc": {"type": "string", "description": "Warna/jenis pakaian orang jika terlihat, atau '-' jika tidak ada orang."},
+        "vehicle_desc": {"type": "string", "description": "Jenis dan warna kendaraan jika terlihat, atau '-'."},
+        "age_range": {"type": "string", "description": "Perkiraan kasar kelompok umur (mis. Anak-anak / Remaja / Dewasa 25-40 th / Lansia) atau 'Tidak jelas'."},
+        "risk_level": {"type": "string", "enum": ["normal", "waspada", "mencurigakan"]},
+    },
+    "required": ["summary", "clothing_desc", "vehicle_desc", "age_range", "risk_level"],
+}
+
+
+def parse_json_reply(raw: str) -> dict | None:
+    s = (raw or "").strip()
+    if not s:
+        return None
+    if s.startswith("```"):
+        lines = s.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        s = "\n".join(lines).strip()
+    try:
+        data = json.loads(s)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        m_start, m_end = s.find("{"), s.rfind("}")
+        if m_start >= 0 and m_end > m_start:
+            try:
+                data = json.loads(s[m_start:m_end + 1])
+                return data if isinstance(data, dict) else None
+            except Exception:
+                pass
+    return None
+
+
+def _deepseek_post(payload: dict, timeout: float = 30.0) -> dict | None:
+    req = urllib.request.Request(
+        f"{C.DEEPSEEK_BASE_URL}/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {C.DEEPSEEK_API_KEY}",
+            "Content-Type": "application/json",
+            "User-Agent": "CCTVSatpam/4.0",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", "ignore"))
+    except urllib.error.HTTPError as e:
+        print(f"[ai] deepseek HTTP {e.code}: {e.read().decode('utf-8', 'ignore')[:160]}", flush=True)
+        return None
+    except Exception as e:
+        print("[ai] deepseek request gagal:", e, flush=True)
+        return None
+
+
+def analyze_with_deepseek(jpg_bytes: bytes, context_note: str) -> dict | None:
+    """Analisis foto kejadian CCTV menggunakan DeepSeek Vision (endpoint OpenAI-compatible)."""
+    if not (C.has_deepseek() and jpg_bytes):
+        return None
+    b64 = base64.b64encode(jpg_bytes).decode("utf-8")
+    prompt = (
+        "Anda adalah asisten keamanan CCTV rumah. Analisis gambar CCTV ini secara singkat dan objektif dalam bahasa Indonesia. "
+        f"Konteks detektor lokal: {context_note}. "
+        "Jika wajah tidak jelas/buram/mode malam IR, tulis 'Tidak jelas' pada age_range dan jangan mengarang. "
+        'Balas HANYA JSON valid dengan kunci: "summary" (1-2 kalimat), "clothing_desc" (warna/jenis pakaian atau "-"), '
+        '"vehicle_desc" (jenis/warna kendaraan atau "-"), "age_range" (perkiraan usia atau "Tidak jelas"), '
+        '"risk_level" ("normal" / "waspada" / "mencurigakan").'
+    )
+    is_fast = C.DEEPSEEK_MODEL.endswith(":fast")
+    payload = {
+        "model": C.DEEPSEEK_MODEL,
+        "max_tokens": 350 if is_fast else 750,
+        "response_format": {"type": "json_object"},
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "low" if is_fast else "high"}},
+            ],
+        }],
+    }
+    if is_fast:
+        payload["thinking"] = {"type": "disabled"}
+    body = _deepseek_post(payload, timeout=30.0)
+    if not body:
+        return None
+    msg = (body.get("choices") or [{}])[0].get("message") or {}
+    res = parse_json_reply(msg.get("content") or "")
+    if res:
+        res["provider"] = f"DeepSeek ({C.DEEPSEEK_MODEL})"
+    return res
+
+
+def analyze_with_gemini(jpg_bytes: bytes, context_note: str) -> dict | None:
+    """Analisis foto kejadian penting menggunakan Gemini Interactions API (google-genai)."""
+    if not (C.has_gemini() and jpg_bytes):
+        return None
+    try:
+        from google import genai
+        if _genai_client["key"] != C.GEMINI_API_KEY or _genai_client["client"] is None:
+            _genai_client["key"] = C.GEMINI_API_KEY
+            _genai_client["client"] = genai.Client(api_key=C.GEMINI_API_KEY)
+        client = _genai_client["client"]
+        prompt = (
+            "Anda adalah asisten keamanan CCTV rumah. Analisis gambar CCTV ini secara singkat dan objektif dalam bahasa Indonesia. "
+            f"Konteks detektor lokal: {context_note}. "
+            "Jika wajah tidak jelas atau terlalu kecil/buram atau mode malam hitam-putih, tulis 'Tidak jelas' pada age_range dan jangan mengarang."
+        )
+        interaction = client.interactions.create(
+            model=C.GEMINI_MODEL,
+            input=[
+                {"type": "text", "text": prompt},
+                {"type": "image", "data": base64.b64encode(jpg_bytes).decode("utf-8"), "mime_type": "image/jpeg"},
+            ],
+            response_format={
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": VISION_SCHEMA,
+            },
+            store=False,
+        )
+        res = parse_json_reply(interaction.output_text or "")
+        if res:
+            res["provider"] = f"Gemini ({C.GEMINI_MODEL})"
+        return res
+    except Exception as e:
+        print("[ai] gemini vision gagal:", e, flush=True)
+        return None
+
+
+def analyze_event_photo(jpg_bytes: bytes, context_note: str) -> dict | None:
+    """Router AI Vision otomatis: pakai DeepSeek (prioritas bila aktif) atau Gemini dengan fallback otomatis."""
+    if not jpg_bytes or C.AI_PROVIDER == "off":
+        return None
+    if C.AI_PROVIDER == "deepseek":
+        return analyze_with_deepseek(jpg_bytes, context_note)
+    if C.AI_PROVIDER == "gemini":
+        return analyze_with_gemini(jpg_bytes, context_note)
+    if C.has_deepseek():
+        res = analyze_with_deepseek(jpg_bytes, context_note)
+        if res:
+            return res
+    if C.has_gemini():
+        return analyze_with_gemini(jpg_bytes, context_note)
+    return None
+
+
+def ask_security_assistant(question: str, context_summary: dict) -> dict:
+    """Asisten Satpam AI interaktif: menjawab pertanyaan keamanan berbasis data kejadian & status nyata."""
+    q = (question or "").strip()
+    if not q:
+        return {"ok": False, "answer": "Tulis pertanyaan keamanan terlebih dahulu.", "provider": ""}
+    if not C.has_ai_vision():
+        return {"ok": False, "answer": "AI Vision belum dikonfigurasi (isi DEEPSEEK_API_KEY atau GEMINI_API_KEY di .env).", "provider": ""}
+
+    sys_prompt = (
+        "Anda adalah Asisten Keamanan CCTV Satpam rumah pribadi berbahasa Indonesia. "
+        "Jawab singkat, jelas, praktis (maksimal 6-8 kalimat atau poin ringkas), HANYA berdasarkan data sistem CCTV berikut. "
+        "Jangan mengarang kejadian yang tidak ada di data. Jika ada disk hampir penuh atau kamera offline, beri saran singkat yang konkret."
+    )
+    user_msg = f"Data sistem CCTV saat ini:\n{json.dumps(context_summary, ensure_ascii=False)}\n\nPertanyaan pemilik rumah: {q}"
+
+    if C.AI_PROVIDER != "gemini" and C.has_deepseek():
+        is_fast = C.DEEPSEEK_MODEL.endswith(":fast")
+        payload = {
+            "model": C.DEEPSEEK_MODEL,
+            "max_tokens": 550 if is_fast else 900,
+            "messages": [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": user_msg},
+            ],
+        }
+        if is_fast:
+            payload["thinking"] = {"type": "disabled"}
+        body = _deepseek_post(payload, timeout=28.0)
+        if body:
+            txt = ((body.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            txt = txt.strip()
+            if txt:
+                return {"ok": True, "answer": txt, "provider": f"DeepSeek ({C.DEEPSEEK_MODEL})"}
+
+    if C.AI_PROVIDER != "deepseek" and C.has_gemini():
+        try:
+            from google import genai
+            if _genai_client["key"] != C.GEMINI_API_KEY or _genai_client["client"] is None:
+                _genai_client["key"] = C.GEMINI_API_KEY
+                _genai_client["client"] = genai.Client(api_key=C.GEMINI_API_KEY)
+            interaction = _genai_client["client"].interactions.create(
+                model=C.GEMINI_MODEL,
+                system_instruction=sys_prompt,
+                input=user_msg,
+                store=False,
+            )
+            txt = (interaction.output_text or "").strip()
+            if txt:
+                return {"ok": True, "answer": txt, "provider": f"Gemini ({C.GEMINI_MODEL})"}
+        except Exception as e:
+            print("[ai] gemini assistant gagal:", e, flush=True)
+
+    return {"ok": False, "answer": "Asisten AI sementara tidak merespons. Coba beberapa saat lagi.", "provider": ""}

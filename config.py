@@ -184,6 +184,15 @@ def reload_settings():
     rt_tr = os.getenv("RTSP_TRANSPORT", "auto").strip().lower()
     RTSP_TRANSPORT = rt_tr if rt_tr in ("auto", "tcp", "udp") else "auto"
 
+    global DISCORD_WEBHOOK_URL, NTFY_TOPIC, NTFY_SERVER, FONNTE_TOKEN, WA_TARGET, CUSTOM_WEBHOOK_URL, WEBHOOK_SECRET
+    DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
+    NTFY_TOPIC = os.getenv("NTFY_TOPIC", "").strip()
+    NTFY_SERVER = (os.getenv("NTFY_SERVER", "https://ntfy.sh").strip().rstrip("/") or "https://ntfy.sh")
+    FONNTE_TOKEN = os.getenv("FONNTE_TOKEN", "").strip()
+    WA_TARGET = os.getenv("WA_TARGET", "").strip()
+    CUSTOM_WEBHOOK_URL = os.getenv("CUSTOM_WEBHOOK_URL", "").strip()
+    WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip()
+
     for _s in SUBDIRS:
         try:
             (DATA / _s).mkdir(parents=True, exist_ok=True)
@@ -200,6 +209,13 @@ CLOUDFLARE_TUNNEL_TOKEN = ""
 PUBLIC_TUNNEL_URL = ""
 INSTANT_ALARM = False
 RTSP_TRANSPORT = "auto"
+DISCORD_WEBHOOK_URL = ""
+NTFY_TOPIC = ""
+NTFY_SERVER = "https://ntfy.sh"
+FONNTE_TOKEN = ""
+WA_TARGET = ""
+CUSTOM_WEBHOOK_URL = ""
+WEBHOOK_SECRET = ""
 reload_settings()
 
 
