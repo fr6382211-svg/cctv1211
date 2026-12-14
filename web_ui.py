@@ -2257,7 +2257,7 @@ async function renderSettings(){
   let androidCard='';
   if(window.AndroidBridge){
     let srvUrl='https://cctv1211.vercel.app',nMode='sus',nGranted=true,appVer='4.0',appCode=4;
-    let lockOn=false,lockAvail=false,awakeOn=true,pipAvail=false,autoPip=true;
+    let lockOn=false,lockAvail=false,awakeOn=true,pipAvail=false,autoPip=false;
     try{srvUrl=AndroidBridge.getServerUrl()||srvUrl}catch{}
     try{const nc=JSON.parse(AndroidBridge.getNotifConfig());nMode=nc.mode||'sus';nGranted=!!nc.granted}catch{}
     try{if(AndroidBridge.getAppVersion)appVer=AndroidBridge.getAppVersion()||'4.0'}catch{}
@@ -2276,7 +2276,7 @@ async function renderSettings(){
         <label class="switch"><input type="checkbox" id="ab-autopip" ${autoPip?'checked':''}><span class="slider"></span></label></div>`:''}`:`
       <div class="diag-box" style="margin:8px 0">
         <i class="sdot"></i>
-        <span>Anda masih memakai APK v${esc(appVer)}. <a href="/CCTV-Satpam.apk" download="CCTV-Satpam.apk" style="color:var(--ac);font-weight:700">Unduh APK v5.0 Pro</a> untuk Kunci Sidik Jari, PiP, &amp; Upload Foto Galeri!</span>
+        <span>Anda masih memakai APK v${esc(appVer)}. <a href="/CCTV-Satpam.apk" download="CCTV-Satpam.apk" style="color:var(--ac);font-weight:700">Unduh APK v5.1 Pro</a> untuk Kunci Sidik Jari, PiP, &amp; Upload Foto Galeri!</span>
       </div>`;
     androidCard=`
     <div class="panel">

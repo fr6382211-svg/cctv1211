@@ -348,11 +348,12 @@ def download_apk():
 def app_version():
     p = C.BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "5.0",
-        "version_code": 5,
+        "version": "5.1",
+        "version_code": 6,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(p.stat().st_size / 1024, 1) if p.is_file() else 0,
         "highlights": [
+            "Perbaikan force-close pada Android 11-16 + padding aman edge-to-edge",
             "Mode Picture-in-Picture (PiP) jendela melayang saat membuka aplikasi lain",
             "Kunci Aplikasi Sidik Jari / Wajah / PIN HP bawaan Android",
             "Zoom 2.5x cubit & ketuk dua kali di Live CCTV dan Foto Kejadian",
