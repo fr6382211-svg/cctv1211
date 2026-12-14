@@ -212,6 +212,22 @@ def reload_settings():
     VIEWER_EMAILS = os.getenv("VIEWER_EMAILS", "").strip().lower()
     FACE_WHITELIST_ENABLED = os.getenv("FACE_WHITELIST_ENABLED", "1").strip().lower() not in ("0", "false", "off")
 
+    global GDRIVE_BACKUP_MODE, GDRIVE_WEBHOOK_URL, GDRIVE_WEBHOOK_SECRET, GDRIVE_FOLDER_NAME, GDRIVE_FOLDER_ID
+    global GDRIVE_CLIENT_ID, GDRIVE_CLIENT_SECRET, GDRIVE_REFRESH_TOKEN
+    gdm = os.getenv("GDRIVE_BACKUP_MODE", "suspicious").strip().lower()
+    GDRIVE_BACKUP_MODE = gdm if gdm in ("off", "suspicious", "all_clips") else "suspicious"
+    GDRIVE_WEBHOOK_URL = os.getenv("GDRIVE_WEBHOOK_URL", "").strip()
+    GDRIVE_WEBHOOK_SECRET = os.getenv("GDRIVE_WEBHOOK_SECRET", "").strip()
+    GDRIVE_FOLDER_NAME = os.getenv("GDRIVE_FOLDER_NAME", "CCTV-Satpam").strip() or "CCTV-Satpam"
+    GDRIVE_FOLDER_ID = os.getenv("GDRIVE_FOLDER_ID", "").strip()
+    GDRIVE_CLIENT_ID = os.getenv("GDRIVE_CLIENT_ID", "").strip()
+    GDRIVE_CLIENT_SECRET = os.getenv("GDRIVE_CLIENT_SECRET", "").strip()
+    GDRIVE_REFRESH_TOKEN = os.getenv("GDRIVE_REFRESH_TOKEN", "").strip()
+
+    global PLATE_AI_ENABLED, PLATE_COOLDOWN
+    PLATE_AI_ENABLED = os.getenv("PLATE_AI_ENABLED", "1").strip().lower() not in ("0", "false", "off")
+    PLATE_COOLDOWN = max(4.0, _f("PLATE_COOLDOWN", 12))
+
     for _s in SUBDIRS:
         try:
             (DATA / _s).mkdir(parents=True, exist_ok=True)
@@ -247,6 +263,16 @@ DAILY_REPORT_ENABLED = False
 DAILY_REPORT_TIME = "07:00"
 VIEWER_EMAILS = ""
 FACE_WHITELIST_ENABLED = True
+GDRIVE_BACKUP_MODE = "suspicious"
+GDRIVE_WEBHOOK_URL = ""
+GDRIVE_WEBHOOK_SECRET = ""
+GDRIVE_FOLDER_NAME = "CCTV-Satpam"
+GDRIVE_FOLDER_ID = ""
+GDRIVE_CLIENT_ID = ""
+GDRIVE_CLIENT_SECRET = ""
+GDRIVE_REFRESH_TOKEN = ""
+PLATE_AI_ENABLED = True
+PLATE_COOLDOWN = 12.0
 reload_settings()
 
 
@@ -359,6 +385,7 @@ def update_env(values: dict[str, str]):
                         "DANGER_ROI", "HEIGHT_REF", "ADMIN_EMAIL", "VIEWER_EMAILS",
                         "INSTANT_ALARM", "R2_BACKUP_MODE", "DAILY_REPORT_ENABLED",
                         "FACE_WHITELIST_ENABLED", "ENABLE_WEBRTC",
+                        "GDRIVE_BACKUP_MODE", "GDRIVE_WEBHOOK_URL", "GDRIVE_FOLDER_ID", "PLATE_AI_ENABLED",
                     )
                     out.append(f"{key}={val}" if val != "" or key in keep_empty else f"# {key}=")
                 else:

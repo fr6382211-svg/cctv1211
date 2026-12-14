@@ -195,12 +195,20 @@ def evaluate_event(event: dict, photo_path=None):
                 args=(rule["webhook_url"], rule.get("webhook_payload", ""), event),
                 daemon=True,
             ).start()
-        if rule.get("r2_backup") and photo_path is not None and r2_backup.is_configured():
-            threading.Thread(
-                target=r2_backup.backup_file,
-                args=(photo_path, f"photos/{photo_path.name}", "image/jpeg"),
-                daemon=True,
-            ).start()
+        if rule.get("r2_backup") and photo_path is not None:
+            if r2_backup.is_configured():
+                threading.Thread(
+                    target=r2_backup.backup_file,
+                    args=(photo_path, f"photos/{photo_path.name}", "image/jpeg"),
+                    daemon=True,
+                ).start()
+            import gdrive_backup
+            if gdrive_backup.is_configured():
+                threading.Thread(
+                    target=gdrive_backup.backup_file,
+                    args=(photo_path, "photos", "image/jpeg"),
+                    daemon=True,
+                ).start()
 
 
 def send_daily_briefing(supa_mod) -> tuple[bool, str]:

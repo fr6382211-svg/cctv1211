@@ -775,10 +775,30 @@ input[type=date].date-in{
 .face-card span{font-size:11px;color:var(--mut)}
 .rule-card{padding:12px;border-radius:14px;background:var(--surf);border:1px solid var(--line);margin-bottom:10px}
 .rule-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+/* Plat Nomor & Kendaraan */
+.plate-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:14px}
+.plate-card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px;box-shadow:var(--sh);display:flex;flex-direction:column;gap:10px}
+.plate-card.watch{border-color:rgba(239,68,68,.65);box-shadow:0 0 0 1px rgba(239,68,68,.25),var(--sh)}
+.plate-card.trust{border-color:rgba(16,185,129,.45)}
+.plate-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.plate-box{
+  display:inline-flex;align-items:center;gap:6px;padding:5px 12px;border-radius:9px;
+  background:#090d16;color:#f8fafc;border:2px solid #cbd5e1;
+  font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:15.5px;font-weight:900;
+  letter-spacing:1.3px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.15);
+}
+.plate-card.watch .plate-box{border-color:var(--bad)}
+.plate-card.trust .plate-box{border-color:var(--ok)}
+.rank-pill{padding:3px 9px;border-radius:999px;font-size:11px;font-weight:800;background:rgba(59,130,246,.16);color:var(--ac)}
+.rank-pill.gold{background:rgba(245,158,11,.2);color:var(--warn)}
+.plate-row{display:flex;gap:12px;align-items:center}
+.plate-row img{width:84px;height:58px;border-radius:10px;object-fit:cover;background:#04060a;flex-shrink:0;cursor:pointer;border:1px solid var(--line)}
+.plate-form{display:none;margin-bottom:14px}
+.plate-form.show{display:block}
 @media(max-width:780px){
   .ai-sheet{width:100%;max-height:90dvh;border-radius:22px 22px 0 0;border-width:1px 0 0}
   .ai-form input{font-size:16px}
-  .cam-grid{grid-template-columns:1fr}
+  .cam-grid,.plate-grid{grid-template-columns:1fr}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style></head><body>
@@ -894,10 +914,11 @@ input[type=date].date-in{
       <button class="chip" data-aip="Ringkas keamanan rumah hari ini dan kejadian terpenting.">Ringkas hari ini</button>
       <button class="chip" data-aip="Apakah ada aktivitas mencurigakan akhir-akhir ini? Jelaskan singkat.">Cek mencurigakan</button>
       <button class="chip" data-aip="Bagaimana kesehatan kamera, disk penyimpanan, dan status siaga saat ini?">Cek sistem &amp; disk</button>
+      <button class="chip" data-aip="Plat nomor dan jenis mobil/motor apa yang paling sering lewat rumah?">Plat paling sering</button>
       <button class="chip" data-aip="Kapan jam paling ramai dan ciri objek yang paling sering muncul 7 hari terakhir?">Pola jam ramai</button>
     </div>
     <div class="ai-log" id="ai-log">
-      <div class="amsg a">Halo! Saya Asisten AI Satpam (terhubung langsung ke data kamera, kejadian, dan analitik rumahmu). Ketuk tombol cepat di atas atau tulis pertanyaanmu di bawah.</div>
+      <div class="amsg a">Halo! Saya Asisten AI Satpam (terhubung langsung ke data kamera, kejadian, plat kendaraan, dan analitik rumahmu). Ketuk tombol cepat di atas atau tulis pertanyaanmu di bawah.</div>
     </div>
     <form class="ai-form" id="ai-form">
       <input type="text" id="ai-in" placeholder="Tanya soal keamanan rumah hari ini..." autocomplete="off">
@@ -916,6 +937,7 @@ if(isApk)$('apk-btn').style.display='none';
 
 let tab='live',galKind='rekaman',offset=0,livePaused=false,liveTimer=null,gridTimer=null,pendingDel=null,lbItem=null,toastTimer=null;
 let evCat='',evSus=false,evQuery='',qTimer=null,curDate='',curDateChip='all',anDays=7;
+let anSub='stats',plQ='',plType='',plStatus='',plSort='frequent',plQTimer=null;
 let curCfg=null,lastStatus=null,isVercel=false,tunnelActive=false,userRole='admin';
 let cameras=[],activeCamId='',gridView=false,liveMode=localStorage.getItem('cctv_live_mode')||'snapshot',rtcPc=null,ptzOpen=false,webrtcReady=false;
 let tlMode=true;
@@ -1484,6 +1506,7 @@ function renderLive(){
         $('lac-risk').className='risk-pill '+(rk==='mencurigakan'?'mencurigakan':rk==='waspada'?'waspada':'normal');
         $('lac-sum').textContent=a.summary||'Tidak ada ringkasan.';
         const tgs=[];
+        if(a.plate_number&&a.plate_number!=='-')tgs.push(`<span class="b" style="border-color:var(--ac);color:var(--ac)">Plat: ${esc(a.plate_number)}</span>`);
         if(a.clothing_desc&&a.clothing_desc!=='-')tgs.push(`<span class="b">Pakaian: ${esc(a.clothing_desc)}</span>`);
         if(a.vehicle_desc&&a.vehicle_desc!=='-')tgs.push(`<span class="b">Kendaraan: ${esc(a.vehicle_desc)}</span>`);
         if(a.age_range&&a.age_range!=='Tidak jelas')tgs.push(`<span class="b">Usia: ${esc(a.age_range)}</span>`);
@@ -1773,9 +1796,211 @@ async function loadList(append=false){
   }catch(e){if(e.message!=='auth')body.innerHTML='<div class="empty">Gagal memuat data. Tarik atau muat ulang.</div>'}
 }
 
-/* ---------- TAB 4: ANALITIK ---------- */
+/* ---------- TAB 4: ANALITIK + DATABASE PLAT NOMOR & KENDARAAN ---------- */
+function anSegHtml(){
+  return `<div class="seg" id="an-seg">
+    <button type="button" data-ans="stats" class="${anSub==='stats'?'on':''}">Statistik</button>
+    <button type="button" data-ans="plates" class="${anSub==='plates'?'on':''}">Plat &amp; Kendaraan</button>
+  </div>`;
+}
+function wireAnSeg(){
+  document.querySelectorAll('#an-seg button').forEach(b=>b.onclick=()=>{
+    haptic(10);anSub=b.dataset.ans;renderAnalytics();
+  });
+}
+
+async function renderPlates(){
+  const isAdmin=userRole!=='viewer';
+  $('v').innerHTML=anSegHtml()+'<div class="skel-grid"><div class="skel" style="height:120px"></div><div class="skel" style="height:120px"></div></div>';
+  wireAnSeg();
+  try{
+    const qs=`sort=${encodeURIComponent(plSort)}&limit=150`
+      +(plQ?`&q=${encodeURIComponent(plQ)}`:'')
+      +(plType?`&vehicle_type=${encodeURIComponent(plType)}`:'')
+      +(plStatus?`&status=${encodeURIComponent(plStatus)}`:'');
+    const res=await(await apiFetch(`/api/plates?${qs}`)).json();
+    const items=res.items||[],st=res.stats||{};
+    const top=st.top_plate;
+    const topTxt=top?`${top.plate_number}`:'-';
+    const topSub=top?`${top.visit_count}× · ${top.full_model||top.vehicle_type}${top.owner_label?' ('+top.owner_label+')':''}`:'Belum ada kendaraan tercatat';
+
+    const cardsHtml=items.length?`<div class="plate-grid">${items.map(p=>{
+      const cls=p.status==='watchlist'?'watch':p.status==='trusted'?'trust':'';
+      const stPill=p.status==='watchlist'?'<span class="pill-sm" style="background:rgba(239,68,68,.18);color:var(--bad)">Watchlist</span>'
+        :p.status==='trusted'?'<span class="pill-sm ok">Dikenal</span>':'';
+      const modelTxt=[p.vehicle_type,p.full_model,p.vehicle_color].filter(Boolean).join(' · ')||'Kendaraan';
+      const photoHtml=p.photo_url?`<img src="${esc(p.photo_url)}" loading="lazy" alt="${esc(p.plate_number)}" data-lb="${esc(p.photo_url)}" data-cap="${esc(p.plate_number+' · '+modelTxt)}" data-name="plat_${esc(p.plate_number.replace(/\s+/g,'_'))}.jpg">`:'';
+      return `<div class="plate-card ${cls}">
+        <div class="plate-top">
+          <span class="plate-box">${esc(p.plate_number)}</span>
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;justify-content:flex-end">
+            ${p.rank?`<span class="rank-pill ${p.rank<=3?'gold':''}">#${p.rank} · ${p.visit_count}×</span>`:''}
+            ${stPill}
+          </div>
+        </div>
+        <div class="plate-row">
+          ${photoHtml}
+          <div style="min-width:0;flex:1">
+            <b style="font-size:13.5px;display:block">${esc(modelTxt)}</b>
+            ${p.owner_label?`<span class="b" style="margin-top:4px;display:inline-block;border-color:var(--ac);color:var(--ac)">${esc(p.owner_label)}</span>`:''}
+            <div style="font-size:11.5px;color:var(--mut);margin-top:4px">Terakhir: ${esc(fmtIso(p.last_seen))}</div>
+            ${p.notes?`<div style="font-size:11.5px;color:var(--mut);margin-top:2px">${esc(p.notes)}</div>`:''}
+          </div>
+        </div>
+        <div class="c-btns">
+          <button type="button" class="mini pri" data-filterq="${esc(p.plate_number)}">Lihat Kejadian →</button>
+          ${isAdmin?`<button type="button" class="mini" data-editplate="${esc(p.plate_number)}" data-powner="${esc(p.owner_label)}" data-pstatus="${esc(p.status)}" data-ptype="${esc(p.vehicle_type)}" data-pbrand="${esc(p.vehicle_brand)}" data-pmodel="${esc(p.vehicle_model)}" data-pcolor="${esc(p.vehicle_color)}" data-pnotes="${esc(p.notes)}">Edit Label</button>`:''}
+          ${isAdmin?`<button type="button" class="mini bad" data-delplate="${esc(p.plate_number)}">Hapus</button>`:''}
+        </div>
+      </div>`;
+    }).join('')}</div>`:`<div class="empty"><b>Belum Ada Plat Nomor Tercatat</b><span>Saat motor atau mobil melintas di kamera (atau saat Anda klik <b>Scan Plat Live</b>), AI Vision otomatis membaca plat nomor &amp; mengenali merek/modelnya lalu menyusun peringkat paling sering lewat di sini.</span></div>`;
+
+    $('v').innerHTML=`
+      ${anSegHtml()}
+      <div class="an-kpis">
+        <div class="tile"><span class="tile-lbl">Plat Terdaftar</span><div class="tile-val" style="font-size:24px">${st.total_plates||0}</div><span class="tile-sub">${st.trusted_count||0} dikenal · ${st.watchlist_count||0} watchlist</span></div>
+        <div class="tile"><span class="tile-lbl">Total Kunjungan</span><div class="tile-val" style="font-size:24px;color:var(--ac)">${st.total_visits||0}</div><span class="tile-sub">Lintasan kendaraan tercatat</span></div>
+        <div class="tile"><span class="tile-lbl">Motor / Mobil</span><div class="tile-val" style="font-size:22px;color:var(--ok)">${st.motor_count||0} / ${st.mobil_count||0}</div><span class="tile-sub">${st.other_count||0} truk/lainnya</span></div>
+        <div class="tile"><span class="tile-lbl">Paling Sering #1</span><div class="tile-val" style="font-size:19px;color:var(--warn)">${esc(topTxt)}</div><span class="tile-sub">${esc(topSub)}</span></div>
+      </div>
+
+      <div class="actions" style="margin-bottom:12px;justify-content:space-between;align-items:center">
+        <div class="actions">
+          <button type="button" class="btn pri" id="pl-scan-live">${ICO.spark} Scan Plat &amp; Model Live</button>
+          ${isAdmin?'<button type="button" class="btn" id="pl-toggle-form">+ Daftar / Edit Plat</button>':''}
+        </div>
+        <a class="btn" href="/api/plates/export.csv" download>Unduh CSV Plat</a>
+      </div>
+
+      <div id="pl-scan-res" class="ai-live-card" style="margin:0 0 14px"></div>
+
+      ${isAdmin?`
+      <div class="panel plate-form" id="pl-form-box">
+        <h2 style="margin-bottom:10px">Daftarkan / Ubah Data Plat Nomor</h2>
+        <div class="row2">
+          <div class="fld"><label>Plat Nomor (contoh: B 1234 ABC)</label><input id="pf-num" type="text" placeholder="B 1234 ABC" style="text-transform:uppercase;font-weight:700"></div>
+          <div class="fld"><label>Label Pemilik (opsional)</label><input id="pf-own" type="text" placeholder="Motor Ayah / Mobil Keluarga / Kurir"></div>
+        </div>
+        <div class="row2">
+          <div class="fld"><label>Status Kendaraan</label>
+            <select id="pf-st">
+              <option value="normal">Normal</option>
+              <option value="trusted">Kendaraan Dikenal (Trusted)</option>
+              <option value="watchlist">Watchlist (Alarm Langsung Jika Lewat!)</option>
+            </select>
+          </div>
+          <div class="fld"><label>Jenis Kendaraan</label>
+            <select id="pf-type">
+              <option value="Motor">Motor</option>
+              <option value="Mobil">Mobil</option>
+              <option value="Truk/Pick-up">Truk / Pick-up</option>
+              <option value="Lainnya">Lainnya</option>
+            </select>
+          </div>
+        </div>
+        <div class="row2">
+          <div class="fld"><label>Merek (Honda, Yamaha, Toyota, dll.)</label><input id="pf-brand" type="text" placeholder="Honda / Toyota"></div>
+          <div class="fld"><label>Model / Tipe (Vario 125, Avanza, NMAX, dll.)</label><input id="pf-model" type="text" placeholder="Vario 125 / Avanza"></div>
+        </div>
+        <div class="row2">
+          <div class="fld"><label>Warna</label><input id="pf-color" type="text" placeholder="Hitam / Putih"></div>
+          <div class="fld"><label>Catatan</label><input id="pf-notes" type="text" placeholder="Ciri khusus (opsional)"></div>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn ok" id="pf-save" style="flex:1">Simpan Plat ke Database</button>
+          <button type="button" class="btn" id="pf-cancel">Tutup</button>
+        </div>
+      </div>`:''}
+
+      <div class="filter-panel">
+        <div class="search-wrap">${ICO.search}<input type="search" class="q-in" id="pl-q" value="${esc(plQ)}" placeholder="Cari plat, merek, model, warna, pemilik (mis. B 1234, Vario, Avanza)..."></div>
+        <div class="chip-row">
+          <button class="chip ${plSort==='frequent'?'on':''}" data-plsort="frequent">Paling Sering</button>
+          <button class="chip ${plSort==='recent'?'on':''}" data-plsort="recent">Terbaru</button>
+          <button class="chip ${!plType&&!plStatus?'on':''}" data-plflt="all">Semua</button>
+          <button class="chip ${plType==='motor'?'on':''}" data-pltype="motor">Motor</button>
+          <button class="chip ${plType==='mobil'?'on':''}" data-pltype="mobil">Mobil</button>
+          <button class="chip ${plStatus==='trusted'?'on':''}" data-plst="trusted">Dikenal</button>
+          <button class="chip bad ${plStatus==='watchlist'?'on':''}" data-plst="watchlist">Watchlist</button>
+        </div>
+      </div>
+      ${cardsHtml}`;
+
+    wireAnSeg();
+    if($('pl-q'))$('pl-q').oninput=()=>{clearTimeout(plQTimer);plQTimer=setTimeout(()=>{plQ=$('pl-q').value.trim();renderPlates()},300)};
+    document.querySelectorAll('[data-plsort]').forEach(b=>b.onclick=()=>{haptic(10);plSort=b.dataset.plsort;renderPlates()});
+    document.querySelectorAll('[data-plflt]').forEach(b=>b.onclick=()=>{haptic(10);plType='';plStatus='';renderPlates()});
+    document.querySelectorAll('[data-pltype]').forEach(b=>b.onclick=()=>{haptic(10);plType=plType===b.dataset.pltype?'':b.dataset.pltype;renderPlates()});
+    document.querySelectorAll('[data-plst]').forEach(b=>b.onclick=()=>{haptic(10);plStatus=plStatus===b.dataset.plst?'':b.dataset.plst;renderPlates()});
+
+    if($('pl-toggle-form'))$('pl-toggle-form').onclick=()=>{haptic(10);$('pl-form-box').classList.toggle('show')};
+    if($('pf-cancel'))$('pf-cancel').onclick=()=>$('pl-form-box').classList.remove('show');
+    if($('pf-save'))$('pf-save').onclick=async()=>{
+      haptic(15);const b=$('pf-save');b.disabled=true;
+      const payload={
+        plate_number:$('pf-num').value.trim(),owner_label:$('pf-own').value.trim(),status:$('pf-st').value,
+        vehicle_type:$('pf-type').value,vehicle_brand:$('pf-brand').value.trim(),
+        vehicle_model:$('pf-model').value.trim(),vehicle_color:$('pf-color').value.trim(),notes:$('pf-notes').value.trim(),
+      };
+      try{
+        const r=await apiFetch('/api/plates',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+        const d=await r.json();
+        if(r.ok){toast(`Plat ${d.plate.plate_number} disimpan!`);renderPlates()}
+        else toast(d.detail||'Gagal menyimpan plat',true);
+      }catch(e){if(e.message!=='auth')toast('Gagal menyimpan plat',true)}
+      b.disabled=false;
+    };
+    document.querySelectorAll('[data-editplate]').forEach(btn=>btn.onclick=()=>{
+      haptic(12);const box=$('pl-form-box');if(!box)return;
+      box.classList.add('show');
+      $('pf-num').value=btn.dataset.editplate||'';
+      $('pf-own').value=btn.dataset.powner||'';
+      $('pf-st').value=btn.dataset.pstatus||'normal';
+      $('pf-type').value=btn.dataset.ptype||'Motor';
+      $('pf-brand').value=btn.dataset.pbrand||'';
+      $('pf-model').value=btn.dataset.pmodel||'';
+      $('pf-color').value=btn.dataset.pcolor||'';
+      $('pf-notes').value=btn.dataset.pnotes||'';
+      box.scrollIntoView({behavior:'smooth',block:'center'});
+    });
+    document.querySelectorAll('[data-delplate]').forEach(btn=>btn.onclick=async()=>{
+      haptic(15);const pn=btn.dataset.delplate;btn.disabled=true;
+      const r=await apiFetch(`/api/plates/${encodeURIComponent(pn)}`,{method:'DELETE'});
+      if(r.ok){toast(`Plat ${pn} dihapus`);renderPlates()}else toast('Gagal menghapus plat',true);
+    });
+    $('pl-scan-live').onclick=async()=>{
+      haptic(18);const b=$('pl-scan-live'),out=$('pl-scan-res');
+      b.disabled=true;b.textContent='Memindai Kamera Live...';
+      try{
+        const r=await apiFetch(`/api/plates/scan-live?camera_id=${encodeURIComponent(activeCamId)}`,{method:'POST'});
+        const d=await r.json();
+        if(!r.ok){toast(d.detail||'Scan plat gagal',true)}
+        else{
+          const res=d.result||{};
+          if(!res.has_vehicle){
+            out.innerHTML='<b style="font-size:13.5px">Tidak ada kendaraan terdeteksi di frame kamera live saat ini.</b>';
+            out.classList.add('show');
+          }else{
+            const model=[res.vehicle_type,res.vehicle_brand,res.vehicle_model,res.vehicle_color].filter(Boolean).join(' · ');
+            const phtml=res.plate_number?`<span class="plate-box" style="margin-right:8px">${esc(res.plate_number)}</span>`:'<span class="pill-sm warn">Plat belum terbaca jelas</span>';
+            out.innerHTML=`<div class="ai-live-head"><b style="font-size:13.5px">${ICO.spark} Hasil Scan Kendaraan Live (${esc(d.checked_at||'')})</b><span class="pill-sm ok">${esc(res.confidence||'sedang')}</span></div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px">${phtml}<b>${esc(model)}</b></div>
+              ${res.notes?`<div style="font-size:12px;color:var(--mut);margin-top:6px">${esc(res.notes)}</div>`:''}
+              ${d.saved?`<div style="font-size:12px;color:var(--ok);margin-top:6px;font-weight:700">✓ Otomatis dicatat ke database plat (kunjungan ke-${d.saved.visit_count})!</div>`:''}`;
+            out.classList.add('show');
+            if(d.saved){toast(`Plat ${d.saved.plate_number} (${model}) dicatat!`);setTimeout(renderPlates,1400)}
+          }
+        }
+      }catch(e){if(e.message!=='auth')toast('Gagal memindai kendaraan live',true)}
+      b.disabled=false;b.innerHTML=ICO.spark+' Scan Plat &amp; Model Live';
+    };
+  }catch(e){if(e.message!=='auth')$('v').innerHTML=anSegHtml()+'<div class="empty">Gagal memuat database plat kendaraan.</div>';wireAnSeg()}
+}
+
 async function renderAnalytics(){
-  $('v').innerHTML='<div class="skel-grid"><div class="skel" style="height:120px"></div><div class="skel" style="height:120px"></div></div>';
+  if(anSub==='plates'){return renderPlates()}
+  $('v').innerHTML=anSegHtml()+'<div class="skel-grid"><div class="skel" style="height:120px"></div><div class="skel" style="height:120px"></div></div>';
+  wireAnSeg();
   try{
     const a=await(await apiFetch(`/api/analytics?days=${anDays}`)).json();
     const maxHr=Math.max(1,...a.by_hour.map(x=>x.total));
@@ -1806,6 +2031,7 @@ async function renderAnalytics(){
     }).join(''):'<p class="hint">Belum ada data ciri/warna pada rentang ini.</p>';
 
     $('v').innerHTML=`
+      ${anSegHtml()}
       <div class="actions" style="margin-bottom:14px;justify-content:space-between;align-items:center">
         <div class="actions">${[7,14,30].map(d=>`<button class="chip ${anDays===d?'on':''}" data-andays="${d}">${d} Hari</button>`).join('')}</div>
         <div class="actions">
@@ -1840,6 +2066,7 @@ async function renderAnalytics(){
           ${tagsHtml}
         </div>
       </div>`;
+    wireAnSeg();
     document.querySelectorAll('[data-andays]').forEach(b=>b.onclick=()=>{haptic(10);anDays=+b.dataset.andays;renderAnalytics()});
     $('an-ai-btn').onclick=()=>{haptic(15);openAiDrawer(`Ringkas pola keamanan rumah selama ${anDays} hari terakhir: jam paling ramai, jumlah mencurigakan, dan rekomendasi keamanan singkat.`,anDays)};
     $('ak-all').onclick=()=>{evSus=false;evCat='';evQuery='';curDate='';curDateChip='all';window.openTab('events')};
@@ -1857,7 +2084,7 @@ async function renderAnalytics(){
       haptic(12);evQuery=el.dataset.tagjump;evSus=false;evCat='';curDate='';curDateChip='all';
       window.openTab('events');
     });
-  }catch(e){if(e.message!=='auth')$('v').innerHTML='<div class="empty">Gagal memuat analitik.</div>'}
+  }catch(e){if(e.message!=='auth')$('v').innerHTML=anSegHtml()+'<div class="empty">Gagal memuat analitik.</div>';wireAnSeg()}
 }
 
 /* ---------- TAB 5: PENGATURAN LENGKAP (FASE 1-4) ---------- */
@@ -1921,13 +2148,14 @@ async function renderSettings(){
     return;
   }
 
-  const [cfg,camCfg,intCfg,camListRes,faceRes,r2Res,autoRes,rolesRes]=await Promise.all([
+  const [cfg,camCfg,intCfg,camListRes,faceRes,r2Res,gdRes,autoRes,rolesRes]=await Promise.all([
     apiFetch('/api/settings').then(r=>r.json()),
     apiFetch('/api/camera/config').then(r=>r.json()).catch(()=>({tunnel_active:false,diag:{}})),
     apiFetch('/api/integrations').then(r=>r.json()).catch(()=>({telegram:{},discord:{},ntfy:{},whatsapp:{},webhook:{}})),
     apiFetch('/api/cameras').then(r=>r.json()).catch(()=>({cameras:[],tunnel_active:false})),
     apiFetch('/api/faces').then(r=>r.json()).catch(()=>({enabled:true,members:[],tunnel_active:false})),
     apiFetch('/api/backup/r2').then(r=>r.json()).catch(()=>({configured:false,mode:'suspicious'})),
+    apiFetch('/api/backup/gdrive').then(r=>r.json()).catch(()=>({configured:false,mode:'suspicious',apps_script_code:''})),
     apiFetch('/api/automation').then(r=>r.json()).catch(()=>({daily_report_enabled:false,daily_report_time:'07:00',rules:[]})),
     apiFetch('/api/users/roles').then(r=>r.json()).catch(()=>({admin_emails:'',viewer_emails:'',users:[]})),
   ]);
@@ -2051,6 +2279,8 @@ async function renderSettings(){
           <label class="switch"><input type="checkbox" id="c-vehicle" ${cfg.detect_classes.includes('vehicle')?'checked':''}><span class="slider"></span></label></div>
         <div class="sw-row"><div><div class="sw-t">Deteksi Hewan</div><div class="sw-s">Kucing, anjing, burung, dll.</div></div>
           <label class="switch"><input type="checkbox" id="c-animal" ${cfg.detect_classes.includes('animal')?'checked':''}><span class="slider"></span></label></div>
+        <div class="sw-row"><div><div class="sw-t">Baca Plat Nomor &amp; Merek Mobil/Motor (AI)</div><div class="sw-s">Otomatis kenali plat, merek/model (Vario, Avanza, dll.) &amp; hitung peringkat tersering</div></div>
+          <label class="switch"><input type="checkbox" id="s-plate-ai" ${cfg.plate_ai_enabled!==false?'checked':''}><span class="slider"></span></label></div>
 
         <div class="row2" style="margin-top:8px">
           <div class="fld"><label>Jam Rawan Mulai</label><input id="s-start" type="time" value="${esc(cfg.suspicious_start)}"></div>
@@ -2091,6 +2321,48 @@ async function renderSettings(){
         <div class="actions" style="margin-top:8px">
           <button class="btn" type="button" id="au-add-rule">+ Tambah Aturan</button>
           <button class="btn ok" type="button" id="au-save" style="flex:1">Simpan Otomasi</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>${ICO.cloud} Backup Cloud Google Drive / Google One</h2>
+        <p class="hint">Pakai langsung ruang penyimpanan <b>Google One (15 GB gratis – 2 TB)</b> milik akun Google Anda. Cara termudah: salin script mini ke <b>script.google.com</b> → Deploy sebagai Web App → tempel 1 URL di bawah.</p>
+        <div class="diag-box ${gdRes.configured?'ok':''}">
+          <i class="sdot ${gdRes.configured?'ok':''}"></i>
+          <span>${gdRes.configured?`Google Drive / Google One aktif via ${gdRes.method==='apps_script'?'Apps Script':'OAuth2 API'} (folder: ${esc(gdRes.folder_name||'CCTV-Satpam')})`:'Google Drive / Google One belum terhubung — ikuti 2 langkah di bawah'}</span>
+        </div>
+        <div class="actions" style="margin-bottom:10px">
+          <button class="btn pri" type="button" id="gd-copy-script">Salin Script Google Drive</button>
+          <a class="btn" href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">Buka script.google.com</a>
+        </div>
+        <div class="row2">
+          <div class="fld"><label>Mode Backup Google One</label>
+            <select id="gd-mode">
+              <option value="suspicious" ${(gdRes.mode||'suspicious')==='suspicious'?'selected':''}>Kejadian Mencurigakan (Hemat)</option>
+              <option value="all_clips" ${gdRes.mode==='all_clips'?'selected':''}>Semua Foto &amp; Klip Deteksi</option>
+              <option value="off" ${gdRes.mode==='off'?'selected':''}>Nonaktif</option>
+            </select>
+          </div>
+          <div class="fld"><label>Nama Folder di Google Drive</label><input id="gd-fname" type="text" value="${esc(gdRes.folder_name||'CCTV-Satpam')}" placeholder="CCTV-Satpam"></div>
+        </div>
+        <div class="fld"><label>URL Web App Google Apps Script (Disarankan · Tidak Pernah Expired)</label>
+          <input id="gd-url" type="url" value="${esc(gdRes.webhook_url||'')}" placeholder="https://script.google.com/macros/s/AKfycb.../exec">
+        </div>
+        <div class="row2">
+          <div class="fld"><label>Token Rahasia Script (opsional) ${gdRes.has_webhook_secret?'(tersimpan)':''}</label><input id="gd-sec" type="password" placeholder="Kosongkan jika tidak dipakai"></div>
+          <div class="fld"><label>Folder ID Google Drive (opsional)</label><input id="gd-fid" type="text" value="${esc(gdRes.folder_id||'')}" placeholder="Kosongkan = buat otomatis"></div>
+        </div>
+        <details style="margin:8px 0 12px;background:var(--surf);border:1px solid var(--line);border-radius:12px;padding:10px 12px">
+          <summary style="font-size:12.5px;font-weight:700;cursor:pointer;color:var(--mut)">Opsi Lanjutan: Google Drive API v3 (OAuth2 Refresh Token untuk video besar)</summary>
+          <div class="fld" style="margin-top:8px"><label>OAuth Client ID</label><input id="gd-cid" type="text" value="${esc(gdRes.client_id||'')}" placeholder="xxxx.apps.googleusercontent.com"></div>
+          <div class="row2">
+            <div class="fld"><label>Client Secret ${gdRes.has_oauth_secrets?'(tersimpan)':''}</label><input id="gd-csec" type="password" placeholder="Kosongkan jika tidak diubah"></div>
+            <div class="fld"><label>Refresh Token ${gdRes.has_oauth_secrets?'(tersimpan)':''}</label><input id="gd-rtok" type="password" placeholder="Kosongkan jika tidak diubah"></div>
+          </div>
+        </details>
+        <div class="actions">
+          <button class="btn ok" type="button" id="gd-save" style="flex:1">Simpan Google One</button>
+          <button class="btn" type="button" id="gd-test">Tes Upload Google One</button>
         </div>
       </div>
 
@@ -2329,6 +2601,54 @@ async function renderSettings(){
     b.disabled=false;b.textContent='Kirim Laporan';
   };
 
+  // Wire Google Drive / Google One Backup
+  $('gd-copy-script').onclick=async()=>{
+    haptic(15);
+    const code=(gdRes&&gdRes.apps_script_code)||'';
+    if(!code){toast('Script Google Drive tidak tersedia',true);return}
+    let copied=false;
+    try{
+      if(navigator.clipboard&&navigator.clipboard.writeText){
+        await navigator.clipboard.writeText(code);copied=true;
+      }
+    }catch{}
+    if(!copied){
+      try{
+        const ta=document.createElement('textarea');ta.value=code;ta.style.position='fixed';ta.style.opacity='0';
+        document.body.appendChild(ta);ta.focus();ta.select();copied=document.execCommand('copy');ta.remove();
+      }catch{}
+    }
+    toast(copied?'Script disalin! Tempel di script.google.com → Deploy → Web App (akses: Anyone).':'Gagal menyalin otomatis — izinkan clipboard browser',!copied);
+  };
+  $('gd-save').onclick=async()=>{
+    haptic(15);$('gd-save').disabled=true;
+    const payload={
+      mode:$('gd-mode').value,
+      webhook_url:$('gd-url').value.trim(),
+      webhook_secret:$('gd-sec').value.trim(),
+      folder_name:$('gd-fname').value.trim()||'CCTV-Satpam',
+      folder_id:$('gd-fid').value.trim(),
+      client_id:$('gd-cid').value.trim(),
+      client_secret:$('gd-csec').value.trim(),
+      refresh_token:$('gd-rtok').value.trim(),
+    };
+    try{
+      const r=await apiFetch('/api/backup/gdrive',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      if(r.ok){toast('Pengaturan Backup Google Drive / Google One disimpan!');renderSettings()}
+      else{const d=await r.json().catch(()=>({}));toast(d.detail||'Gagal menyimpan Google Drive',true)}
+    }catch(e){if(e.message!=='auth')toast('Gagal menyimpan Google Drive',true)}
+    $('gd-save').disabled=false;
+  };
+  $('gd-test').onclick=async()=>{
+    haptic(15);const b=$('gd-test');b.disabled=true;b.textContent='Menguji...';
+    try{
+      const r=await apiFetch('/api/backup/gdrive/test',{method:'POST'});
+      const d=await r.json();
+      toast(d.message||(d.ok?'Upload tes Google One berhasil!':'Upload tes Google One gagal'),!d.ok);
+    }catch(e){if(e.message!=='auth')toast('Gagal menguji upload Google One',true)}
+    b.disabled=false;b.textContent='Tes Upload Google One';
+  };
+
   // Wire Cloudflare R2 Backup
   $('r2-save').onclick=async()=>{
     haptic(15);$('r2-save').disabled=true;
@@ -2519,6 +2839,7 @@ async function renderSettings(){
       gemini_model:gem==='off'?'':gem,retention_days:+$('s-ret').value||7,min_free_gb:+$('s-free').value||5,
       telegram_token:$('s-tgt').value.trim(),telegram_chat_id:$('s-tgc').value.trim(),
       face_whitelist_enabled:$('face-en').checked,
+      plate_ai_enabled:$('s-plate-ai').checked,
     };
     const r=await apiFetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     if(r.ok){toast('Pengaturan disimpan & langsung aktif!');loadStatus()}else toast('Gagal menyimpan pengaturan',true);

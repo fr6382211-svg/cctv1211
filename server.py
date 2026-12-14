@@ -22,6 +22,7 @@ import automation
 import cam_net
 import cameras_cfg
 import config as C
+import gdrive_backup
 import integrations
 import ptz_onvif
 import r2_backup
@@ -96,6 +97,7 @@ class SettingsReq(BaseModel):
     telegram_token: str = ""
     telegram_chat_id: str = ""
     face_whitelist_enabled: bool | None = None
+    plate_ai_enabled: bool | None = None
 
 
 class AlarmReq(BaseModel):
@@ -190,6 +192,28 @@ class AutomationReq(BaseModel):
 class RolesReq(BaseModel):
     admin_emails: str = ""
     viewer_emails: str = ""
+
+
+class PlateUpsertReq(BaseModel):
+    plate_number: str
+    owner_label: str = ""
+    status: str = "normal"
+    vehicle_type: str = ""
+    vehicle_brand: str = ""
+    vehicle_model: str = ""
+    vehicle_color: str = ""
+    notes: str = ""
+
+
+class GDriveConfigReq(BaseModel):
+    mode: str = "suspicious"
+    webhook_url: str = ""
+    webhook_secret: str = ""
+    folder_name: str = "CCTV-Satpam"
+    folder_id: str = ""
+    client_id: str = ""
+    client_secret: str = ""
+    refresh_token: str = ""
 
 
 def _local_token(user: str) -> str:
@@ -972,6 +996,7 @@ def get_settings(user: dict = Depends(require_auth)):
         "telegram_token": C.TG_TOKEN,
         "telegram_chat_id": C.TG_CHAT,
         "face_whitelist_enabled": C.FACE_WHITELIST_ENABLED,
+        "plate_ai_enabled": C.PLATE_AI_ENABLED,
     }
 
 
@@ -1010,6 +1035,8 @@ def save_settings(req: SettingsReq, user: dict = Depends(require_admin)):
     }
     if req.face_whitelist_enabled is not None:
         updates["FACE_WHITELIST_ENABLED"] = "1" if req.face_whitelist_enabled else "0"
+    if req.plate_ai_enabled is not None:
+        updates["PLATE_AI_ENABLED"] = "1" if req.plate_ai_enabled else "0"
     C.update_env(updates)
     cloud_cfg, _ = supa.get_cloud_settings()
     merged = dict(cloud_cfg or {})
@@ -1081,6 +1108,7 @@ def ai_ask(req: AiAskReq, request: Request, user: dict = Depends(require_auth)):
     days = max(1, min(30, int(req.days or 7)))
     ev = supa.query_events(limit=20)
     an = supa.compute_analytics(days=days)
+    pl = supa.query_plates(sort="frequent", limit=10)
     recent_brief = [
         {
             "waktu": it.get("detected_at", ""),
@@ -1108,6 +1136,13 @@ def ai_ask(req: AiAskReq, request: Request, user: dict = Depends(require_auth)):
             "per_kategori": an.get("by_category", {}),
             "tag_teratas": an.get("top_tags", [])[:6],
         },
+        "plat_kendaraan_tersering": [
+            {
+                "plat": p["plate_number"], "lewat": p["visit_count"], "jenis": p["vehicle_type"],
+                "model": p["full_model"], "warna": p["vehicle_color"], "pemilik": p["owner_label"], "status": p["status"],
+            }
+            for p in (pl.get("items") or [])[:8]
+        ],
         "kejadian_terbaru": recent_brief,
     }
     return ai_client.ask_security_assistant(req.question, ctx)
@@ -1895,3 +1930,218 @@ def save_roles_ep(req: RolesReq, request: Request, user: dict = Depends(require_
         "viewer_emails": C.VIEWER_EMAILS,
         "users": supa.list_auth_users_safe(),
     }
+
+
+# ---------- Database Plat Nomor, Ranking Tersering & Identifikasi Mobil/Motor ----------
+@app.get("/api/plates")
+def get_plates_ep(
+    q: str = "",
+    vehicle_type: str = "",
+    status: str = "",
+    sort: str = "frequent",
+    limit: int = Query(100, ge=1, le=300),
+    user: dict = Depends(require_auth),
+):
+    return supa.query_plates(q=q, vehicle_type=vehicle_type, status=status, sort=sort, limit=limit)
+
+
+@app.post("/api/plates")
+def upsert_plate_ep(req: PlateUpsertReq, request: Request, user: dict = Depends(require_admin)):
+    try:
+        rec = supa.upsert_plate_meta(
+            plate_number=req.plate_number,
+            owner_label=req.owner_label,
+            status=req.status,
+            vehicle_type=req.vehicle_type,
+            vehicle_brand=req.vehicle_brand,
+            vehicle_model=req.vehicle_model,
+            vehicle_color=req.vehicle_color,
+            notes=req.notes,
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                httpx.post(f"{tun}/api/plates", json=req.model_dump(), headers={"X-Bridge-Key": bkey}, timeout=6.0)
+            except Exception:
+                pass
+    return {"ok": True, "plate": rec}
+
+
+@app.delete("/api/plates/{plate}")
+def delete_plate_ep(plate: str, request: Request, user: dict = Depends(require_admin)):
+    supa.delete_plate(plate)
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                httpx.delete(f"{tun}/api/plates/{urllib.parse.quote(plate)}", headers={"X-Bridge-Key": bkey}, timeout=6.0)
+            except Exception:
+                pass
+    return {"ok": True}
+
+
+@app.get("/api/plates/export.csv")
+def export_plates_csv_ep(user: dict = Depends(require_auth)):
+    csv_text = supa.export_plates_csv()
+    return Response(
+        content=csv_text,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="cctv_plat_kendaraan.csv"'},
+    )
+
+
+@app.post("/api/plates/scan-live")
+def scan_plate_live_ep(request: Request, camera_id: str = "", user: dict = Depends(require_auth)):
+    """Scan kamera live sekarang: identifikasi mobil/motor + merek/model + baca plat nomor & catat ke DB."""
+    cid = (camera_id or C.CAMERA_ID).strip() or C.CAMERA_ID
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.post(
+                    f"{tun}/api/plates/scan-live",
+                    params={"camera_id": cid},
+                    headers={"X-Bridge-Key": bkey},
+                    timeout=32.0,
+                )
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:
+                _mark_tunnel_failed(tun)
+        if not C.has_ai_vision():
+            raise HTTPException(503, "Scan plat AI membutuhkan laptop rumah aktif (tunnel terhubung) dengan versi terbaru.")
+        jpg = supa.fetch_live_bytes()
+        if not jpg:
+            raise HTTPException(404, "Belum ada gambar kamera live.")
+    else:
+        p = cameras_cfg.live_jpg_path(cid)
+        if not p.is_file():
+            raise HTTPException(404, "Gambar kamera live belum tersedia.")
+        jpg = p.read_bytes()
+
+    C.reload_settings()
+    if not C.has_ai_vision():
+        raise HTTPException(400, "AI Vision belum aktif (cek DEEPSEEK_API_KEY / GEMINI_API_KEY di .env).")
+    res = ai_client.analyze_vehicle_plate(jpg, f"Scan plat & model kendaraan langsung dari kamera {cid}")
+    if not res:
+        raise HTTPException(502, "AI Vision gagal merespons. Coba beberapa detik lagi.")
+
+    saved = None
+    if res.get("plate_number"):
+        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        fname = f"plate_{stamp}.jpg"
+        photo_remote = ""
+        if not C.IS_VERCEL:
+            try:
+                C.atomic_write(C.DATA / "foto" / fname, jpg)
+            except OSError:
+                fname = ""
+        if C.has_supabase():
+            photo_remote = supa.upload_bytes(jpg, f"photos/{fname}", "image/jpeg")
+        saved = supa.record_plate_sighting(
+            plate_number=res["plate_number"],
+            vehicle_type=res.get("vehicle_type", "Kendaraan"),
+            vehicle_brand=res.get("vehicle_brand", ""),
+            vehicle_model=res.get("vehicle_model", ""),
+            vehicle_color=res.get("vehicle_color", ""),
+            photo_path=photo_remote,
+            local_photo=fname if not C.IS_VERCEL else "",
+            camera_id=cid,
+            notes=res.get("notes", ""),
+            force_increment=True,
+        )
+    return {
+        "ok": True,
+        "result": res,
+        "saved": saved,
+        "checked_at": datetime.now().strftime("%H:%M:%S"),
+    }
+
+
+# ---------- Backup Cloud Google Drive / Google One ----------
+@app.get("/api/backup/gdrive")
+def get_gdrive_ep(request: Request, user: dict = Depends(require_auth)):
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.get(f"{tun}/api/backup/gdrive", headers={"X-Bridge-Key": bkey}, timeout=6.0)
+                if r.status_code == 200:
+                    d = r.json()
+                    d["tunnel_active"] = True
+                    d["apps_script_code"] = gdrive_backup.APPS_SCRIPT_TEMPLATE
+                    return d
+            except Exception:
+                _mark_tunnel_failed(tun)
+        cloud_cfg, _ = supa.get_cloud_settings()
+        if cloud_cfg:
+            C.update_env({k: str(v) for k, v in cloud_cfg.items()})
+        d = gdrive_backup.gdrive_summary()
+        d["tunnel_active"] = False
+        d["apps_script_code"] = gdrive_backup.APPS_SCRIPT_TEMPLATE
+        return d
+
+    C.reload_settings()
+    d = gdrive_backup.gdrive_summary()
+    d["tunnel_active"] = True
+    d["apps_script_code"] = gdrive_backup.APPS_SCRIPT_TEMPLATE
+    return d
+
+
+@app.post("/api/backup/gdrive")
+def save_gdrive_ep(req: GDriveConfigReq, request: Request, user: dict = Depends(require_admin)):
+    mode = req.mode if req.mode in ("off", "suspicious", "all_clips") else "suspicious"
+    updates = {
+        "GDRIVE_BACKUP_MODE": mode,
+        "GDRIVE_WEBHOOK_URL": req.webhook_url.strip(),
+        "GDRIVE_FOLDER_NAME": req.folder_name.strip() or "CCTV-Satpam",
+        "GDRIVE_FOLDER_ID": req.folder_id.strip(),
+        "GDRIVE_CLIENT_ID": req.client_id.strip(),
+    }
+    if req.webhook_secret.strip():
+        updates["GDRIVE_WEBHOOK_SECRET"] = req.webhook_secret.strip()
+    if req.client_secret.strip():
+        updates["GDRIVE_CLIENT_SECRET"] = req.client_secret.strip()
+    if req.refresh_token.strip():
+        updates["GDRIVE_REFRESH_TOKEN"] = req.refresh_token.strip()
+
+    C.update_env(updates)
+    cloud_cfg, _ = supa.get_cloud_settings()
+    merged = dict(cloud_cfg or {})
+    for k in ("GDRIVE_BACKUP_MODE", "GDRIVE_WEBHOOK_URL", "GDRIVE_FOLDER_NAME", "GDRIVE_FOLDER_ID"):
+        merged[k] = updates[k]
+    supa.sync_settings_cloud(merged)
+
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.post(f"{tun}/api/backup/gdrive", json=req.model_dump(), headers={"X-Bridge-Key": bkey}, timeout=8.0)
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:
+                _mark_tunnel_failed(tun)
+    return {"ok": True, "summary": gdrive_backup.gdrive_summary()}
+
+
+@app.post("/api/backup/gdrive/test")
+def test_gdrive_ep(request: Request, user: dict = Depends(require_admin)):
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.post(f"{tun}/api/backup/gdrive/test", headers={"X-Bridge-Key": bkey}, timeout=25.0)
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:
+                _mark_tunnel_failed(tun)
+        cloud_cfg, _ = supa.get_cloud_settings()
+        if cloud_cfg:
+            C.update_env({k: str(v) for k, v in cloud_cfg.items()})
+    else:
+        C.reload_settings()
+    ok, msg = gdrive_backup.test_connection()
+    return {"ok": ok, "message": msg}

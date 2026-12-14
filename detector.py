@@ -12,12 +12,14 @@ import time
 import uuid
 from datetime import datetime
 import cv2
+import ai_client
 import ai_vision as ai
 import automation
 import cam_net
 import cameras_cfg
 import config as C
 import face_db
+import gdrive_backup
 import integrations
 import r2_backup
 import supa
@@ -32,6 +34,7 @@ _yolo_lock = threading.Lock()
 _conv_q: queue.Queue = queue.Queue()
 _sync_q: queue.Queue = queue.Queue()
 _ai_q: queue.Queue = queue.Queue()
+_plate_q: queue.Queue = queue.Queue()
 S = {
     "small": None, "full": None, "person_time": 0.0, "person_uid": "", "person_sus": False,
     "recording": False, "last_frame": time.time(), "connecting": True, "active_url": "",
@@ -175,15 +178,21 @@ def sync_worker():
             if kind == "event":
                 ev_kw = job[1]
                 supa.record_event(**ev_kw)
-                if r2_backup.is_configured() and ev_kw.get("local_photo"):
-                    if C.R2_BACKUP_MODE == "all_clips" or ev_kw.get("suspicious"):
-                        r2_backup.backup_file(DATA / "foto" / ev_kw["local_photo"], f"photos/{ev_kw['local_photo']}", "image/jpeg")
+                if ev_kw.get("local_photo"):
+                    pfile = DATA / "foto" / ev_kw["local_photo"]
+                    if r2_backup.is_configured() and (C.R2_BACKUP_MODE == "all_clips" or ev_kw.get("suspicious")):
+                        r2_backup.backup_file(pfile, f"photos/{ev_kw['local_photo']}", "image/jpeg")
+                    if gdrive_backup.is_configured() and (C.GDRIVE_BACKUP_MODE == "all_clips" or ev_kw.get("suspicious")):
+                        gdrive_backup.backup_file(pfile, "photos", "image/jpeg")
             elif kind == "clip":
                 uid, clip_name = job[1], job[2]
                 is_sus = bool(job[3]) if len(job) > 3 else False
                 supa.update_event_clip(uid, clip_name, upload_clip=True)
+                cfile = DATA / "klip" / clip_name
                 if r2_backup.is_configured() and (C.R2_BACKUP_MODE == "all_clips" or is_sus):
-                    r2_backup.backup_file(DATA / "klip" / clip_name, f"clips/{clip_name}", "video/mp4")
+                    r2_backup.backup_file(cfile, f"clips/{clip_name}", "video/mp4")
+                if gdrive_backup.is_configured() and (C.GDRIVE_BACKUP_MODE == "all_clips" or is_sus):
+                    gdrive_backup.backup_file(cfile, "clips", "video/mp4")
             elif kind == "ai":
                 _, uid, summary, age_range = job
                 supa.update_event_ai(uid, summary, age_range)
@@ -206,6 +215,8 @@ def ai_worker():
                     parts.append(f"Pakaian: {res['clothing_desc']}")
                 if res.get("vehicle_desc") and res["vehicle_desc"] != "-":
                     parts.append(f"Kendaraan: {res['vehicle_desc']}")
+                if res.get("plate_number") and res["plate_number"] != "-":
+                    parts.append(f"Plat: {res['plate_number']}")
                 summary = " · ".join(p for p in parts if p)
                 age_range = res.get("age_range", "")
                 _sync_q.put(("ai", uid, summary, age_range))
@@ -215,11 +226,89 @@ def ai_worker():
             _ai_q.task_done()
 
 
+def plate_worker():
+    """Worker khusus membaca Plat Nomor + Merek/Model Mobil & Motor dan menyimpan ke database ranking."""
+    while True:
+        uid, crop_jpg, photo_name, cam_id, det_iso, base_label = _plate_q.get()
+        try:
+            res = ai_client.analyze_vehicle_plate(crop_jpg, f"Kendaraan terdeteksi ({base_label})")
+            if not res or not res.get("has_vehicle"):
+                continue
+            plate = res.get("plate_number", "")
+            vtype = res.get("vehicle_type") or base_label
+            brand = res.get("vehicle_brand", "")
+            model = res.get("vehicle_model", "")
+            color = res.get("vehicle_color", "")
+            notes = res.get("notes", "")
+            model_str = " ".join(x for x in (brand, model) if x).strip()
+            tags = []
+            if plate:
+                tags.append(f"Plat: {plate}")
+            if model_str:
+                tags.append(f"{vtype} {model_str}")
+            desc_parts = [p for p in (vtype, model_str, color) if p]
+            vnote = " ".join(desc_parts)
+            if plate:
+                vnote = f"[{plate}] {vnote}" if vnote else f"[{plate}]"
+            if notes:
+                vnote = f"{vnote} ({notes})"
+
+            mark_sus = False
+            extra_reason = ""
+            if plate:
+                photo_remote = ""
+                if photo_name:
+                    pfile = DATA / "foto" / photo_name
+                    if pfile.is_file() and C.has_supabase():
+                        photo_remote = supa.upload_media(pfile, f"photos/{photo_name}", "image/jpeg")
+                rec = supa.record_plate_sighting(
+                    plate_number=plate,
+                    vehicle_type=vtype,
+                    vehicle_brand=brand,
+                    vehicle_model=model,
+                    vehicle_color=color,
+                    detected_at=det_iso,
+                    photo_path=photo_remote,
+                    local_photo=photo_name,
+                    camera_id=cam_id,
+                    notes=notes,
+                )
+                if rec:
+                    cnt = rec.get("visit_count", 1)
+                    owner = rec.get("owner_label", "")
+                    if owner:
+                        tags.append(f"Pemilik: {owner}")
+                    print(f"[plat] {plate} ({vnote}) · kunjungan #{cnt} · status={rec.get('status')}", flush=True)
+                    if rec.get("status") == "watchlist":
+                        mark_sus = True
+                        extra_reason = f"Plat Watchlist: {plate}"
+                        pfile = DATA / "foto" / photo_name if photo_name else None
+                        ev_w = {
+                            "event": "watchlist_plate", "uid": uid, "camera_id": cam_id,
+                            "plate_number": plate, "vehicle": vnote, "owner_label": owner,
+                            "visit_count": cnt, "category": "vehicle", "label": vtype, "suspicious": True,
+                        }
+                        integrations.dispatch_alert(
+                            f"🚨 PLAT WATCHLIST: {plate}",
+                            f"Kendaraan: {vnote}\nLabel: {owner or 'Dipantau'}\nKunjungan ke-{cnt}",
+                            ev_w, suspicious=True,
+                            jpg_bytes=pfile.read_bytes() if (pfile and pfile.is_file()) else crop_jpg,
+                        )
+                        automation.evaluate_event(ev_w, photo_path=pfile)
+            if tags or vnote:
+                supa.append_event_vehicle_info(uid, tags, vnote, mark_suspicious=mark_sus, extra_reason=extra_reason)
+        except Exception as e:
+            print("[plat] plate worker error:", e, flush=True)
+        finally:
+            _plate_q.task_done()
+
+
 def detect_loop(model):
     prev = None
     last_snap = {"person": 0.0, "animal": 0.0, "vehicle": 0.0}
     last_notify = 0.0
     last_gemini = 0.0
+    last_plate = 0.0
     last_env_mtime = 0.0
     last_cloud_cfg = 0.0
     person_streak_start = 0.0
@@ -423,6 +512,25 @@ def detect_loop(model):
                     if ok_g:
                         ctx = f"{primary['label']}, warna={colors}, alasan={reasons}"
                         _ai_q.put((uid, gjpg.tobytes(), ctx))
+
+            veh_dets = [d for d in dets if d["category"] == "vehicle"]
+            if veh_dets and C.PLATE_AI_ENABLED and C.has_ai_vision() and (now - last_plate > C.PLATE_COOLDOWN):
+                last_plate = now
+                best_v = max(veh_dets, key=lambda d: (d["box"][2] - d["box"][0]) * (d["box"][3] - d["box"][1]))
+                vx1, vy1, vx2, vy2 = best_v["box"]
+                pw = int((vx2 - vx1) * 0.18)
+                ph = int((vy2 - vy1) * 0.18)
+                cx1, cy1 = max(0, vx1 - pw), max(0, vy1 - ph)
+                cx2, cy2 = min(FW, vx2 + pw), min(FH, vy2 + ph)
+                vcrop = src_full[cy1:cy2, cx1:cx2]
+                if vcrop.size == 0 or vcrop.shape[1] < 80 or vcrop.shape[0] < 60:
+                    vcrop = src_full
+                if vcrop.shape[1] > 1024:
+                    nh = max(2, int(vcrop.shape[0] * 1024 / vcrop.shape[1]))
+                    vcrop = cv2.resize(vcrop, (1024, nh))
+                ok_v, vjpg = cv2.imencode(".jpg", vcrop, [cv2.IMWRITE_JPEG_QUALITY, 88])
+                if ok_v:
+                    _plate_q.put((uid, vjpg.tobytes(), photo_name, C.CAMERA_ID, dt_now.astimezone().isoformat(), best_v["label"]))
 
             if (has_person or any_suspicious) and (now - last_notify > C.NOTIFY_COOLDOWN or any_suspicious):
                 if not (primary.get("face_whitelisted") and not any_suspicious):
@@ -722,6 +830,7 @@ def main():
     threading.Thread(target=convert_worker, daemon=True).start()
     threading.Thread(target=sync_worker, daemon=True).start()
     threading.Thread(target=ai_worker, daemon=True).start()
+    threading.Thread(target=plate_worker, daemon=True).start()
     threading.Thread(target=detect_loop, args=(model,), daemon=True).start()
     threading.Thread(target=extra_cameras_manager, args=(model,), daemon=True).start()
     threading.Thread(target=automation.daily_report_loop, args=(supa,), daemon=True).start()

@@ -60,6 +60,25 @@ def init_local_db():
             """)
             c.execute("CREATE INDEX IF NOT EXISTS idx_ev_dt ON events(detected_at DESC)")
             c.execute("CREATE INDEX IF NOT EXISTS idx_ev_cat ON events(category)")
+            c.execute("""
+                CREATE TABLE IF NOT EXISTS vehicle_plates (
+                  plate_number TEXT PRIMARY KEY,
+                  vehicle_type TEXT NOT NULL DEFAULT 'Kendaraan',
+                  vehicle_brand TEXT NOT NULL DEFAULT '',
+                  vehicle_model TEXT NOT NULL DEFAULT '',
+                  vehicle_color TEXT NOT NULL DEFAULT '',
+                  owner_label TEXT NOT NULL DEFAULT '',
+                  status TEXT NOT NULL DEFAULT 'normal',
+                  visit_count INTEGER NOT NULL DEFAULT 1,
+                  first_seen TEXT NOT NULL DEFAULT '',
+                  last_seen TEXT NOT NULL DEFAULT '',
+                  last_photo_path TEXT NOT NULL DEFAULT '',
+                  last_local_photo TEXT NOT NULL DEFAULT '',
+                  last_camera_id TEXT NOT NULL DEFAULT '',
+                  notes TEXT NOT NULL DEFAULT ''
+                )
+            """)
+            c.execute("CREATE INDEX IF NOT EXISTS idx_vp_visits ON vehicle_plates(visit_count DESC, last_seen DESC)")
 
 
 if not C.IS_VERCEL:
@@ -286,6 +305,39 @@ def update_event_ai(local_uid: str, ai_summary: str, ai_age_range: str):
                       (ai_summary, ai_age_range, local_uid))
             r = c.execute("SELECT * FROM events WHERE local_uid=?", (local_uid,)).fetchone()
     if r and _sync_row_to_supabase(dict(r)):
+        with _db_lock:
+            with _conn() as c:
+                c.execute("UPDATE events SET synced=1 WHERE local_uid=?", (local_uid,))
+
+
+def append_event_vehicle_info(local_uid: str, extra_tags: list[str], vehicle_note: str, mark_suspicious: bool = False, extra_reason: str = ""):
+    """Tambahkan tag plat nomor & merek/model mobil/motor ke event yang sudah tercatat."""
+    if C.IS_VERCEL or not local_uid:
+        return
+    with _db_lock:
+        with _conn() as c:
+            r = c.execute("SELECT * FROM events WHERE local_uid=?", (local_uid,)).fetchone()
+            if not r:
+                return
+            d = dict(r)
+            colors = json.loads(d["colors_json"] or "[]")
+            for tg in extra_tags:
+                if tg and tg not in colors:
+                    colors.append(tg)
+            reasons = json.loads(d["reasons_json"] or "[]")
+            if extra_reason and extra_reason not in reasons:
+                reasons.append(extra_reason)
+            old_sum = (d["ai_summary"] or "").strip()
+            new_sum = old_sum
+            if vehicle_note and vehicle_note not in old_sum:
+                new_sum = f"{vehicle_note} · {old_sum}" if old_sum else vehicle_note
+            sus = 1 if (d["suspicious"] or mark_suspicious) else 0
+            c.execute(
+                "UPDATE events SET colors_json=?, reasons_json=?, ai_summary=?, suspicious=?, synced=0 WHERE local_uid=?",
+                (json.dumps(colors, ensure_ascii=False), json.dumps(reasons, ensure_ascii=False), new_sum, sus, local_uid),
+            )
+            r2 = c.execute("SELECT * FROM events WHERE local_uid=?", (local_uid,)).fetchone()
+    if r2 and _sync_row_to_supabase(dict(r2)):
         with _db_lock:
             with _conn() as c:
                 c.execute("UPDATE events SET synced=1 WHERE local_uid=?", (local_uid,))
@@ -784,6 +836,8 @@ def pull_cloud_settings() -> bool:
         "FONNTE_TOKEN", "WA_TARGET", "CUSTOM_WEBHOOK_URL", "WEBHOOK_SECRET",
         "VIEWER_EMAILS", "ADMIN_EMAIL", "DAILY_REPORT_ENABLED", "DAILY_REPORT_TIME",
         "R2_BACKUP_MODE", "R2_ENDPOINT", "R2_BUCKET", "R2_PUBLIC_URL", "FACE_WHITELIST_ENABLED",
+        "GDRIVE_BACKUP_MODE", "GDRIVE_WEBHOOK_URL", "GDRIVE_FOLDER_NAME", "GDRIVE_FOLDER_ID",
+        "PLATE_AI_ENABLED",
     }
     updates = {k: str(v) for k, v in cfg.items() if k in allowed_keys}
     if updates:
@@ -1007,3 +1061,405 @@ def verify_jwt(token: str) -> dict | None:
     exp = min(float(claims.get("exp") or now + 60), now + 60)
     _jwt_cache[key] = (exp, dict(claims))
     return claims
+
+
+# ---------- Database Plat Nomor & Identifikasi Kendaraan (SQLite + Supabase) ----------
+_plates_table_ok = {"v": None}
+
+
+def _plates_settings_key() -> str:
+    return f"{C.CAMERA_ID}:plates"
+
+
+def _load_plates_from_settings() -> dict[str, dict]:
+    if not C.has_supabase():
+        return {}
+    try:
+        k = urllib.parse.quote(_plates_settings_key())
+        with _http() as cl:
+            r = cl.get(f"{C.SUPABASE_URL}/rest/v1/settings?camera_id=eq.{k}&limit=1", headers=_rest_headers())
+            if r.status_code == 200 and r.json():
+                cfg = r.json()[0].get("config") or {}
+                raw = cfg.get("plates")
+                if isinstance(raw, dict):
+                    return raw
+    except Exception:
+        pass
+    return {}
+
+
+def _save_plates_to_settings(plates_map: dict[str, dict]) -> bool:
+    if not C.has_supabase():
+        return False
+    try:
+        with _http() as cl:
+            r = cl.post(
+                f"{C.SUPABASE_URL}/rest/v1/settings?on_conflict=camera_id",
+                headers=_rest_headers({"Prefer": "resolution=merge-duplicates,return=minimal"}),
+                json={
+                    "camera_id": _plates_settings_key(),
+                    "config": {"plates": plates_map},
+                    "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                },
+            )
+            return r.status_code in (200, 201, 204)
+    except Exception:
+        return False
+
+
+def _sync_plate_cloud(row: dict) -> bool:
+    if not C.has_supabase():
+        return False
+    if _plates_table_ok["v"] is not False:
+        try:
+            with _http() as cl:
+                r = cl.post(
+                    f"{C.SUPABASE_URL}/rest/v1/vehicle_plates?on_conflict=plate_number",
+                    headers=_rest_headers({"Prefer": "resolution=merge-duplicates,return=minimal"}),
+                    json=row,
+                )
+                if r.status_code in (200, 201, 204):
+                    _plates_table_ok["v"] = True
+                    return True
+                if r.status_code == 404 or "PGRST205" in r.text:
+                    _plates_table_ok["v"] = False
+        except Exception:
+            pass
+    # Fallback tanpa perlu jalankan SQL dulu: simpan rapi ke tabel settings
+    pmap = _load_plates_from_settings()
+    pmap[row["plate_number"]] = dict(row)
+    return _save_plates_to_settings(pmap)
+
+
+def _fetch_all_cloud_plates() -> list[dict]:
+    if not C.has_supabase():
+        return []
+    if _plates_table_ok["v"] is not False:
+        try:
+            with _http() as cl:
+                r = cl.get(
+                    f"{C.SUPABASE_URL}/rest/v1/vehicle_plates",
+                    headers=_rest_headers(),
+                    params=[("order", "visit_count.desc,last_seen.desc"), ("limit", "500")],
+                )
+                if r.status_code == 200:
+                    _plates_table_ok["v"] = True
+                    rows = r.json()
+                    if rows:
+                        return rows
+                elif r.status_code == 404 or "PGRST205" in r.text:
+                    _plates_table_ok["v"] = False
+        except Exception:
+            pass
+    pmap = _load_plates_from_settings()
+    return list(pmap.values())
+
+
+def _delete_plate_cloud(plate_number: str):
+    if not C.has_supabase():
+        return
+    if _plates_table_ok["v"] is not False:
+        try:
+            with _http() as cl:
+                r = cl.delete(
+                    f"{C.SUPABASE_URL}/rest/v1/vehicle_plates?plate_number=eq.{urllib.parse.quote(plate_number)}",
+                    headers=_rest_headers(),
+                )
+                if r.status_code == 404 or "PGRST205" in r.text:
+                    _plates_table_ok["v"] = False
+        except Exception:
+            pass
+    pmap = _load_plates_from_settings()
+    if plate_number in pmap:
+        pmap.pop(plate_number, None)
+        _save_plates_to_settings(pmap)
+
+
+def _get_plate_row(plate_number: str) -> dict | None:
+    if not C.IS_VERCEL:
+        with _db_lock:
+            with _conn() as c:
+                r = c.execute("SELECT * FROM vehicle_plates WHERE plate_number=?", (plate_number,)).fetchone()
+                if r:
+                    return dict(r)
+    for it in _fetch_all_cloud_plates():
+        if str(it.get("plate_number") or "").upper() == plate_number:
+            return dict(it)
+    return None
+
+
+def _save_plate_local(row: dict):
+    if C.IS_VERCEL:
+        return
+    with _db_lock:
+        with _conn() as c:
+            c.execute("""
+                INSERT OR REPLACE INTO vehicle_plates
+                (plate_number,vehicle_type,vehicle_brand,vehicle_model,vehicle_color,
+                 owner_label,status,visit_count,first_seen,last_seen,
+                 last_photo_path,last_local_photo,last_camera_id,notes)
+                VALUES (:plate_number,:vehicle_type,:vehicle_brand,:vehicle_model,:vehicle_color,
+                        :owner_label,:status,:visit_count,:first_seen,:last_seen,
+                        :last_photo_path,:last_local_photo,:last_camera_id,:notes)
+            """, row)
+
+
+def _secs_between(iso_a: str, iso_b: str) -> float:
+    try:
+        da = datetime.fromisoformat(iso_a.replace("Z", "+00:00"))
+        db = datetime.fromisoformat(iso_b.replace("Z", "+00:00"))
+        return abs((db - da).total_seconds())
+    except Exception:
+        return 9999.0
+
+
+def record_plate_sighting(
+    plate_number: str,
+    vehicle_type: str = "Kendaraan",
+    vehicle_brand: str = "",
+    vehicle_model: str = "",
+    vehicle_color: str = "",
+    detected_at: str = "",
+    photo_path: str = "",
+    local_photo: str = "",
+    camera_id: str = "",
+    notes: str = "",
+    force_increment: bool = False,
+) -> dict | None:
+    """Catat kunjungan plat nomor + merek/model kendaraan (otomatis dedup 3 menit agar hitungan akurat)."""
+    import ai_client
+    plate = ai_client.normalize_plate(plate_number)
+    if not plate:
+        return None
+    now_iso = detected_at or datetime.now().astimezone().isoformat()
+    existing = _get_plate_row(plate)
+    if existing:
+        raw_cnt = int(existing.get("visit_count") or 0)
+        elapsed = _secs_between(str(existing.get("last_seen") or ""), now_iso)
+        if raw_cnt <= 0:
+            cnt = 1
+        elif force_increment or elapsed >= 180.0:
+            cnt = raw_cnt + 1
+        else:
+            cnt = raw_cnt
+        row = {
+            "plate_number": plate,
+            "vehicle_type": vehicle_type if (vehicle_type and vehicle_type not in ("Tidak ada", "Kendaraan")) else str(existing.get("vehicle_type") or "Kendaraan"),
+            "vehicle_brand": vehicle_brand or str(existing.get("vehicle_brand") or ""),
+            "vehicle_model": vehicle_model or str(existing.get("vehicle_model") or ""),
+            "vehicle_color": vehicle_color or str(existing.get("vehicle_color") or ""),
+            "owner_label": str(existing.get("owner_label") or ""),
+            "status": str(existing.get("status") or "normal"),
+            "visit_count": cnt,
+            "first_seen": str(existing.get("first_seen") or now_iso),
+            "last_seen": now_iso,
+            "last_photo_path": photo_path or str(existing.get("last_photo_path") or ""),
+            "last_local_photo": local_photo or str(existing.get("last_local_photo") or ""),
+            "last_camera_id": camera_id or str(existing.get("last_camera_id") or C.CAMERA_ID),
+            "notes": notes or str(existing.get("notes") or ""),
+        }
+    else:
+        row = {
+            "plate_number": plate,
+            "vehicle_type": vehicle_type if (vehicle_type and vehicle_type != "Tidak ada") else "Kendaraan",
+            "vehicle_brand": vehicle_brand or "",
+            "vehicle_model": vehicle_model or "",
+            "vehicle_color": vehicle_color or "",
+            "owner_label": "",
+            "status": "normal",
+            "visit_count": 1,
+            "first_seen": now_iso,
+            "last_seen": now_iso,
+            "last_photo_path": photo_path or "",
+            "last_local_photo": local_photo or "",
+            "last_camera_id": camera_id or C.CAMERA_ID,
+            "notes": notes or "",
+        }
+    _save_plate_local(row)
+    _sync_plate_cloud(row)
+    return row
+
+
+def upsert_plate_meta(
+    plate_number: str,
+    owner_label: str = "",
+    status: str = "normal",
+    vehicle_type: str = "",
+    vehicle_brand: str = "",
+    vehicle_model: str = "",
+    vehicle_color: str = "",
+    notes: str = "",
+) -> dict:
+    """Daftarkan plat nomor manual atau perbarui label pemilik & status (normal/trusted/watchlist)."""
+    import ai_client
+    plate = ai_client.normalize_plate(plate_number)
+    if not plate:
+        raise ValueError("Format plat nomor tidak valid (contoh: B 1234 ABC atau L 4567 XY).")
+    st = status if status in ("normal", "trusted", "watchlist") else "normal"
+    now_iso = datetime.now().astimezone().isoformat()
+    existing = _get_plate_row(plate) or {}
+    row = {
+        "plate_number": plate,
+        "vehicle_type": (vehicle_type or str(existing.get("vehicle_type") or "Motor")).strip()[:30],
+        "vehicle_brand": (vehicle_brand if vehicle_brand != "" else str(existing.get("vehicle_brand") or "")).strip()[:40],
+        "vehicle_model": (vehicle_model if vehicle_model != "" else str(existing.get("vehicle_model") or "")).strip()[:50],
+        "vehicle_color": (vehicle_color if vehicle_color != "" else str(existing.get("vehicle_color") or "")).strip()[:30],
+        "owner_label": owner_label.strip()[:50],
+        "status": st,
+        "visit_count": max(0, int(existing.get("visit_count") or 0)),
+        "first_seen": str(existing.get("first_seen") or now_iso),
+        "last_seen": str(existing.get("last_seen") or now_iso),
+        "last_photo_path": str(existing.get("last_photo_path") or ""),
+        "last_local_photo": str(existing.get("last_local_photo") or ""),
+        "last_camera_id": str(existing.get("last_camera_id") or C.CAMERA_ID),
+        "notes": notes.strip()[:120] if notes != "" else str(existing.get("notes") or ""),
+    }
+    _save_plate_local(row)
+    _sync_plate_cloud(row)
+    return row
+
+
+def delete_plate(plate_number: str) -> bool:
+    import ai_client
+    plate = ai_client.normalize_plate(plate_number) or plate_number.strip().upper()
+    if not plate:
+        return False
+    if not C.IS_VERCEL:
+        with _db_lock:
+            with _conn() as c:
+                c.execute("DELETE FROM vehicle_plates WHERE plate_number=?", (plate,))
+    _delete_plate_cloud(plate)
+    return True
+
+
+def query_plates(q: str = "", vehicle_type: str = "", status: str = "", sort: str = "frequent", limit: int = 100) -> dict:
+    """Ambil database plat nomor beserta ranking paling sering lewat dan statistik kendaraan."""
+    if C.IS_VERCEL and C.has_supabase():
+        rows = _fetch_all_cloud_plates()
+    else:
+        with _db_lock:
+            with _conn() as c:
+                rows = [dict(r) for r in c.execute("SELECT * FROM vehicle_plates").fetchall()]
+        if not rows and C.has_supabase():
+            rows = _fetch_all_cloud_plates()
+
+    # Hitung statistik global sebelum filter pencarian
+    total_plates = len(rows)
+    total_visits = sum(int(r.get("visit_count") or 0) for r in rows)
+    motor_cnt = sum(1 for r in rows if "motor" in str(r.get("vehicle_type") or "").lower())
+    mobil_cnt = sum(1 for r in rows if "mobil" in str(r.get("vehicle_type") or "").lower())
+    other_cnt = max(0, total_plates - motor_cnt - mobil_cnt)
+    trusted_cnt = sum(1 for r in rows if r.get("status") == "trusted")
+    watch_cnt = sum(1 for r in rows if r.get("status") == "watchlist")
+
+    rows_by_freq = sorted(rows, key=lambda r: (int(r.get("visit_count") or 0), str(r.get("last_seen") or "")), reverse=True)
+    rank_map = {str(r.get("plate_number") or ""): i + 1 for i, r in enumerate(rows_by_freq)}
+    top_plate = rows_by_freq[0] if rows_by_freq else None
+
+    tokens = [t for t in (q or "").strip().lower().split() if t]
+    vfilter = (vehicle_type or "").strip().lower()
+    sfilter = (status or "").strip().lower()
+
+    filtered = []
+    for r in rows:
+        vt = str(r.get("vehicle_type") or "").lower()
+        if vfilter and vfilter not in vt:
+            continue
+        if sfilter and str(r.get("status") or "normal").lower() != sfilter:
+            continue
+        if tokens:
+            blob = " ".join([
+                str(r.get("plate_number") or ""),
+                str(r.get("plate_number") or "").replace(" ", ""),
+                vt,
+                str(r.get("vehicle_brand") or ""),
+                str(r.get("vehicle_model") or ""),
+                str(r.get("vehicle_color") or ""),
+                str(r.get("owner_label") or ""),
+                str(r.get("notes") or ""),
+            ]).lower()
+            if not all(t in blob for t in tokens):
+                continue
+        filtered.append(r)
+
+    if sort == "recent":
+        filtered.sort(key=lambda r: str(r.get("last_seen") or ""), reverse=True)
+    else:
+        filtered.sort(key=lambda r: (int(r.get("visit_count") or 0), str(r.get("last_seen") or "")), reverse=True)
+
+    filtered = filtered[:max(1, min(300, int(limit or 100)))]
+
+    need_sign = []
+    for r in filtered:
+        lp = str(r.get("last_local_photo") or "")
+        has_local = bool(not C.IS_VERCEL and lp and (C.DATA / "foto" / lp).is_file())
+        if not has_local and r.get("last_photo_path"):
+            need_sign.append(str(r["last_photo_path"]))
+    signed = signed_urls(need_sign) if need_sign else {}
+
+    items = []
+    for r in filtered:
+        pnum = str(r.get("plate_number") or "")
+        lp = str(r.get("last_local_photo") or "")
+        has_local = bool(not C.IS_VERCEL and lp and (C.DATA / "foto" / lp).is_file())
+        pp = str(r.get("last_photo_path") or "")
+        purl = f"/files/foto/{urllib.parse.quote(lp)}" if has_local else signed.get(pp, "")
+        brand = str(r.get("vehicle_brand") or "").strip()
+        model = str(r.get("vehicle_model") or "").strip()
+        full_model = " ".join(x for x in (brand, model) if x).strip()
+        items.append({
+            "rank": rank_map.get(pnum, 0),
+            "plate_number": pnum,
+            "vehicle_type": str(r.get("vehicle_type") or "Kendaraan"),
+            "vehicle_brand": brand,
+            "vehicle_model": model,
+            "full_model": full_model,
+            "vehicle_color": str(r.get("vehicle_color") or ""),
+            "owner_label": str(r.get("owner_label") or ""),
+            "status": str(r.get("status") or "normal"),
+            "visit_count": int(r.get("visit_count") or 0),
+            "first_seen": str(r.get("first_seen") or ""),
+            "last_seen": str(r.get("last_seen") or ""),
+            "last_camera_id": str(r.get("last_camera_id") or C.CAMERA_ID),
+            "notes": str(r.get("notes") or ""),
+            "photo_url": purl,
+        })
+
+    return {
+        "items": items,
+        "total": len(items),
+        "stats": {
+            "total_plates": total_plates,
+            "total_visits": total_visits,
+            "motor_count": motor_cnt,
+            "mobil_count": mobil_cnt,
+            "other_count": other_cnt,
+            "trusted_count": trusted_cnt,
+            "watchlist_count": watch_cnt,
+            "top_plate": {
+                "plate_number": str(top_plate.get("plate_number") or ""),
+                "visit_count": int(top_plate.get("visit_count") or 0),
+                "vehicle_type": str(top_plate.get("vehicle_type") or ""),
+                "full_model": " ".join(x for x in (str(top_plate.get("vehicle_brand") or ""), str(top_plate.get("vehicle_model") or "")) if x).strip(),
+                "owner_label": str(top_plate.get("owner_label") or ""),
+            } if top_plate else None,
+        },
+    }
+
+
+def export_plates_csv() -> str:
+    res = query_plates(sort="frequent", limit=500)
+    buf = io.StringIO()
+    buf.write("\ufeff")
+    w = csv.writer(buf)
+    w.writerow([
+        "Peringkat", "Plat Nomor", "Jumlah Lewat", "Jenis", "Merek", "Model",
+        "Warna", "Label Pemilik", "Status", "Pertama Terlihat", "Terakhir Terlihat", "Catatan",
+    ])
+    for it in res["items"]:
+        w.writerow([
+            it["rank"], it["plate_number"], it["visit_count"], it["vehicle_type"],
+            it["vehicle_brand"], it["vehicle_model"], it["vehicle_color"],
+            it["owner_label"], it["status"], it["first_seen"], it["last_seen"], it["notes"],
+        ])
+    return buf.getvalue()

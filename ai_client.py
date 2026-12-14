@@ -2,6 +2,7 @@
 mendukung DeepSeek Vision/Chat (OpenAI-compatible) dan Gemini API dengan fallback otomatis."""
 import base64
 import json
+import re
 import urllib.error
 import urllib.request
 import config as C
@@ -13,12 +14,45 @@ VISION_SCHEMA = {
     "properties": {
         "summary": {"type": "string", "description": "Ringkasan singkat 1-2 kalimat dalam bahasa Indonesia tentang kejadian di gambar."},
         "clothing_desc": {"type": "string", "description": "Warna/jenis pakaian orang jika terlihat, atau '-' jika tidak ada orang."},
-        "vehicle_desc": {"type": "string", "description": "Jenis dan warna kendaraan jika terlihat, atau '-'."},
+        "vehicle_desc": {"type": "string", "description": "Jenis, merek/model, dan warna kendaraan jika terlihat (mis. 'Motor Honda Vario Hitam' atau 'Mobil Toyota Avanza Putih'), atau '-'."},
+        "plate_number": {"type": "string", "description": "Nomor plat kendaraan Indonesia jika terlihat jelas (mis. 'B 1234 ABC'), atau '-' jika tidak terlihat/buram."},
         "age_range": {"type": "string", "description": "Perkiraan kasar kelompok umur (mis. Anak-anak / Remaja / Dewasa 25-40 th / Lansia) atau 'Tidak jelas'."},
         "risk_level": {"type": "string", "enum": ["normal", "waspada", "mencurigakan"]},
     },
     "required": ["summary", "clothing_desc", "vehicle_desc", "age_range", "risk_level"],
 }
+
+PLATE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "has_vehicle": {"type": "boolean"},
+        "plate_number": {"type": "string", "description": "Plat nomor Indonesia persis jika terbaca jelas (mis. 'B 1234 ABC', 'L 4567 XY'), atau '' jika buram/tidak terlihat. JANGAN mengarang."},
+        "vehicle_type": {"type": "string", "enum": ["Motor", "Mobil", "Truk/Pick-up", "Bus", "Sepeda", "Tidak ada"]},
+        "vehicle_brand": {"type": "string", "description": "Merek kendaraan (Honda, Yamaha, Suzuki, Kawasaki, Vespa, Toyota, Daihatsu, Mitsubishi, Wuling, Hyundai, Nissan, Isuzu, dll.) atau ''."},
+        "vehicle_model": {"type": "string", "description": "Model/tipe spesifik (Vario 125/160, Beat, Scoopy, PCX, NMAX, Aerox, Mio, Avanza, Xenia, Brio, Innova, Xpander, Sigra, Calya, Agya, Rush, Pajero, Carry, dll.) atau ''."},
+        "vehicle_color": {"type": "string", "description": "Warna utama kendaraan (Hitam, Putih, Merah, Silver, Biru, Abu-abu, Hijau, dll.) atau ''."},
+        "confidence": {"type": "string", "enum": ["tinggi", "sedang", "rendah"]},
+        "notes": {"type": "string", "description": "Ciri singkat tambahan (mis. box kurir, jaket ojol, stiker) atau ''."},
+    },
+    "required": ["has_vehicle", "plate_number", "vehicle_type", "vehicle_brand", "vehicle_model", "vehicle_color", "confidence", "notes"],
+}
+
+_PLATE_RE = re.compile(r"^([A-Z]{1,2})\s?(\d{1,4})\s?([A-Z]{0,3})$")
+_NOISE_PLATES = {"", "-", "NONE", "NULL", "NA", "N/A", "TIDAK", "BURAM", "UNKNOWN", "TIDAKADA", "TIDAKTERLIHAT", "TIDAKJELAS"}
+
+
+def normalize_plate(raw: str) -> str:
+    """Normalisasi plat nomor Indonesia menjadi format rapi 'B 1234 ABC'. Mengembalikan '' jika tidak valid."""
+    s = re.sub(r"[^A-Za-z0-9 ]+", " ", str(raw or "")).upper().strip()
+    s = re.sub(r"\s+", " ", s)
+    compact = s.replace(" ", "")
+    if not compact or compact in _NOISE_PLATES or len(compact) < 3 or len(compact) > 10:
+        return ""
+    m = _PLATE_RE.match(s) or _PLATE_RE.match(compact)
+    if not m:
+        return ""
+    p1, p2, p3 = m.group(1), m.group(2), m.group(3)
+    return f"{p1} {p2} {p3}".strip()
 
 
 def parse_json_reply(raw: str) -> dict | None:
@@ -74,23 +108,24 @@ def analyze_with_deepseek(jpg_bytes: bytes, context_note: str) -> dict | None:
         return None
     b64 = base64.b64encode(jpg_bytes).decode("utf-8")
     prompt = (
-        "Anda adalah asisten keamanan CCTV rumah. Analisis gambar CCTV ini secara singkat dan objektif dalam bahasa Indonesia. "
+        "Anda adalah asisten keamanan CCTV rumah di Indonesia. Analisis gambar CCTV ini secara singkat dan objektif dalam bahasa Indonesia. "
         f"Konteks detektor lokal: {context_note}. "
-        "Jika wajah tidak jelas/buram/mode malam IR, tulis 'Tidak jelas' pada age_range dan jangan mengarang. "
+        "Jika ada motor/mobil, sebutkan merek & modelnya (mis. Honda Vario, Toyota Avanza) pada vehicle_desc, dan tulis plat nomor persis di plate_number (atau '-' jika buram/tidak terlihat, JANGAN mengarang). "
+        "Jika wajah tidak jelas/buram/mode malam IR, tulis 'Tidak jelas' pada age_range. "
         'Balas HANYA JSON valid dengan kunci: "summary" (1-2 kalimat), "clothing_desc" (warna/jenis pakaian atau "-"), '
-        '"vehicle_desc" (jenis/warna kendaraan atau "-"), "age_range" (perkiraan usia atau "Tidak jelas"), '
-        '"risk_level" ("normal" / "waspada" / "mencurigakan").'
+        '"vehicle_desc" (jenis/merek/model/warna kendaraan atau "-"), "plate_number" (plat nomor atau "-"), '
+        '"age_range" (perkiraan usia atau "Tidak jelas"), "risk_level" ("normal" / "waspada" / "mencurigakan").'
     )
     is_fast = C.DEEPSEEK_MODEL.endswith(":fast")
     payload = {
         "model": C.DEEPSEEK_MODEL,
-        "max_tokens": 350 if is_fast else 750,
+        "max_tokens": 380 if is_fast else 750,
         "response_format": {"type": "json_object"},
         "messages": [{
             "role": "user",
             "content": [
                 {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "low" if is_fast else "high"}},
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "high"}},
             ],
         }],
     }
@@ -102,6 +137,7 @@ def analyze_with_deepseek(jpg_bytes: bytes, context_note: str) -> dict | None:
     msg = (body.get("choices") or [{}])[0].get("message") or {}
     res = parse_json_reply(msg.get("content") or "")
     if res:
+        res["plate_number"] = normalize_plate(res.get("plate_number", "")) or "-"
         res["provider"] = f"DeepSeek ({C.DEEPSEEK_MODEL})"
     return res
 
@@ -117,9 +153,10 @@ def analyze_with_gemini(jpg_bytes: bytes, context_note: str) -> dict | None:
             _genai_client["client"] = genai.Client(api_key=C.GEMINI_API_KEY)
         client = _genai_client["client"]
         prompt = (
-            "Anda adalah asisten keamanan CCTV rumah. Analisis gambar CCTV ini secara singkat dan objektif dalam bahasa Indonesia. "
+            "Anda adalah asisten keamanan CCTV rumah di Indonesia. Analisis gambar CCTV ini secara singkat dan objektif dalam bahasa Indonesia. "
             f"Konteks detektor lokal: {context_note}. "
-            "Jika wajah tidak jelas atau terlalu kecil/buram atau mode malam hitam-putih, tulis 'Tidak jelas' pada age_range dan jangan mengarang."
+            "Jika ada mobil/motor, identifikasi merek dan modelnya (mis. Honda Vario, Toyota Avanza) serta baca plat nomor jika jelas (JANGAN mengarang plat jika buram). "
+            "Jika wajah tidak jelas atau terlalu kecil/buram atau mode malam hitam-putih, tulis 'Tidak jelas' pada age_range."
         )
         interaction = client.interactions.create(
             model=C.GEMINI_MODEL,
@@ -136,6 +173,7 @@ def analyze_with_gemini(jpg_bytes: bytes, context_note: str) -> dict | None:
         )
         res = parse_json_reply(interaction.output_text or "")
         if res:
+            res["plate_number"] = normalize_plate(res.get("plate_number", "")) or "-"
             res["provider"] = f"Gemini ({C.GEMINI_MODEL})"
         return res
     except Exception as e:
@@ -157,6 +195,114 @@ def analyze_event_photo(jpg_bytes: bytes, context_note: str) -> dict | None:
             return res
     if C.has_gemini():
         return analyze_with_gemini(jpg_bytes, context_note)
+    return None
+
+
+def _clean_vehicle_result(res: dict | None, provider: str) -> dict | None:
+    if not isinstance(res, dict):
+        return None
+    vtype = str(res.get("vehicle_type") or "").strip()
+    if vtype not in ("Motor", "Mobil", "Truk/Pick-up", "Bus", "Sepeda", "Tidak ada"):
+        low = vtype.lower()
+        if "motor" in low or "sepeda motor" in low:
+            vtype = "Motor"
+        elif "mobil" in low or "car" in low or "suv" in low or "mpv" in low:
+            vtype = "Mobil"
+        elif "truk" in low or "pick" in low or "truck" in low:
+            vtype = "Truk/Pick-up"
+        elif "bus" in low:
+            vtype = "Bus"
+        elif "sepeda" in low:
+            vtype = "Sepeda"
+        else:
+            vtype = "Tidak ada" if not res.get("has_vehicle") else "Kendaraan"
+
+    def _clean_s(val: str) -> str:
+        s = str(val or "").strip()
+        return "" if s.lower() in ("-", "none", "null", "n/a", "tidak jelas", "tidak ada", "unknown") else s[:48]
+
+    plate = normalize_plate(res.get("plate_number", ""))
+    brand = _clean_s(res.get("vehicle_brand", ""))
+    model = _clean_s(res.get("vehicle_model", ""))
+    color = _clean_s(res.get("vehicle_color", ""))
+    notes = _clean_s(res.get("notes", ""))
+    conf = str(res.get("confidence") or "sedang").strip().lower()
+    if conf not in ("tinggi", "sedang", "rendah"):
+        conf = "sedang"
+    has_v = bool(res.get("has_vehicle", vtype != "Tidak ada" or bool(plate) or bool(brand)))
+    return {
+        "has_vehicle": has_v,
+        "plate_number": plate,
+        "vehicle_type": vtype if has_v else "Tidak ada",
+        "vehicle_brand": brand,
+        "vehicle_model": model,
+        "vehicle_color": color,
+        "confidence": conf,
+        "notes": notes,
+        "provider": provider,
+    }
+
+
+def analyze_vehicle_plate(jpg_bytes: bytes, context_note: str = "") -> dict | None:
+    """Identifikasi khusus Plat Nomor Indonesia + Jenis/Merek/Model Mobil & Motor (DeepSeek Vision / Gemini)."""
+    if not jpg_bytes or C.AI_PROVIDER == "off" or not C.has_ai_vision():
+        return None
+    prompt = (
+        "Anda adalah ahli ANPR (pembaca plat nomor) dan pengenal merek/model mobil & motor di Indonesia. "
+        f"Konteks kamera: {context_note or 'CCTV rumah'}. "
+        "Periksa apakah ada kendaraan (Motor, Mobil, Truk/Pick-up, Bus, Sepeda) di gambar ini. "
+        "1) Baca plat nomor Indonesia persis seperti terlihat (format kode daerah + angka + huruf, mis. 'B 1234 ABC', 'L 4567 XY'). "
+        "Jika plat buram/terpotong/terlalu jauh/tidak terlihat, WAJIB kosongkan ('') dan JANGAN mengarang! "
+        "2) Kenali merek (mis. Honda, Yamaha, Suzuki, Kawasaki, Vespa, Toyota, Daihatsu, Mitsubishi, Wuling, Hyundai, Isuzu) "
+        "dan model spesifiknya (mis. Vario 125, Beat, Scoopy, PCX, NMAX, Aerox, Mio, Avanza, Xenia, Brio, Innova, Xpander, Sigra, Calya, Rush, Carry) berdasarkan bentuk lampu, bodi, dan gril. "
+        'Balas HANYA JSON valid dengan kunci: "has_vehicle" (boolean), "plate_number", "vehicle_type" ("Motor"|"Mobil"|"Truk/Pick-up"|"Bus"|"Sepeda"|"Tidak ada"), '
+        '"vehicle_brand", "vehicle_model", "vehicle_color", "confidence" ("tinggi"|"sedang"|"rendah"), "notes".'
+    )
+
+    if C.AI_PROVIDER != "gemini" and C.has_deepseek():
+        b64 = base64.b64encode(jpg_bytes).decode("utf-8")
+        is_fast = C.DEEPSEEK_MODEL.endswith(":fast")
+        payload = {
+            "model": C.DEEPSEEK_MODEL,
+            "max_tokens": 350 if is_fast else 700,
+            "response_format": {"type": "json_object"},
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "high"}},
+                ],
+            }],
+        }
+        if is_fast:
+            payload["thinking"] = {"type": "disabled"}
+        body = _deepseek_post(payload, timeout=30.0)
+        if body:
+            msg = (body.get("choices") or [{}])[0].get("message") or {}
+            parsed = _clean_vehicle_result(parse_json_reply(msg.get("content") or ""), f"DeepSeek ({C.DEEPSEEK_MODEL})")
+            if parsed:
+                return parsed
+
+    if C.AI_PROVIDER != "deepseek" and C.has_gemini():
+        try:
+            from google import genai
+            if _genai_client["key"] != C.GEMINI_API_KEY or _genai_client["client"] is None:
+                _genai_client["key"] = C.GEMINI_API_KEY
+                _genai_client["client"] = genai.Client(api_key=C.GEMINI_API_KEY)
+            interaction = _genai_client["client"].interactions.create(
+                model=C.GEMINI_MODEL,
+                input=[
+                    {"type": "text", "text": prompt},
+                    {"type": "image", "data": base64.b64encode(jpg_bytes).decode("utf-8"), "mime_type": "image/jpeg"},
+                ],
+                response_format={"type": "text", "mime_type": "application/json", "schema": PLATE_SCHEMA},
+                store=False,
+            )
+            parsed = _clean_vehicle_result(parse_json_reply(interaction.output_text or ""), f"Gemini ({C.GEMINI_MODEL})")
+            if parsed:
+                return parsed
+        except Exception as e:
+            print("[ai] gemini plate vision gagal:", e, flush=True)
     return None
 
 

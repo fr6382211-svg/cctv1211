@@ -71,3 +71,31 @@ create policy "authenticated_rw_cctv_media" on storage.objects
   for all to authenticated
   using (bucket_id = 'cctv-media')
   with check (bucket_id = 'cctv-media');
+
+-- Database Plat Nomor & Identifikasi Kendaraan (ANPR + Merek/Model + Ranking Paling Sering)
+create table if not exists public.vehicle_plates (
+  plate_number text primary key,
+  vehicle_type text not null default 'Kendaraan',
+  vehicle_brand text not null default '',
+  vehicle_model text not null default '',
+  vehicle_color text not null default '',
+  owner_label text not null default '',
+  status text not null default 'normal',
+  visit_count integer not null default 1,
+  first_seen timestamptz not null default now(),
+  last_seen timestamptz not null default now(),
+  last_photo_path text not null default '',
+  last_local_photo text not null default '',
+  last_camera_id text not null default 'kamera-utama',
+  notes text not null default ''
+);
+
+create index if not exists idx_plates_visits on public.vehicle_plates (visit_count desc, last_seen desc);
+create index if not exists idx_plates_last_seen on public.vehicle_plates (last_seen desc);
+
+alter table public.vehicle_plates enable row level security;
+
+drop policy if exists "authenticated_rw_vehicle_plates" on public.vehicle_plates;
+create policy "authenticated_rw_vehicle_plates" on public.vehicle_plates
+  for all to authenticated using (true) with check (true);
+
