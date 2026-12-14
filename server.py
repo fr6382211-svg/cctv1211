@@ -344,6 +344,25 @@ def download_apk():
     )
 
 
+@app.get("/api/app-version")
+def app_version():
+    p = C.BASE_DIR / "CCTV-Satpam.apk"
+    return {
+        "version": "5.0",
+        "version_code": 5,
+        "download_url": "/CCTV-Satpam.apk",
+        "size_kb": round(p.stat().st_size / 1024, 1) if p.is_file() else 0,
+        "highlights": [
+            "Mode Picture-in-Picture (PiP) jendela melayang saat membuka aplikasi lain",
+            "Kunci Aplikasi Sidik Jari / Wajah / PIN HP bawaan Android",
+            "Zoom 2.5x cubit & ketuk dua kali di Live CCTV dan Foto Kejadian",
+            "Unggah Foto Wajah Keluarga langsung dari Galeri HP (Native File Picker)",
+            "Bagikan foto/kejadian langsung ke WhatsApp & simpan ke Galeri HP",
+            "Shortcut ikon Home Screen + Push Notifikasi 3 Mode & tombol aksi cepat",
+        ],
+    }
+
+
 @app.get("/manifest.webmanifest")
 def manifest():
     return JSONResponse({
@@ -2093,7 +2112,7 @@ def get_gdrive_ep(request: Request, user: dict = Depends(require_auth)):
 
 @app.post("/api/backup/gdrive")
 def save_gdrive_ep(req: GDriveConfigReq, request: Request, user: dict = Depends(require_admin)):
-    mode = req.mode if req.mode in ("off", "suspicious", "all_clips") else "suspicious"
+    mode = req.mode if req.mode in ("off", "suspicious", "all_clips", "all_with_24h") else "suspicious"
     updates = {
         "GDRIVE_BACKUP_MODE": mode,
         "GDRIVE_WEBHOOK_URL": req.webhook_url.strip(),

@@ -291,7 +291,53 @@ def extra_recorders_manager():
         time.sleep(10)
 
 
+def gdrive_rekaman_worker():
+    """Unggah otomatis segmen rekaman 24 jam yang sudah selesai ke Google One (mode all_with_24h)."""
+    import gdrive_backup
+    state_p = C.DATA / "gdrive_rekaman_uploaded.json"
+
+    def load_done() -> set[str]:
+        try:
+            return set(json.loads(state_p.read_text(encoding="utf-8"))[-2000:])
+        except Exception:
+            return set()
+
+    def save_done(done: set[str]):
+        try:
+            C.atomic_write(state_p, json.dumps(sorted(done)[-2000:]).encode("utf-8"))
+        except OSError:
+            pass
+
+    while True:
+        try:
+            C.reload_settings()
+            if C.GDRIVE_BACKUP_MODE == "all_with_24h" and gdrive_backup.is_configured() and gdrive_backup.active_method() == "oauth":
+                done = load_done()
+                now = time.time()
+                files = sorted(
+                    (p for p in (C.DATA / "rekaman").glob("*.mp4") if p.name not in done),
+                    key=lambda x: x.stat().st_mtime if x.exists() else 0,
+                )
+                for p in files:
+                    st = _safe_stat(p)
+                    # Hanya unggah file yang sudah selesai ditulis (tidak diubah >= 25 detik & > 50 KB)
+                    if not st or (now - st.st_mtime) < 25 or st.st_size < 50_000:
+                        continue
+                    ok, msg = gdrive_backup.backup_file(p, subfolder="rekaman", content_type="video/mp4")
+                    if ok:
+                        done.add(p.name)
+                        save_done(done)
+                        print(f"[perekam] Backup 24 jam -> Google One OK: {p.name}", flush=True)
+                    else:
+                        print(f"[perekam] Backup 24 jam -> Google One gagal ({p.name}): {msg}", flush=True)
+                        break
+        except Exception as e:
+            print("[perekam] gdrive 24h worker error:", e, flush=True)
+        time.sleep(30)
+
+
 if __name__ == "__main__":
     threading.Thread(target=cleanup_loop, daemon=True).start()
     threading.Thread(target=extra_recorders_manager, daemon=True).start()
+    threading.Thread(target=gdrive_rekaman_worker, daemon=True).start()
     record_forever()

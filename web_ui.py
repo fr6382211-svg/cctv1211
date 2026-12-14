@@ -14,7 +14,7 @@ ICON_SVG = (
     '</svg>'
 )
 
-SW_JS = r"""const CACHE='cctv-satpam-v4';
+SW_JS = r"""const CACHE='cctv-satpam-v6';
 self.addEventListener('install',e=>{self.skipWaiting()});
 self.addEventListener('activate',e=>{e.waitUntil(self.clients.claim())});
 self.addEventListener('fetch',e=>{
@@ -115,7 +115,7 @@ input:focus{outline:none;border-color:var(--ac);box-shadow:0 0 0 3px rgba(59,130
     <div class="logo">
       <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
     </div>
-    <span class="badge-pill">Keamanan Rumah AI</span>
+    <span class="badge-pill">Keamanan Rumah AI · v5.0 Pro</span>
     <div><h1 id="title">CCTV Satpam</h1><p class="sub" id="sub">Memeriksa status autentikasi...</p></div>
   </div>
   <form id="f">
@@ -795,13 +795,45 @@ input[type=date].date-in{
 .plate-row img{width:84px;height:58px;border-radius:10px;object-fit:cover;background:#04060a;flex-shrink:0;cursor:pointer;border:1px solid var(--line)}
 .plate-form{display:none;margin-bottom:14px}
 .plate-form.show{display:block}
+/* v5.0 Pro: PiP Full-Bleed, Zoom 2.5x, Pull-to-Refresh, Update Banner, & Motion */
+@keyframes viewIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+main#v>*{animation:viewIn .2s cubic-bezier(.2,.8,.2,1) both}
+.qgrid.five{grid-template-columns:repeat(5,1fr)}
+.zoom-stage{position:relative;overflow:hidden;touch-action:manipulation;width:100%;display:grid;place-items:center}
+.zoom-stage img,.zoom-stage video{transition:transform .16s cubic-bezier(.2,.8,.2,1);transform-origin:center center;will-change:transform}
+.zoom-stage.zooming img,.zoom-stage.zooming video{transition:none}
+.zoom-reset{
+  position:absolute;right:12px;bottom:12px;z-index:8;display:none;align-items:center;gap:5px;
+  padding:6px 11px;border-radius:999px;border:1px solid rgba(255,255,255,.28);
+  background:rgba(7,10,15,.82);color:#fff;font-size:11.5px;font-weight:800;cursor:pointer;backdrop-filter:blur(8px);
+}
+.zoom-reset.show{display:inline-flex}
+.ptr-pill{
+  position:fixed;top:calc(62px + env(safe-area-inset-top));left:50%;transform:translate(-50%,-16px) scale(.9);
+  opacity:0;pointer-events:none;z-index:95;padding:7px 14px;border-radius:999px;
+  background:rgba(15,23,42,.92);color:#fff;border:1px solid rgba(59,130,246,.5);
+  font-size:12px;font-weight:700;backdrop-filter:blur(10px);transition:opacity .15s,transform .15s;
+  box-shadow:0 10px 26px rgba(0,0,0,.35);
+}
+.ptr-pill.show{opacity:1;transform:translate(-50%,0) scale(1)}
+.upd-banner{border-color:rgba(59,130,246,.55);background:linear-gradient(135deg,rgba(59,130,246,.16),rgba(99,102,241,.14))}
+body.pip-mode header,body.pip-mode .nav-bar,body.pip-mode .cam-bar,body.pip-mode .live-meta-bar,
+body.pip-mode .qgrid,body.pip-mode .ptz-card,body.pip-mode .ai-live-card,body.pip-mode .bento,
+body.pip-mode .alert-callout,body.pip-mode .mini-feed,body.pip-mode .banner,body.pip-mode .hud-btn{display:none!important}
+body.pip-mode,body.pip-mode .wrap,body.pip-mode .live-shell,body.pip-mode .live-stage{
+  margin:0!important;padding:0!important;max-width:none!important;border:0!important;border-radius:0!important;background:#000!important;
+}
+body.pip-mode .live-box{width:100vw!important;height:100vh!important;aspect-ratio:auto!important;border-radius:0!important}
 @media(max-width:780px){
   .ai-sheet{width:100%;max-height:90dvh;border-radius:22px 22px 0 0;border-width:1px 0 0}
   .ai-form input{font-size:16px}
   .cam-grid,.plate-grid{grid-template-columns:1fr}
+  .qgrid.five{grid-template-columns:repeat(3,1fr)}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style></head><body>
+
+<div class="ptr-pill" id="ptr-pill">Tarik untuk menyegarkan...</div>
 
 <header><div class="hdr-in">
   <div class="brand">
@@ -826,9 +858,9 @@ input[type=date].date-in{
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
       <span class="lbl-d" id="siren-lbl">Bisu</span>
     </button>
-    <a class="ibtn" id="apk-btn" href="/CCTV-Satpam.apk" download="CCTV-Satpam.apk" title="Unduh Aplikasi Android (.apk)">
+    <a class="ibtn" id="apk-btn" href="/CCTV-Satpam.apk" download="CCTV-Satpam.apk" title="Unduh Aplikasi Android v5.0 Pro (.apk)">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-      <span class="lbl-d">APK</span>
+      <span class="lbl-d">APK v5</span>
     </a>
     <button class="ibtn icon-only" id="theme-btn" title="Ganti tema terang/gelap"></button>
     <button class="ibtn icon-only" id="logout-btn" title="Keluar">
@@ -864,6 +896,13 @@ input[type=date].date-in{
 </nav>
 
 <div class="wrap">
+  <div class="banner upd-banner" id="upd-banner">
+    <span id="upd-txt">Pembaruan Aplikasi Android <b>v5.0 Pro</b> tersedia (PiP melayang, Kunci Sidik Jari, Zoom 2.5×, Upload Foto Wajah &amp; Share)!</span>
+    <div class="actions">
+      <a class="btn pri" id="upd-dl" href="/CCTV-Satpam.apk" download="CCTV-Satpam.apk">Perbarui APK v5.0</a>
+      <button class="btn" id="upd-dismiss" type="button">Nanti</button>
+    </div>
+  </div>
   <div class="banner" id="sql-banner">
     <span>Database Supabase perlu sinkronisasi tabel &amp; storage. Salin SQL terbaru lalu jalankan 1x di Supabase SQL Editor.</span>
     <div class="actions">
@@ -877,12 +916,17 @@ input[type=date].date-in{
 <div class="modal" id="lb">
   <div class="lb-box">
     <div class="sheet-grip"></div>
-    <img id="lbi" alt="Foto deteksi" style="display:none">
+    <div class="zoom-stage" id="lb-zstage">
+      <img id="lbi" alt="Foto deteksi" style="display:none">
+      <button type="button" class="zoom-reset" id="lb-zreset">1× Reset Zoom</button>
+    </div>
     <video id="lbv" controls playsinline style="display:none"></video>
     <div class="lb-ai" id="lb-ai"></div>
     <div class="lb-bar">
       <span id="lb-cap" style="font-size:13px;color:var(--mut);font-weight:600"></span>
       <div class="actions">
+        <button class="btn" id="lb-share" type="button">Bagikan</button>
+        <button class="btn" id="lb-gal" type="button" style="display:none">Galeri</button>
         <a class="btn" id="lb-dl" download>Unduh</a>
         <button class="btn bad" id="lb-del">Hapus</button>
         <button class="btn pri" id="lb-close">Tutup</button>
@@ -961,6 +1005,10 @@ const ICO={
   cloud:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>',
   bolt:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
   chev:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>',
+  pip:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><rect x="12" y="9" width="8" height="6" rx="1" fill="currentColor"/></svg>',
+  share:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>',
+  plate:'<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2.5"/><line x1="6" y1="11" x2="18" y2="11"/><line x1="8" y1="14.5" x2="16" y2="14.5"/></svg>',
+  lock:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
 };
 
 function esc(s){return String(s??'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;')}
@@ -974,6 +1022,77 @@ function localDateStr(daysAgo=0){const dt=new Date(Date.now()-daysAgo*86400000);
 function fmtIso(s){try{return new Date(s).toLocaleString('id-ID',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit'})}catch{return s||'-'}}
 function fmtSec(sec){const s=Math.max(0,Math.floor(sec||0));const h=Math.floor(s/3600),m=Math.floor((s%3600)/60),ss=s%60;return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(ss).padStart(2,'0')}`}
 function stopRtc(){if(rtcPc){try{rtcPc.close()}catch{}rtcPc=null}clearTimeout(gridTimer)}
+
+async function shareContent(title,text,imageUrl=''){
+  haptic(15);
+  if(window.AndroidBridge&&AndroidBridge.shareEvent){
+    try{AndroidBridge.shareEvent(title||'CCTV Satpam',text||title||'CCTV Satpam',imageUrl||'');return}catch{}
+  }
+  const fullText=[title,text,imageUrl?(location.origin+(imageUrl.startsWith('/')?imageUrl:'/'+imageUrl)):''].filter(Boolean).join('\n');
+  if(navigator.share){
+    try{await navigator.share({title:title||'CCTV Satpam',text:text||'',url:imageUrl||location.href});return}catch{}
+  }
+  try{
+    if(navigator.clipboard&&navigator.clipboard.writeText){await navigator.clipboard.writeText(fullText);toast('Info kejadian disalin — siap ditempel ke WhatsApp!');return}
+  }catch{}
+  toast('Gunakan tombol Unduh untuk menyimpan bukti.');
+}
+function saveToGallery(url,filename){
+  haptic(15);
+  if(window.AndroidBridge&&AndroidBridge.saveImageToGallery){
+    try{AndroidBridge.saveImageToGallery(url,filename||'cctv.jpg');return}catch{}
+  }
+  const a=document.createElement('a');a.href=url+(url.includes('?')?'&dl=1':'?dl=1');a.download=filename||'cctv.jpg';a.click();
+}
+function attachZoom(box,target,resetBtn){
+  if(!box||!target)return{reset:()=>{}};
+  let scale=1,tx=0,ty=0,lastTap=0,pinchDist=0,pinchScale=1,dragging=false,sx=0,sy=0;
+  const clamp=()=>{
+    const mx=(scale-1)*box.clientWidth*0.5,my=(scale-1)*box.clientHeight*0.5;
+    tx=Math.max(-mx,Math.min(mx,tx));ty=Math.max(-my,Math.min(my,ty));
+  };
+  const apply=()=>{
+    target.style.transform=scale>1.01?`translate(${tx.toFixed(1)}px,${ty.toFixed(1)}px) scale(${scale.toFixed(2)})`:'';
+    if(resetBtn){
+      resetBtn.classList.toggle('show',scale>1.05);
+      resetBtn.textContent=scale.toFixed(1)+'× Reset';
+    }
+  };
+  const reset=()=>{scale=1;tx=0;ty=0;box.classList.remove('zooming');apply()};
+  if(resetBtn)resetBtn.onclick=e=>{e.stopPropagation();haptic(10);reset()};
+  const dist=ts=>Math.hypot(ts[0].clientX-ts[1].clientX,ts[0].clientY-ts[1].clientY);
+  box.addEventListener('touchstart',e=>{
+    if(e.target.closest('button,a'))return;
+    if(e.touches.length===2){
+      pinchDist=dist(e.touches);pinchScale=scale;box.classList.add('zooming');
+    }else if(e.touches.length===1){
+      const now=Date.now();
+      if(now-lastTap<280){
+        e.preventDefault();haptic(12);
+        if(scale>1.2){reset()}else{scale=2.5;tx=0;ty=0;apply()}
+        lastTap=0;return;
+      }
+      lastTap=now;
+      if(scale>1.05){dragging=true;sx=e.touches[0].clientX-tx;sy=e.touches[0].clientY-ty;box.classList.add('zooming')}
+    }
+  },{passive:false});
+  box.addEventListener('touchmove',e=>{
+    if(e.touches.length===2&&pinchDist>0){
+      e.preventDefault();
+      scale=Math.max(1,Math.min(4,pinchScale*(dist(e.touches)/pinchDist)));
+      if(scale<=1.02){scale=1;tx=0;ty=0}else clamp();
+      apply();
+    }else if(dragging&&e.touches.length===1&&scale>1.05){
+      e.preventDefault();tx=e.touches[0].clientX-sx;ty=e.touches[0].clientY-sy;clamp();apply();
+    }
+  },{passive:false});
+  box.addEventListener('touchend',()=>{dragging=false;pinchDist=0;box.classList.remove('zooming')});
+  box.addEventListener('dblclick',e=>{
+    if(e.target.closest('button,a'))return;
+    if(scale>1.2)reset();else{scale=2.5;tx=0;ty=0;apply()}
+  });
+  return{reset};
+}
 
 function ensureAudio(){
   const AC=window.AudioContext||window.webkitAudioContext;
@@ -1157,9 +1276,10 @@ function renderLive(){
           <span class="cam-cap">${esc(c.name)}</span>
         </div>`).join('')}
     </div>`:`
-    <div class="live-box" id="live-box">
+    <div class="live-box zoom-stage" id="live-box">
       <video id="live-vid" autoplay playsinline muted></video>
       <img id="live" alt="Siaran langsung CCTV" style="display:none">
+      <button type="button" class="zoom-reset" id="live-zreset">1× Reset</button>
       <div class="live-overlay show" id="live-ov">
         <div style="width:48px;height:48px;border-radius:15px;background:rgba(59,130,246,.16);color:var(--ac);display:grid;place-items:center">${ICO.cam}</div>
         <h3 id="lov-title">Menghubungkan ke Kamera...</h3>
@@ -1173,6 +1293,7 @@ function renderLive(){
         <div class="live-badge off" id="lbadge"><i></i><span id="lstate">MEMUAT</span></div>
         <div style="display:flex;gap:6px;align-items:center">
           <span class="live-badge" id="cam-host-pill" style="font-weight:700;display:none"></span>
+          ${(window.AndroidBridge&&AndroidBridge.isPiPSupported&&AndroidBridge.isPiPSupported())?`<button class="hud-btn" id="hud-pip" title="Jendela melayang (PiP)">${ICO.pip}</button>`:''}
           <button class="hud-btn" id="hud-fs" title="Layar penuh">${ICO.fs}</button>
         </div>
       </div>
@@ -1197,11 +1318,15 @@ function renderLive(){
         </div>
       </div>
 
-      <div class="qgrid">
+      <div class="qgrid five">
         ${isAdmin?`<button class="qtile" id="qa-alarm"><div class="qi">${ICO.shield}</div><span>Siaga Penuh</span></button>`:`<button class="qtile" id="qa-events"><div class="qi">${ICO.shield}</div><span>Kejadian</span></button>`}
         <button class="qtile" id="qa-ai">
           <div class="qi">${ICO.spark}</div>
           <span>Analisis AI</span>
+        </button>
+        <button class="qtile" id="qa-plate">
+          <div class="qi">${ICO.plate}</div>
+          <span>Scan Plat</span>
         </button>
         ${isAdmin?`<button class="qtile ${ptzOpen?'danger-on':''}" id="qa-ptz"><div class="qi">${ICO.ptz}</div><span>Geser PTZ</span></button>`:`<a class="qtile" href="/live.jpg?t=${Date.now()}${camQs}" download="cctv_snapshot.jpg" id="qa-snap"><div class="qi">${ICO.cam}</div><span>Simpan Foto</span></a>`}
         <button class="qtile" id="qa-pause">
@@ -1420,6 +1545,8 @@ function renderLive(){
     });
     const toggleFs=()=>{const b=$('live-box');if(document.fullscreenElement)document.exitFullscreen();else if(b.requestFullscreen)b.requestFullscreen()};
     $('hud-fs').onclick=toggleFs;
+    if($('hud-pip'))$('hud-pip').onclick=()=>{haptic(15);try{AndroidBridge.enterPiP()}catch{}};
+    attachZoom($('live-box'),im,$('live-zreset'));
     $('lov-retry').onclick=()=>{haptic(12);startLiveStream()};
     if($('lov-scan'))$('lov-scan').onclick=()=>{haptic(15);window.openTab('settings')};
     $('qa-pause').onclick=()=>{
@@ -1490,6 +1617,40 @@ function renderLive(){
   $('alert-callout').onclick=()=>{haptic(15);evSus=true;window.openTab('events')};
   if($('qa-events'))$('qa-events').onclick=()=>{haptic(12);window.openTab('events')};
   $('lac-ask').onclick=()=>{haptic(12);openAiDrawer('Berdasarkan kondisi kamera sekarang dan kejadian hari ini, apakah rumah aman?')};
+  if($('qa-plate'))$('qa-plate').onclick=async()=>{
+    haptic(18);
+    const btn=$('qa-plate'),lbl=btn.querySelector('span');
+    btn.disabled=true;lbl.textContent='Memindai...';
+    try{
+      const r=await apiFetch(`/api/plates/scan-live?camera_id=${encodeURIComponent(activeCamId)}`,{method:'POST'});
+      const d=await r.json();
+      if(!r.ok){toast(d.detail||'Scan plat gagal',true)}
+      else{
+        const res=d.result||{};
+        $('lac-prov').textContent='Scan Plat & Kendaraan Live';
+        $('lac-risk').textContent=res.has_vehicle?(res.plate_number?'TERBACA':'KENDARAAN'):'KOSONG';
+        $('lac-risk').className='risk-pill '+(res.plate_number?'normal':'waspada');
+        if(!res.has_vehicle){
+          $('lac-sum').textContent='Tidak ada mobil atau motor terlihat di frame kamera saat ini.';
+          $('lac-tags').innerHTML='';
+        }else{
+          const model=[res.vehicle_type,res.vehicle_brand,res.vehicle_model,res.vehicle_color].filter(Boolean).join(' ');
+          $('lac-sum').textContent=(model||'Kendaraan terdeteksi')+(res.notes?` — ${res.notes}`:'')+(d.saved?` · Tersimpan ke database plat (kunjungan ke-${d.saved.visit_count}).`:'');
+          const tgs=[];
+          if(res.plate_number)tgs.push(`<span class="plate-box" style="font-size:13px;padding:3px 9px">${esc(res.plate_number)}</span>`);
+          if(res.vehicle_type)tgs.push(`<span class="b">${esc(res.vehicle_type)}</span>`);
+          if(res.vehicle_brand||res.vehicle_model)tgs.push(`<span class="b">${esc([res.vehicle_brand,res.vehicle_model].filter(Boolean).join(' '))}</span>`);
+          if(res.vehicle_color)tgs.push(`<span class="b">${esc(res.vehicle_color)}</span>`);
+          tgs.push('<button type="button" class="mini pri" onclick="window.openTab(\'plates\')">Buka Ranking Plat →</button>');
+          $('lac-tags').innerHTML=tgs.join('');
+          if(d.saved)toast(`Plat ${d.saved.plate_number} (${model}) masuk database!`);
+        }
+        $('lac-ts').textContent='Dipindai pukul '+(d.checked_at||new Date().toLocaleTimeString('id-ID'));
+        $('live-ai-card').classList.add('show');
+      }
+    }catch(e){if(e.message!=='auth')toast('Gagal memindai plat live',true)}
+    btn.disabled=false;lbl.textContent='Scan Plat';
+  };
   $('qa-ai').onclick=async()=>{
     haptic(18);
     const btn=$('qa-ai'),lbl=btn.querySelector('span');
@@ -1564,7 +1725,9 @@ function eventCardHtml(e){
   if(e.est_height_cm)badges.push(`<span class="b">~${e.est_height_cm} cm</span>`);
   if(e.ai_age_range&&e.ai_age_range!=='Tidak jelas')badges.push(`<span class="b tap" data-filterq="${esc(e.ai_age_range)}">Usia: ${esc(e.ai_age_range)}</span>`);
   const aiBox=e.ai_summary?`<div class="ai-note">${esc(e.ai_summary)}</div>`:'';
+  const shareTxt=`${e.suspicious?'[MENCURIGAKAN] ':''}${e.label||'Aktivitas'} · ${fmtIso(e.detected_at)}${e.ai_summary?'\n'+e.ai_summary:''}${e.colors&&e.colors.length?'\nCiri: '+e.colors.join(', '):''}`;
   const clipBtn=e.clip_url?`<button class="mini pri" data-vid="${esc(e.clip_url)}" data-cap="${esc(fmtIso(e.detected_at))}" data-name="${esc(e.local_clip||'klip.mp4')}" data-ai="${esc(e.ai_summary||'')}">Putar Klip</button>`:'';
+  const shareBtn=`<button class="mini" data-share-t="${esc('CCTV Satpam: '+(e.label||'Kejadian'))}" data-share-b="${esc(shareTxt)}" data-share-u="${esc(e.photo_url||'')}">Bagikan</button>`;
   const dlBtn=e.photo_url?`<a class="mini" href="${esc(e.photo_url)}${e.photo_url.includes('?')?'&dl=1':'?dl=1'}" download="${esc(e.local_photo||'foto.jpg')}">Unduh</a>`:'';
   const delBtn=isAdmin?`<button class="mini bad" data-del-ev="${esc(e.uid)}">Hapus</button>`:'';
   return `<div class="c ${e.suspicious?'sus':''}">
@@ -1573,7 +1736,7 @@ function eventCardHtml(e){
       <div class="c-top"><div class="c-time">${esc(fmtIso(e.detected_at))}</div></div>
       ${badges.length?`<div class="badges">${badges.join('')}</div>`:''}
       ${aiBox}
-      <div class="c-btns">${clipBtn}${dlBtn}${delBtn}</div>
+      <div class="c-btns">${clipBtn}${shareBtn}${dlBtn}${delBtn}</div>
     </div></div>`;
 }
 
@@ -2093,25 +2256,47 @@ async function renderSettings(){
 
   let androidCard='';
   if(window.AndroidBridge){
-    let srvUrl='https://cctv1211.vercel.app',nMode='sus',nGranted=true;
+    let srvUrl='https://cctv1211.vercel.app',nMode='sus',nGranted=true,appVer='4.0',appCode=4;
+    let lockOn=false,lockAvail=false,awakeOn=true,pipAvail=false,autoPip=true;
     try{srvUrl=AndroidBridge.getServerUrl()||srvUrl}catch{}
     try{const nc=JSON.parse(AndroidBridge.getNotifConfig());nMode=nc.mode||'sus';nGranted=!!nc.granted}catch{}
+    try{if(AndroidBridge.getAppVersion)appVer=AndroidBridge.getAppVersion()||'4.0'}catch{}
+    try{if(AndroidBridge.getAppVersionCode)appCode=+AndroidBridge.getAppVersionCode()||4}catch{}
+    try{if(AndroidBridge.getAppLock)lockOn=!!AndroidBridge.getAppLock()}catch{}
+    try{if(AndroidBridge.isLockAvailable)lockAvail=!!AndroidBridge.isLockAvailable()}catch{}
+    try{if(AndroidBridge.getKeepScreenOn)awakeOn=!!AndroidBridge.getKeepScreenOn()}catch{}
+    try{if(AndroidBridge.isPiPSupported)pipAvail=!!AndroidBridge.isPiPSupported()}catch{}
+    try{if(AndroidBridge.getAutoPiP)autoPip=!!AndroidBridge.getAutoPiP()}catch{}
+    const v5Controls=appCode>=5?`
+      <div class="sw-row"><div><div class="sw-t">Kunci Aplikasi (Sidik Jari / PIN HP)</div><div class="sw-s">${lockAvail?'Minta verifikasi sidik jari/PIN saat membuka aplikasi':'Aktifkan kunci layar/PIN di Pengaturan HP terlebih dahulu'}</div></div>
+        <label class="switch"><input type="checkbox" id="ab-lock" ${lockOn?'checked':''}><span class="slider"></span></label></div>
+      <div class="sw-row"><div><div class="sw-t">Layar Tetap Menyala saat Live</div><div class="sw-s">Mencegah layar HP mati otomatis saat memantau kamera langsung</div></div>
+        <label class="switch"><input type="checkbox" id="ab-awake" ${awakeOn?'checked':''}><span class="slider"></span></label></div>
+      ${pipAvail?`<div class="sw-row"><div><div class="sw-t">Jendela Melayang (PiP) Otomatis</div><div class="sw-s">Kecilkan kamera jadi layar melayang saat menekan tombol Home</div></div>
+        <label class="switch"><input type="checkbox" id="ab-autopip" ${autoPip?'checked':''}><span class="slider"></span></label></div>`:''}`:`
+      <div class="diag-box" style="margin:8px 0">
+        <i class="sdot"></i>
+        <span>Anda masih memakai APK v${esc(appVer)}. <a href="/CCTV-Satpam.apk" download="CCTV-Satpam.apk" style="color:var(--ac);font-weight:700">Unduh APK v5.0 Pro</a> untuk Kunci Sidik Jari, PiP, &amp; Upload Foto Galeri!</span>
+      </div>`;
     androidCard=`
     <div class="panel">
-      <h2>${ICO.bell} Aplikasi Android &amp; Push Notifikasi</h2>
-      <p class="hint">Notifikasi berjalan otomatis di latar belakang dan muncul lengkap dengan foto tangkapan kamera.</p>
+      <h2>${ICO.bell} Aplikasi Android <span class="pill-sm ${appCode>=5?'ok':'warn'}" style="margin-left:auto">v${esc(appVer)}${appCode>=5?' Pro':''}</span></h2>
+      <p class="hint">Push notifikasi berjalan di latar belakang lengkap dengan foto kamera &amp; tombol aksi cepat.</p>
       <div class="diag-box ${nGranted?'ok':'bad'}">
         <i class="sdot ${nGranted?'ok':''}"></i>
         <span>${nGranted?'Izin notifikasi Android aktif':'Izin notifikasi belum aktif — ketuk tombol Izin di bawah'}</span>
       </div>
       <div class="fld"><label>Mode Pemicu Push Notifikasi</label>
         <div class="seg" id="nmode-seg" style="margin-bottom:4px">
-          <button type="button" data-nm="sus" class="${nMode==='sus'?'on':''}">Hanya Mencurigakan</button>
-          <button type="button" data-nm="person" class="${nMode==='person'?'on':''}">Semua Orang</button>
+          <button type="button" data-nm="sus" class="${nMode==='sus'?'on':''}">Mencurigakan</button>
+          <button type="button" data-nm="person" class="${nMode==='person'?'on':''}">Orang</button>
+          ${appCode>=5?`<button type="button" data-nm="all" class="${nMode==='all'?'on':''}">Semua (+Plat)</button>`:''}
         </div>
       </div>
+      ${v5Controls}
       <div class="actions" style="margin-top:10px">
         <button class="btn pri" type="button" id="ab-test">Tes Push Notifikasi</button>
+        ${pipAvail?`<button class="btn" type="button" id="ab-pip">${ICO.pip} Mode PiP</button>`:''}
         <button class="btn" type="button" id="ab-bat">Baterai (Anti-Mati)</button>
         <button class="btn" type="button" id="ab-notif">Izin Notifikasi</button>
       </div>
@@ -2130,8 +2315,14 @@ async function renderSettings(){
     document.querySelectorAll('#nmode-seg button').forEach(b=>b.onclick=()=>{
       haptic(12);
       document.querySelectorAll('#nmode-seg button').forEach(x=>x.classList.toggle('on',x===b));
-      try{AndroidBridge.setNotifMode(b.dataset.nm);toast(b.dataset.nm==='person'?'Notifikasi untuk semua orang & mencurigakan aktif!':'Notifikasi hanya untuk kejadian mencurigakan.')}catch{}
+      const m=b.dataset.nm;
+      const msg=m==='all'?'Notifikasi untuk semua aktivitas (orang, mobil/motor & plat) aktif!':(m==='person'?'Notifikasi untuk semua orang & mencurigakan aktif!':'Notifikasi hanya untuk kejadian mencurigakan & plat pantauan.');
+      try{AndroidBridge.setNotifMode(m);toast(msg)}catch{}
     });
+    if($('ab-lock'))$('ab-lock').onchange=()=>{haptic(15);const v=$('ab-lock').checked;try{AndroidBridge.setAppLock(v);toast(v?'Kunci Sidik Jari / PIN HP aktif!':'Kunci aplikasi dimatikan')}catch{}};
+    if($('ab-awake'))$('ab-awake').onchange=()=>{haptic(12);const v=$('ab-awake').checked;try{AndroidBridge.setKeepScreenOn(v);toast(v?'Layar tetap menyala saat Live':'Layar mengikuti timer HP')}catch{}};
+    if($('ab-autopip'))$('ab-autopip').onchange=()=>{haptic(12);const v=$('ab-autopip').checked;try{AndroidBridge.setAutoPiP(v);toast(v?'PiP otomatis saat tekan Home aktif':'PiP otomatis dimatikan')}catch{}};
+    if($('ab-pip'))$('ab-pip').onclick=()=>{haptic(15);window.openTab('live');setTimeout(()=>{try{AndroidBridge.enterPiP()}catch{}},250)};
     if($('ab-test'))$('ab-test').onclick=()=>{haptic(20);try{AndroidBridge.testNotification();toast('Tes notifikasi dikirim! Cek bar notifikasi HP.')}catch{}};
     if($('ab-bat'))$('ab-bat').onclick=()=>{try{AndroidBridge.openBatterySettings()}catch{}};
     if($('ab-notif'))$('ab-notif').onclick=()=>{try{AndroidBridge.openNotifSettings()}catch{}};
@@ -2340,6 +2531,7 @@ async function renderSettings(){
             <select id="gd-mode">
               <option value="suspicious" ${(gdRes.mode||'suspicious')==='suspicious'?'selected':''}>Kejadian Mencurigakan (Hemat)</option>
               <option value="all_clips" ${gdRes.mode==='all_clips'?'selected':''}>Semua Foto &amp; Klip Deteksi</option>
+              <option value="all_with_24h" ${gdRes.mode==='all_with_24h'?'selected':''}>Semua + Rekaman 24 Jam (Google One Besar · OAuth2)</option>
               <option value="off" ${gdRes.mode==='off'?'selected':''}>Nonaktif</option>
             </select>
           </div>
@@ -2904,6 +3096,7 @@ $('cm-ok').onclick=async()=>{
   b.disabled=false;
 };
 
+const lbZoom=attachZoom($('lb-zstage'),$('lbi'),$('lb-zreset'));
 $('v').onclick=e=>{
   const fq=e.target.closest('[data-filterq]');
   if(fq){
@@ -2912,37 +3105,51 @@ $('v').onclick=e=>{
     else{if($('q'))$('q').value=evQuery;loadList(false)}
     toast('Menyaring: '+evQuery);return;
   }
+  const sh=e.target.closest('[data-share-t]');
+  if(sh){
+    shareContent(sh.dataset.shareT,sh.dataset.shareB,sh.dataset.shareU||'');
+    return;
+  }
   const t=e.target.closest('[data-lb],[data-vid],[data-del-ev],[data-del]');
   if(!t)return;
   const aiNote=t.dataset.ai||'';
   const lb=t.dataset.lb;
   if(lb){
-    lbItem={url:lb,name:t.dataset.name,uid:t.dataset.ev||''};
+    lbItem={url:lb,name:t.dataset.name,uid:t.dataset.ev||'',cap:t.dataset.cap||'',ai:aiNote,isPhoto:true};
+    lbZoom.reset();
     $('lbv').pause();$('lbv').style.display='none';$('lbi').style.display='block';$('lbi').src=lb;
     $('lb-ai').textContent=aiNote;$('lb-ai').classList.toggle('show',!!aiNote);
     $('lb-cap').textContent=t.dataset.cap;$('lb-dl').href=lb+(lb.includes('?')?'&dl=1':'?dl=1');$('lb-dl').download=lbItem.name;
+    $('lb-gal').style.display=(window.AndroidBridge&&AndroidBridge.saveImageToGallery)?'':'none';
     $('lb-del').style.display=userRole==='viewer'?'none':'';$('lb').classList.add('open');return;
   }
   const vid=t.dataset.vid;
   if(vid){
-    lbItem={url:vid,name:t.dataset.name};
+    lbItem={url:vid,name:t.dataset.name,cap:t.dataset.cap||'',ai:aiNote,isPhoto:false};
+    lbZoom.reset();
     $('lbi').style.display='none';$('lbv').style.display='block';$('lbv').src=vid;
     $('lb-ai').textContent=aiNote;$('lb-ai').classList.toggle('show',!!aiNote);
     $('lb-cap').textContent=t.dataset.cap;$('lb-dl').href=vid+(vid.includes('?')?'&dl=1':'?dl=1');$('lb-dl').download=lbItem.name;
+    $('lb-gal').style.display='none';
     $('lb-del').style.display='none';$('lb').classList.add('open');return;
   }
   const delEv=t.dataset.delEv;if(delEv){askDelete({uid:delEv,label:'Kejadian '+delEv});return}
   const delName=t.dataset.del;if(delName)askDelete({kind:galKind,name:delName});
 };
-const closeLb=()=>{$('lb').classList.remove('open');$('lbv').pause();$('lbv').removeAttribute('src')};
+const closeLb=()=>{lbZoom.reset();$('lb').classList.remove('open');$('lbv').pause();$('lbv').removeAttribute('src')};
 $('lb-close').onclick=closeLb;$('lb').onclick=e=>{if(e.target===$('lb'))closeLb()};
+$('lb-share').onclick=()=>{if(lbItem)shareContent('CCTV Satpam · '+(lbItem.cap||'Bukti'),lbItem.ai||lbItem.cap||'Bukti kamera CCTV Satpam',lbItem.isPhoto?lbItem.url:'')};
+$('lb-gal').onclick=()=>{if(lbItem&&lbItem.isPhoto)saveToGallery(lbItem.url,lbItem.name)};
 $('lb-del').onclick=()=>{if(lbItem)askDelete(lbItem.uid?{uid:lbItem.uid,label:lbItem.name}:{kind:galKind,name:lbItem.name})};
 document.onkeydown=e=>{if(e.key==='Escape'){closeAi();closeLb();$('cm-cancel').click()}};
 
-/* ---------- NAVIGATION & ANDROID DEEP-LINK HOOKS ---------- */
+/* ---------- NAVIGATION, PiP, PULL-TO-REFRESH & ANDROID SHORTCUTS ---------- */
 function show(){
   clearTimeout(liveTimer);
   stopRtc();
+  if(window.AndroidBridge&&AndroidBridge.setLiveActive){
+    try{AndroidBridge.setLiveActive(tab==='live')}catch{}
+  }
   if(tab==='events')$('ev-badge').classList.remove('show');
   if(tab==='live')renderLive();
   else if(tab==='events'||tab==='galeri')renderListShell();
@@ -2951,10 +3158,15 @@ function show(){
   window.scrollTo({top:0,behavior:'instant'});
 }
 window.openTab=function(k){
+  if(k==='ai'){openAiDrawer();return}
+  if(k==='plates'){anSub='plates';k='analytics'}
   const btn=document.querySelector(`.nav-tabs button[data-k="${k}"]`);
   if(!btn)return;
   document.querySelectorAll('.nav-tabs button').forEach(x=>x.classList.remove('on'));
   btn.classList.add('on');tab=k;show();
+};
+window.onNativePiP=function(inPiP){
+  document.body.classList.toggle('pip-mode',!!inPiP);
 };
 window.handleBack=function(){
   if($('ai-modal').classList.contains('open')){closeAi();return true}
@@ -2967,5 +3179,48 @@ window.handleBack=function(){
 document.querySelectorAll('.nav-tabs button').forEach(b=>b.onclick=()=>{
   haptic(10);window.openTab(b.dataset.k);
 });
+
+// Pull-to-refresh ringan untuk layar HP
+(function(){
+  let py0=0,pulling=false,ready=false;
+  const pill=$('ptr-pill');
+  window.addEventListener('touchstart',e=>{
+    if(e.touches.length===1&&window.scrollY<=2&&!document.querySelector('.modal.open')&&!e.target.closest('.zoom-stage,.roi-wrap,.tl-track')){
+      py0=e.touches[0].clientY;pulling=true;ready=false;
+    }
+  },{passive:true});
+  window.addEventListener('touchmove',e=>{
+    if(!pulling||e.touches.length!==1)return;
+    const dy=e.touches[0].clientY-py0;
+    if(dy>42){
+      ready=dy>88;
+      pill.textContent=ready?'Lepaskan untuk menyegarkan':'Tarik ke bawah untuk segarkan';
+      pill.classList.add('show');
+    }else if(dy<10){pill.classList.remove('show');ready=false}
+  },{passive:true});
+  window.addEventListener('touchend',()=>{
+    if(pulling&&ready){
+      haptic(18);pill.textContent='Menyegarkan...';
+      loadStatus();show();
+      setTimeout(()=>pill.classList.remove('show'),550);
+    }else pill.classList.remove('show');
+    pulling=false;ready=false;
+  },{passive:true});
+})();
+
+// Cek otomatis jika user memakai APK versi lama (< v5.0)
+if($('upd-dismiss'))$('upd-dismiss').onclick=()=>{$('upd-banner').classList.remove('show');sessionStorage.setItem('cctv_upd_hide','1')};
+(function(){
+  if(!isApk||sessionStorage.getItem('cctv_upd_hide')==='1')return;
+  let curCode=4;
+  try{if(window.AndroidBridge&&AndroidBridge.getAppVersionCode)curCode=+AndroidBridge.getAppVersionCode()||4}catch{}
+  fetch('/api/app-version').then(r=>r.json()).then(v=>{
+    if(v&&v.version_code&&curCode<v.version_code){
+      $('upd-txt').innerHTML=`Pembaruan Aplikasi Android <b>v${esc(v.version)} Pro</b> tersedia (PiP melayang, Kunci Sidik Jari, Zoom 2.5×, Upload Foto Wajah &amp; Share)!`;
+      $('upd-banner').classList.add('show');
+    }
+  }).catch(()=>{});
+})();
+
 loadStatus();setInterval(loadStatus,10000);show();
 </script></body></html>"""

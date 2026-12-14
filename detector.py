@@ -182,7 +182,7 @@ def sync_worker():
                     pfile = DATA / "foto" / ev_kw["local_photo"]
                     if r2_backup.is_configured() and (C.R2_BACKUP_MODE == "all_clips" or ev_kw.get("suspicious")):
                         r2_backup.backup_file(pfile, f"photos/{ev_kw['local_photo']}", "image/jpeg")
-                    if gdrive_backup.is_configured() and (C.GDRIVE_BACKUP_MODE == "all_clips" or ev_kw.get("suspicious")):
+                    if gdrive_backup.is_configured() and (C.GDRIVE_BACKUP_MODE in ("all_clips", "all_with_24h") or ev_kw.get("suspicious")):
                         gdrive_backup.backup_file(pfile, "photos", "image/jpeg")
             elif kind == "clip":
                 uid, clip_name = job[1], job[2]
@@ -191,7 +191,7 @@ def sync_worker():
                 cfile = DATA / "klip" / clip_name
                 if r2_backup.is_configured() and (C.R2_BACKUP_MODE == "all_clips" or is_sus):
                     r2_backup.backup_file(cfile, f"clips/{clip_name}", "video/mp4")
-                if gdrive_backup.is_configured() and (C.GDRIVE_BACKUP_MODE == "all_clips" or is_sus):
+                if gdrive_backup.is_configured() and (C.GDRIVE_BACKUP_MODE in ("all_clips", "all_with_24h") or is_sus):
                     gdrive_backup.backup_file(cfile, "clips", "video/mp4")
             elif kind == "ai":
                 _, uid, summary, age_range = job
