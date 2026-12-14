@@ -912,7 +912,8 @@ function updateLiveTelemetry(){
     $('t-ret').textContent=`Dari ${s.disk_total_gb} GB · Retensi ${s.retensi_hari} hari`;
     const sb=s.supabase||{};
     $('t-net').textContent=isVercel?(tunnelActive?'Tunnel Aktif':'Cloud Only'):(tunnelActive?'Lokal + Tunnel':'Wi-Fi Lokal');
-    $('t-ai').textContent=`DB: ${sb.schema_ready?'Aktif':'Perlu SQL'} · AI: ${s.gemini_on?'Gemini ON':'Lokal'}`+(s.tailscale_ip?` · TS: ${s.tailscale_ip}`:'');
+    const aiTxt=s.ai_label&&s.ai_label!=='Off'?`${s.ai_label} ON`:(s.gemini_on?'AI ON':'Lokal');
+    $('t-ai').textContent=`DB: ${sb.schema_ready?'Aktif':'Perlu SQL'} · AI: ${aiTxt}`+(s.tailscale_ip?` · TS: ${s.tailscale_ip}`:'');
     const qa=$('qa-alarm');
     if(qa){
       qa.classList.toggle('danger-on',!!s.instant_alarm);
@@ -1419,10 +1420,12 @@ async function renderSettings(){
         </div>
         <div class="row2">
           <div class="fld"><label>Batas Berlama-lama (detik)</label><input id="s-loiter" type="number" min="3" value="${cfg.loiter_seconds}"></div>
-          <div class="fld"><label>AI Gemini Vision</label>
+          <div class="fld"><label>AI Vision Analisis Foto</label>
             <select id="s-gem">
-              <option value="gemini-3.5-flash-lite" ${cfg.gemini_model==='gemini-3.5-flash-lite'?'selected':''}>Aktif (Cepat &amp; Hemat)</option>
-              <option value="gemini-3.8-flash" ${cfg.gemini_model==='gemini-3.8-flash'?'selected':''}>Aktif (Lebih Detail)</option>
+              <option value="deepseek-hemat:fast" ${cfg.gemini_model==='deepseek-hemat:fast'?'selected':''}>DeepSeek Hemat Cepat (Rekomendasi)</option>
+              <option value="deepseek-hemat:flash" ${cfg.gemini_model==='deepseek-hemat:flash'?'selected':''}>DeepSeek Hemat Detail</option>
+              <option value="gemini-3.5-flash-lite" ${cfg.gemini_model==='gemini-3.5-flash-lite'?'selected':''}>Gemini 3.5 Flash-Lite</option>
+              <option value="gemini-3.8-flash" ${cfg.gemini_model==='gemini-3.8-flash'?'selected':''}>Gemini 3.8 Flash (Detail)</option>
               <option value="off" ${!cfg.gemini_enabled?'selected':''}>Nonaktif</option>
             </select>
           </div>

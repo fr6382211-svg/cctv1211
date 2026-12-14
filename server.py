@@ -443,7 +443,8 @@ def status(request: Request, user: dict = Depends(require_auth)):
             "isi": {"foto": {"n": ev_head["total"], "gb": 0}, "klip": {"n": 0, "gb": 0}, "rekaman": {"n": 0, "gb": 0}},
             "user_email": user.get("email", ""),
             "supabase": sb,
-            "gemini_on": bool(C.GEMINI_API_KEY and C.GEMINI_MODEL),
+            "gemini_on": C.has_ai_vision(),
+            "ai_label": C.active_ai_label(),
             "tailscale_ip": "",
             "web_port": C.WEB_PORT,
             "camera_diag": {"ok": online and bool(cam.get("stream_ok")), "message": "Tunnel laptop rumah sedang offline"},
@@ -474,7 +475,8 @@ def status(request: Request, user: dict = Depends(require_auth)):
         "isi": storage_stats(),
         "user_email": user.get("email", ""),
         "supabase": sb,
-        "gemini_on": bool(C.GEMINI_API_KEY and C.GEMINI_MODEL),
+        "gemini_on": C.has_ai_vision(),
+        "ai_label": C.active_ai_label(),
         "tailscale_ip": _cached_tailscale_ip(now),
         "web_port": C.WEB_PORT,
         "camera_diag": diag,
@@ -824,6 +826,14 @@ def get_settings(user: dict = Depends(require_auth)):
         cloud_cfg, _ = supa.get_cloud_settings()
         if cloud_cfg:
             C.update_env({k: str(v) for k, v in cloud_cfg.items()})
+    active_model = ""
+    if C.AI_PROVIDER != "off":
+        if C.AI_PROVIDER == "deepseek" or (C.AI_PROVIDER == "auto" and C.has_deepseek()):
+            active_model = C.DEEPSEEK_MODEL
+        elif C.has_gemini():
+            active_model = C.GEMINI_MODEL
+        else:
+            active_model = C.DEEPSEEK_MODEL or C.GEMINI_MODEL
     return {
         "detect_classes": list(C.DETECT_CLASSES),
         "roi": list(C.ROI),
@@ -833,8 +843,10 @@ def get_settings(user: dict = Depends(require_auth)):
         "suspicious_end": C.SUSPICIOUS_END,
         "loiter_seconds": C.LOITER_SECONDS,
         "instant_alarm": C.INSTANT_ALARM,
-        "gemini_enabled": bool(C.GEMINI_API_KEY and C.GEMINI_MODEL),
-        "gemini_model": C.GEMINI_MODEL or "gemini-3.5-flash-lite",
+        "gemini_enabled": C.AI_PROVIDER != "off" and bool(active_model),
+        "gemini_model": active_model or "deepseek-hemat:fast",
+        "ai_provider": C.AI_PROVIDER,
+        "ai_label": C.active_ai_label(),
         "retention_days": C.RETENTION_DAYS,
         "min_free_gb": C.MIN_FREE_GB,
         "telegram_token": C.TG_TOKEN,
@@ -852,6 +864,14 @@ def save_settings(req: SettingsReq, user: dict = Depends(require_auth)):
                   if req.danger_roi and len(req.danger_roi) == 4 else "")
     height_str = (",".join(f"{float(v):.4f}" for v in req.height_ref[:4]) + f",{int(req.height_ref[4])}"
                   if req.height_ref and len(req.height_ref) == 5 else "")
+    sel_ai = req.gemini_model.strip()
+    if not sel_ai or sel_ai == "off":
+        ai_updates = {"AI_PROVIDER": "off"}
+    elif sel_ai.startswith("deepseek"):
+        ai_updates = {"AI_PROVIDER": "auto", "DEEPSEEK_MODEL": sel_ai}
+    else:
+        ai_updates = {"AI_PROVIDER": "gemini", "GEMINI_MODEL": sel_ai}
+
     updates = {
         "DETECT_CLASSES": ",".join(valid_cats),
         "ROI": roi_str,
@@ -861,7 +881,7 @@ def save_settings(req: SettingsReq, user: dict = Depends(require_auth)):
         "SUSPICIOUS_END": req.suspicious_end,
         "LOITER_SECONDS": str(max(3.0, float(req.loiter_seconds))),
         "INSTANT_ALARM": "1" if req.instant_alarm else "0",
-        "GEMINI_MODEL": req.gemini_model.strip(),
+        **ai_updates,
         "RETENTION_DAYS": str(max(1, int(req.retention_days))),
         "MIN_FREE_GB": str(max(0.5, float(req.min_free_gb))),
         "TELEGRAM_TOKEN": req.telegram_token.strip(),

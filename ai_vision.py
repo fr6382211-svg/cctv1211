@@ -163,9 +163,88 @@ def estimate_height_cm(bbox_norm: tuple[float, float, float, float], height_ref:
     return cm if 80 <= cm <= 220 else None
 
 
+def _parse_json_reply(raw: str) -> dict | None:
+    s = (raw or "").strip()
+    if not s:
+        return None
+    if s.startswith("```"):
+        lines = s.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        s = "\n".join(lines).strip()
+    try:
+        data = json.loads(s)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        m_start, m_end = s.find("{"), s.rfind("}")
+        if m_start >= 0 and m_end > m_start:
+            try:
+                data = json.loads(s[m_start:m_end + 1])
+                return data if isinstance(data, dict) else None
+            except Exception:
+                pass
+    return None
+
+
+def analyze_with_deepseek(jpg_bytes: bytes, context_note: str) -> dict | None:
+    """Analisis foto kejadian CCTV menggunakan DeepSeek Vision (endpoint OpenAI-compatible)."""
+    if not (C.has_deepseek() and jpg_bytes):
+        return None
+    try:
+        import urllib.error
+        import urllib.request
+        b64 = base64.b64encode(jpg_bytes).decode("utf-8")
+        prompt = (
+            "Anda adalah asisten keamanan CCTV rumah. Analisis gambar CCTV ini secara singkat dan objektif dalam bahasa Indonesia. "
+            f"Konteks detektor lokal: {context_note}. "
+            "Jika wajah tidak jelas/buram/mode malam IR, tulis 'Tidak jelas' pada age_range dan jangan mengarang. "
+            'Balas HANYA JSON valid dengan kunci: "summary" (1-2 kalimat), "clothing_desc" (warna/jenis pakaian atau "-"), '
+            '"vehicle_desc" (jenis/warna kendaraan atau "-"), "age_range" (perkiraan usia atau "Tidak jelas"), '
+            '"risk_level" ("normal" / "waspada" / "mencurigakan").'
+        )
+        is_fast = C.DEEPSEEK_MODEL.endswith(":fast")
+        payload = {
+            "model": C.DEEPSEEK_MODEL,
+            "max_tokens": 350 if is_fast else 750,
+            "response_format": {"type": "json_object"},
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "low" if is_fast else "high"}},
+                ],
+            }],
+        }
+        if is_fast:
+            payload["thinking"] = {"type": "disabled"}
+        req = urllib.request.Request(
+            f"{C.DEEPSEEK_BASE_URL}/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {C.DEEPSEEK_API_KEY}",
+                "Content-Type": "application/json",
+                "User-Agent": "CCTVSatpam/4.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30.0) as resp:
+                body = json.loads(resp.read().decode("utf-8", "ignore"))
+        except urllib.error.HTTPError as e:
+            print(f"[ai] deepseek HTTP {e.code}: {e.read().decode('utf-8', 'ignore')[:160]}", flush=True)
+            return None
+        msg = (body.get("choices") or [{}])[0].get("message") or {}
+        return _parse_json_reply(msg.get("content") or "")
+    except Exception as e:
+        print("[ai] deepseek vision gagal:", e, flush=True)
+        return None
+
+
 def analyze_with_gemini(jpg_bytes: bytes, context_note: str) -> dict | None:
     """Analisis foto kejadian penting menggunakan Gemini Interactions API (google-genai)."""
-    if not (C.GEMINI_API_KEY and jpg_bytes):
+    if not (C.has_gemini() and jpg_bytes):
         return None
     try:
         from google import genai
@@ -191,17 +270,25 @@ def analyze_with_gemini(jpg_bytes: bytes, context_note: str) -> dict | None:
             },
             store=False,
         )
-        raw = (interaction.output_text or "").strip()
-        if not raw:
-            return None
-        if raw.startswith("```"):
-            lines = raw.splitlines()
-            if lines and lines[0].startswith("```"):
-                lines = lines[1:]
-            if lines and lines[-1].strip() == "```":
-                lines = lines[:-1]
-            raw = "\n".join(lines).strip()
-        return json.loads(raw)
+        return _parse_json_reply(interaction.output_text or "")
     except Exception as e:
-        print("gemini vision gagal:", e, flush=True)
+        print("[ai] gemini vision gagal:", e, flush=True)
         return None
+
+
+def analyze_event_photo(jpg_bytes: bytes, context_note: str) -> dict | None:
+    """Router AI Vision otomatis: pakai DeepSeek (prioritas bila aktif) atau Gemini dengan fallback otomatis."""
+    if not jpg_bytes or C.AI_PROVIDER == "off":
+        return None
+    if C.AI_PROVIDER == "deepseek":
+        return analyze_with_deepseek(jpg_bytes, context_note)
+    if C.AI_PROVIDER == "gemini":
+        return analyze_with_gemini(jpg_bytes, context_note)
+    # Mode auto: utamakan DeepSeek Hemat bila dikonfigurasi, fallback ke Gemini jika gagal
+    if C.has_deepseek():
+        res = analyze_with_deepseek(jpg_bytes, context_note)
+        if res:
+            return res
+    if C.has_gemini():
+        return analyze_with_gemini(jpg_bytes, context_note)
+    return None

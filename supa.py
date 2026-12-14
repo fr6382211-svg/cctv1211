@@ -769,6 +769,7 @@ def pull_cloud_settings() -> bool:
     allowed_keys = {
         "DETECT_CLASSES", "ROI", "DANGER_ROI", "HEIGHT_REF",
         "SUSPICIOUS_START", "SUSPICIOUS_END", "LOITER_SECONDS",
+        "AI_PROVIDER", "DEEPSEEK_MODEL",
         "GEMINI_MODEL", "RETENTION_DAYS", "MIN_FREE_GB",
         "TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID", "INSTANT_ALARM",
     }

@@ -168,6 +168,14 @@ def reload_settings():
     GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     GEMINI_COOLDOWN = max(5.0, _f("GEMINI_COOLDOWN", 45))
 
+    global AI_PROVIDER, DEEPSEEK_API_KEY, DEEPSEEK_BASE_URL, DEEPSEEK_MODEL
+    prov = os.getenv("AI_PROVIDER", "auto").strip().lower()
+    AI_PROVIDER = prov if prov in ("auto", "deepseek", "gemini", "off") else "auto"
+    DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip()
+    DEEPSEEK_BASE_URL = (os.getenv("DEEPSEEK_BASE_URL", "https://tokenai.lingkarmaya.id/v1").strip().rstrip("/")
+                         or "https://tokenai.lingkarmaya.id/v1")
+    DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-hemat:fast").strip() or "deepseek-hemat:fast"
+
     global ENABLE_TUNNEL, CLOUDFLARE_TUNNEL_TOKEN, PUBLIC_TUNNEL_URL, INSTANT_ALARM, RTSP_TRANSPORT
     ENABLE_TUNNEL = os.getenv("ENABLE_TUNNEL", "1").strip().lower() not in ("0", "false", "off")
     CLOUDFLARE_TUNNEL_TOKEN = os.getenv("CLOUDFLARE_TUNNEL_TOKEN", "").strip()
@@ -183,12 +191,48 @@ def reload_settings():
             pass
 
 
+AI_PROVIDER = "auto"
+DEEPSEEK_API_KEY = ""
+DEEPSEEK_BASE_URL = "https://tokenai.lingkarmaya.id/v1"
+DEEPSEEK_MODEL = "deepseek-hemat:fast"
 ENABLE_TUNNEL = True
 CLOUDFLARE_TUNNEL_TOKEN = ""
 PUBLIC_TUNNEL_URL = ""
 INSTANT_ALARM = False
 RTSP_TRANSPORT = "auto"
 reload_settings()
+
+
+def has_deepseek() -> bool:
+    return bool(DEEPSEEK_API_KEY and DEEPSEEK_BASE_URL and DEEPSEEK_MODEL)
+
+
+def has_gemini() -> bool:
+    return bool(GEMINI_API_KEY and GEMINI_MODEL)
+
+
+def has_ai_vision() -> bool:
+    if AI_PROVIDER == "off":
+        return False
+    if AI_PROVIDER == "deepseek":
+        return has_deepseek()
+    if AI_PROVIDER == "gemini":
+        return has_gemini()
+    return has_deepseek() or has_gemini()
+
+
+def active_ai_label() -> str:
+    if AI_PROVIDER == "off":
+        return "Off"
+    if AI_PROVIDER == "deepseek" and has_deepseek():
+        return "DeepSeek"
+    if AI_PROVIDER == "gemini" and has_gemini():
+        return "Gemini"
+    if has_deepseek():
+        return "DeepSeek"
+    if has_gemini():
+        return "Gemini"
+    return "Off"
 
 
 def has_supabase() -> bool:

@@ -176,7 +176,7 @@ def ai_worker():
     while True:
         uid, jpg_bytes, context_note = _ai_q.get()
         try:
-            res = ai.analyze_with_gemini(jpg_bytes, context_note)
+            res = ai.analyze_event_photo(jpg_bytes, context_note)
             if res:
                 parts = [res.get("summary", "").strip()]
                 if res.get("clothing_desc") and res["clothing_desc"] != "-":
@@ -346,7 +346,7 @@ def detect_loop(model):
                     S["person_time"] = now
                     S["person_uid"] = uid
 
-            if C.GEMINI_API_KEY and (any_suspicious or (has_person and now - last_gemini > C.GEMINI_COOLDOWN)):
+            if C.has_ai_vision() and (any_suspicious or (has_person and now - last_gemini > C.GEMINI_COOLDOWN)):
                 if not any_suspicious or (now - last_gemini > 15.0):
                     last_gemini = now
                     gw = min(1024, src_full.shape[1])
