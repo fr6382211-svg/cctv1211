@@ -728,9 +728,57 @@ input[type=date].date-in{
 .ibtn.ai-btn{background:linear-gradient(135deg,rgba(59,130,246,.18),rgba(99,102,241,.22));border-color:rgba(99,102,241,.45);color:var(--ac)}
 .lb-ai{font-size:12.5px;color:var(--tx);background:var(--surf);padding:8px 14px;border-top:1px solid var(--line);display:none}
 .lb-ai.show{display:block}
+/* Fase 2, 3, 4: Multi-Kamera, WebRTC/MJPEG, PTZ, Timeline 24J, Wajah Keluarga, Otomasi, Role */
+.role-tag{
+  display:none;padding:2px 7px;border-radius:999px;font-size:10px;font-weight:800;
+  background:rgba(14,165,233,.16);color:var(--sky);border:1px solid rgba(14,165,233,.4);letter-spacing:.35px;
+}
+.role-tag.on{display:inline-flex}
+.cam-bar{display:flex;align-items:center;gap:7px;overflow-x:auto;margin-bottom:10px;padding-bottom:2px;scrollbar-width:none}
+.cam-bar::-webkit-scrollbar{display:none}
+.cam-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px;background:#04060a}
+.cam-cell{position:relative;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:#0c121e;border:1px solid var(--line);cursor:pointer}
+.cam-cell img{width:100%;height:100%;object-fit:cover;display:block}
+.cam-cell .cam-cap{position:absolute;left:8px;bottom:8px;padding:3px 8px;border-radius:8px;background:rgba(7,10,15,.78);color:#fff;font-size:11px;font-weight:700}
+.live-box video{width:100%;height:100%;object-fit:contain;display:none;background:#000}
+.mode-pills{display:inline-flex;gap:3px;padding:3px;border-radius:10px;background:var(--surf);border:1px solid var(--line)}
+.mode-pills button{border:0;background:transparent;color:var(--mut);padding:4px 9px;border-radius:7px;font-size:11px;font-weight:700;cursor:pointer;transition:.14s}
+.mode-pills button.on{background:var(--ac);color:#fff}
+.ptz-card{display:none;margin-top:12px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px 16px;box-shadow:var(--sh)}
+.ptz-card.show{display:block}
+.ptz-layout{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.ptz-pad{display:grid;grid-template-columns:repeat(3,44px);gap:6px}
+.ptz-btn{width:44px;height:44px;border-radius:12px;border:1px solid var(--line2);background:var(--surf);color:var(--tx);display:grid;place-items:center;cursor:pointer;font-size:15px;font-weight:800;transition:.12s}
+.ptz-btn:hover{border-color:var(--ac);background:var(--surf2)}
+.ptz-btn:active{transform:scale(.92);background:var(--ac);color:#fff}
+.ptz-btn.stop{background:rgba(239,68,68,.14);border-color:rgba(239,68,68,.4);color:var(--bad)}
+.ptz-zoom{display:flex;flex-direction:column;gap:6px}
+.ptz-presets{flex:1;min-width:180px}
+/* Timeline 24 Jam */
+.tl-card{background:var(--card);border:1px solid var(--line);border-radius:20px;overflow:hidden;box-shadow:var(--sh);margin-bottom:14px}
+.tl-player{position:relative;aspect-ratio:16/9;background:#04060a;display:grid;place-items:center}
+.tl-player video{width:100%;height:100%;object-fit:contain;display:block;background:#000}
+.tl-ctrl{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:11px 14px;border-top:1px solid var(--line);background:var(--bg2)}
+.tl-wrap{padding:12px 14px 16px;border-top:1px solid var(--line)}
+.tl-track{position:relative;height:48px;border-radius:12px;background:var(--surf);border:1px solid var(--line);cursor:pointer;overflow:hidden;user-select:none;touch-action:none}
+.tl-seg{position:absolute;top:10px;bottom:10px;background:linear-gradient(180deg,rgba(59,130,246,.72),rgba(99,102,241,.55));border-radius:4px;min-width:2px}
+.tl-seg.active{background:linear-gradient(180deg,#10b981,#059669);box-shadow:0 0 8px rgba(16,185,129,.45)}
+.tl-pin{position:absolute;top:4px;width:6px;height:6px;border-radius:50%;background:var(--ok);transform:translateX(-50%);pointer-events:auto;cursor:pointer;z-index:2}
+.tl-pin.sus{background:var(--bad);width:8px;height:8px;top:3px;box-shadow:0 0 0 2px rgba(239,68,68,.35)}
+.tl-head{position:absolute;top:0;bottom:0;width:2px;background:#fff;box-shadow:0 0 6px #fff;z-index:3;pointer-events:none}
+.tl-ticks{display:flex;justify-content:space-between;font-size:10.5px;color:var(--mut);font-weight:700;margin-top:5px;font-variant-numeric:tabular-nums}
+/* Face Cards & Automation Rules */
+.face-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;margin:10px 0}
+.face-card{background:var(--surf);border:1px solid var(--line);border-radius:14px;padding:10px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:6px}
+.face-card img{width:64px;height:64px;border-radius:50%;object-fit:cover;border:2px solid var(--ac);background:#04060a}
+.face-card b{font-size:12.5px;display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.face-card span{font-size:11px;color:var(--mut)}
+.rule-card{padding:12px;border-radius:14px;background:var(--surf);border:1px solid var(--line);margin-bottom:10px}
+.rule-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
 @media(max-width:780px){
   .ai-sheet{width:100%;max-height:90dvh;border-radius:22px 22px 0 0;border-width:1px 0 0}
   .ai-form input{font-size:16px}
+  .cam-grid{grid-template-columns:1fr}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style></head><body>
@@ -744,6 +792,7 @@ input[type=date].date-in{
       <div class="brand-row">
         <h1>CCTV Satpam</h1>
         <span class="siaga-tag" id="siaga-tag">SIAGA</span>
+        <span class="role-tag" id="role-tag">KELUARGA</span>
       </div>
       <div class="sub-line"><i class="sdot" id="hdr-dot"></i><span id="sub-hdr">Menghubungkan...</span></div>
     </div>
@@ -865,9 +914,11 @@ const $=i=>document.getElementById(i);
 const isApk=navigator.userAgent.includes('CCTVSatpamAndroid')||!!window.AndroidBridge;
 if(isApk)$('apk-btn').style.display='none';
 
-let tab='live',galKind='rekaman',offset=0,livePaused=false,liveTimer=null,pendingDel=null,lbItem=null,toastTimer=null;
+let tab='live',galKind='rekaman',offset=0,livePaused=false,liveTimer=null,gridTimer=null,pendingDel=null,lbItem=null,toastTimer=null;
 let evCat='',evSus=false,evQuery='',qTimer=null,curDate='',curDateChip='all',anDays=7;
-let curCfg=null,lastStatus=null,isVercel=false,tunnelActive=false;
+let curCfg=null,lastStatus=null,isVercel=false,tunnelActive=false,userRole='admin';
+let cameras=[],activeCamId='',gridView=false,liveMode=localStorage.getItem('cctv_live_mode')||'snapshot',rtcPc=null,ptzOpen=false,webrtcReady=false;
+let tlMode=true;
 let sirenOn=localStorage.getItem('cctv_siren')==='1',audioCtx=null,lastSusUid=null;
 
 const ICO={
@@ -883,6 +934,10 @@ const ICO={
   bell:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>',
   spark:'<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"/></svg>',
   plug:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>',
+  ptz:'<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="5 9 2 12 5 15"/><polyline points="9 5 12 2 15 5"/><polyline points="15 19 12 22 9 19"/><polyline points="19 9 22 12 19 15"/><line x1="2" y1="12" x2="22" y2="12"/><line x1="12" y1="2" x2="12" y2="22"/></svg>',
+  users:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+  cloud:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>',
+  bolt:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
   chev:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>',
 };
 
@@ -895,6 +950,8 @@ function toast(msg,isBad=false){
 }
 function localDateStr(daysAgo=0){const dt=new Date(Date.now()-daysAgo*86400000);return `${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,'0')}-${String(dt.getDate()).padStart(2,'0')}`}
 function fmtIso(s){try{return new Date(s).toLocaleString('id-ID',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit'})}catch{return s||'-'}}
+function fmtSec(sec){const s=Math.max(0,Math.floor(sec||0));const h=Math.floor(s/3600),m=Math.floor((s%3600)/60),ss=s%60;return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(ss).padStart(2,'0')}`}
+function stopRtc(){if(rtcPc){try{rtcPc.close()}catch{}rtcPc=null}clearTimeout(gridTimer)}
 
 function ensureAudio(){
   const AC=window.AudioContext||window.webkitAudioContext;
@@ -964,9 +1021,9 @@ $('copy-sql').onclick=async()=>{
 function updateLiveTelemetry(){
   const s=lastStatus;
   if(!s)return;
-  // Header status
   const hd=$('hdr-dot'),sh=$('sub-hdr');
   $('siaga-tag').classList.toggle('on',!!s.instant_alarm);
+  $('role-tag').classList.toggle('on',userRole==='viewer');
   if(s.stream){
     hd.className='sdot ok';
     sh.textContent=(isVercel&&tunnelActive?'Terhubung · Tunnel Cepat':!isVercel?'Terhubung · Lokal':'Mode Cloud')+(s.fps?` · ${Math.round(s.fps)} FPS`:'');
@@ -978,7 +1035,6 @@ function updateLiveTelemetry(){
     sh.textContent=isVercel?'Mode Cloud (Laptop Offline)':'Menunggu Kamera...';
   }
 
-  // Update Live tab widgets if currently on Live tab
   if(tab!=='live')return;
   const dCam=$('d-cam'),dRec=$('d-rec'),dDet=$('d-det');
   if(dCam){
@@ -1020,13 +1076,21 @@ function updateLiveTelemetry(){
 async function loadStatus(){
   try{
     const s=await(await apiFetch('/api/status')).json();
+    const prevCamCount=cameras.length;
     lastStatus=s;
     isVercel=!!s.is_vercel;
     tunnelActive=!!s.tunnel_active;
+    userRole=s.user_role||'admin';
+    webrtcReady=!!s.webrtc_ready;
+    if(Array.isArray(s.cameras)&&s.cameras.length){
+      cameras=s.cameras.filter(c=>c.enabled!==false);
+      if(!activeCamId||!cameras.some(c=>c.id===activeCamId))activeCamId=cameras[0].id;
+    }
     const sb=s.supabase||{};
     $('sql-banner').classList.toggle('show',!!(sb.configured&&!sb.schema_ready));
     if(sb.sql_editor_url)$('open-sql').href=sb.sql_editor_url;
     updateLiveTelemetry();
+    if(tab==='live'&&cameras.length!==prevCamCount&&cameras.length>1)renderLive();
 
     const ls=s.latest_suspicious;
     if(ls&&ls.uid){
@@ -1051,56 +1115,110 @@ async function loadStatus(){
   }
 }
 
-/* ---------- TAB 1: LIVE COMMAND CENTER ---------- */
+/* ---------- TAB 1: LIVE COMMAND CENTER (WebRTC + MJPEG + Snapshot + PTZ + Multi-Kamera) ---------- */
 function renderLive(){
   clearTimeout(liveTimer);
+  stopRtc();
+  const isAdmin=userRole!=='viewer';
+  const camQs=activeCamId?`&camera_id=${encodeURIComponent(activeCamId)}`:'';
+  const camBarHtml=cameras.length>1?`
+    <div class="cam-bar" id="cam-bar">
+      ${cameras.map(c=>`<button type="button" class="chip ${!gridView&&activeCamId===c.id?'on':''}" data-cam="${esc(c.id)}">${esc(c.name)}</button>`).join('')}
+      <button type="button" class="chip ${gridView?'on':''}" id="btn-grid22">Grid 2×2 (${cameras.length})</button>
+    </div>`:'';
+
+  const stageBody=gridView&&cameras.length>1?`
+    <div class="cam-grid" id="cam-grid">
+      ${cameras.slice(0,4).map(c=>`
+        <div class="cam-cell" data-focuscam="${esc(c.id)}">
+          <img data-gcam="${esc(c.id)}" src="/live.jpg?camera_id=${encodeURIComponent(c.id)}&t=${Date.now()}" alt="${esc(c.name)}">
+          <span class="cam-cap">${esc(c.name)}</span>
+        </div>`).join('')}
+    </div>`:`
+    <div class="live-box" id="live-box">
+      <video id="live-vid" autoplay playsinline muted></video>
+      <img id="live" alt="Siaran langsung CCTV" style="display:none">
+      <div class="live-overlay show" id="live-ov">
+        <div style="width:48px;height:48px;border-radius:15px;background:rgba(59,130,246,.16);color:var(--ac);display:grid;place-items:center">${ICO.cam}</div>
+        <h3 id="lov-title">Menghubungkan ke Kamera...</h3>
+        <p id="lov-msg">Mengambil gambar langsung dari kamera rumah.</p>
+        <div class="actions" style="margin-top:4px">
+          ${isAdmin?`<button class="btn pri" id="lov-scan">${ICO.wifi} Pindai Kamera</button>`:''}
+          <button class="btn" id="lov-retry">Muat Ulang</button>
+        </div>
+      </div>
+      <div class="live-hud-top">
+        <div class="live-badge off" id="lbadge"><i></i><span id="lstate">MEMUAT</span></div>
+        <div style="display:flex;gap:6px;align-items:center">
+          <span class="live-badge" id="cam-host-pill" style="font-weight:700;display:none"></span>
+          <button class="hud-btn" id="hud-fs" title="Layar penuh">${ICO.fs}</button>
+        </div>
+      </div>
+    </div>`;
+
   $('v').innerHTML=`
   <div class="live-shell">
     <div>
+      ${camBarHtml}
       <div class="live-stage">
-        <div class="live-box" id="live-box">
-          <img id="live" alt="Siaran langsung CCTV" style="display:none">
-          <div class="live-overlay show" id="live-ov">
-            <div style="width:48px;height:48px;border-radius:15px;background:rgba(59,130,246,.16);color:var(--ac);display:grid;place-items:center">${ICO.cam}</div>
-            <h3 id="lov-title">Menghubungkan ke Kamera...</h3>
-            <p id="lov-msg">Mengambil gambar langsung dari kamera rumah.</p>
-            <div class="actions" style="margin-top:4px">
-              <button class="btn pri" id="lov-scan">${ICO.wifi} Pindai Kamera</button>
-              <button class="btn" id="lov-retry">Muat Ulang</button>
-            </div>
-          </div>
-          <div class="live-hud-top">
-            <div class="live-badge off" id="lbadge"><i></i><span id="lstate">MEMUAT</span></div>
-            <div style="display:flex;gap:6px;align-items:center">
-              <span class="live-badge" id="cam-host-pill" style="font-weight:700;display:none"></span>
-              <button class="hud-btn" id="hud-fs" title="Layar penuh">${ICO.fs}</button>
-            </div>
-          </div>
-        </div>
+        ${stageBody}
         <div class="live-meta-bar">
-          <span id="lmeta">Menunggu frame pertama...</span>
-          <span id="lclock" style="font-variant-numeric:tabular-nums;font-weight:700"></span>
+          <span id="lmeta" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Menunggu frame...</span>
+          <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+            ${gridView?'':`<div class="mode-pills" id="mode-pills" title="Mode streaming video">
+              <button type="button" data-lm="webrtc" class="${liveMode==='webrtc'?'on':''}">WebRTC</button>
+              <button type="button" data-lm="mjpeg" class="${liveMode==='mjpeg'?'on':''}">MJPEG</button>
+              <button type="button" data-lm="snapshot" class="${liveMode==='snapshot'?'on':''}">Hemat</button>
+            </div>`}
+            <span id="lclock" style="font-variant-numeric:tabular-nums;font-weight:700"></span>
+          </div>
         </div>
       </div>
 
       <div class="qgrid">
-        <button class="qtile" id="qa-alarm">
-          <div class="qi">${ICO.shield}</div>
-          <span>Siaga Penuh</span>
-        </button>
+        ${isAdmin?`<button class="qtile" id="qa-alarm"><div class="qi">${ICO.shield}</div><span>Siaga Penuh</span></button>`:`<button class="qtile" id="qa-events"><div class="qi">${ICO.shield}</div><span>Kejadian</span></button>`}
         <button class="qtile" id="qa-ai">
           <div class="qi">${ICO.spark}</div>
           <span>Analisis AI</span>
         </button>
-        <a class="qtile" href="/live.jpg" download="cctv_snapshot.jpg" id="qa-snap">
-          <div class="qi">${ICO.cam}</div>
-          <span>Simpan Foto</span>
-        </a>
+        ${isAdmin?`<button class="qtile ${ptzOpen?'danger-on':''}" id="qa-ptz"><div class="qi">${ICO.ptz}</div><span>Geser PTZ</span></button>`:`<a class="qtile" href="/live.jpg?t=${Date.now()}${camQs}" download="cctv_snapshot.jpg" id="qa-snap"><div class="qi">${ICO.cam}</div><span>Simpan Foto</span></a>`}
         <button class="qtile" id="qa-pause">
           <div class="qi" id="qa-pause-i">${livePaused?ICO.play:ICO.pause}</div>
           <span id="qa-pause-t">${livePaused?'Lanjutkan':'Jeda Live'}</span>
         </button>
       </div>
+
+      ${isAdmin?`
+      <div class="ptz-card ${ptzOpen?'show':''}" id="ptz-card">
+        <div class="ai-live-head">
+          <b style="font-size:13.5px;display:flex;align-items:center;gap:6px">${ICO.ptz} Kontrol Geser PTZ (ONVIF)</b>
+          <div class="actions">
+            <a class="mini" href="/live.jpg?t=${Date.now()}${camQs}" download="cctv_snapshot.jpg">Simpan Foto</a>
+            <button class="mini" type="button" id="ptz-load-pre">Muat Preset</button>
+          </div>
+        </div>
+        <div class="ptz-layout">
+          <div class="ptz-pad">
+            <div></div><button type="button" class="ptz-btn" data-ptz="up" title="Geser Atas">▲</button><div></div>
+            <button type="button" class="ptz-btn" data-ptz="left" title="Geser Kiri">◀</button>
+            <button type="button" class="ptz-btn stop" data-ptz="stop" title="Berhenti">■</button>
+            <button type="button" class="ptz-btn" data-ptz="right" title="Geser Kanan">▶</button>
+            <div></div><button type="button" class="ptz-btn" data-ptz="down" title="Geser Bawah">▼</button><div></div>
+          </div>
+          <div class="ptz-zoom">
+            <button type="button" class="ptz-btn" data-ptz="zoom_in" title="Perbesar (Zoom In)">+</button>
+            <button type="button" class="ptz-btn" data-ptz="zoom_out" title="Perkecil (Zoom Out)">−</button>
+          </div>
+          <div class="ptz-presets">
+            <div style="font-size:11.5px;color:var(--mut);font-weight:700;margin-bottom:6px">Preset Posisi Kamera</div>
+            <div class="actions" id="ptz-pre-list"><span style="font-size:12px;color:var(--mut)">Ketuk "Muat Preset" untuk membaca preset ONVIF kamera.</span></div>
+            <div style="display:flex;gap:6px;margin-top:8px">
+              <input id="ptz-pre-name" type="text" placeholder="Nama posisi (mis. Pagar)" style="flex:1;padding:6px 10px;border-radius:10px;border:1px solid var(--line);background:var(--surf);font-size:12.5px">
+              <button class="mini pri" type="button" id="ptz-save-pre">+ Simpan</button>
+            </div>
+          </div>
+        </div>
+      </div>`:''}
 
       <div class="ai-live-card" id="live-ai-card">
         <div class="ai-live-head">
@@ -1159,35 +1277,196 @@ function renderLive(){
     </div>
   </div>`;
 
-  const im=$('live'),ov=$('live-ov'),badge=$('lbadge'),st=$('lstate'),meta=$('lmeta');
-  const tick=()=>{if(tab==='live'&&!livePaused)im.src='/live.jpg?'+Date.now()};
-  im.onload=()=>{
-    ov.classList.remove('show');im.style.display='block';
-    const modeLbl=!isVercel?'LIVE LOKAL':(tunnelActive?'LIVE TUNNEL':'MODE CLOUD');
-    const delayMs=!isVercel?950:(tunnelActive?1300:5000);
-    if(!livePaused){badge.className='live-badge';st.textContent=modeLbl}
-    const ts=new Date().toLocaleTimeString('id-ID');
-    meta.textContent=`${modeLbl} · Aktif`;
-    if($('lclock'))$('lclock').textContent=ts;
-    clearTimeout(liveTimer);liveTimer=setTimeout(tick,delayMs);
-  };
-  im.onerror=()=>{
-    im.style.display='none';ov.classList.add('show');
-    badge.className='live-badge off';st.textContent='OFFLINE';
-    meta.textContent='Menunggu gambar dari kamera';
-    const d=(lastStatus&&lastStatus.camera_diag)||{};
-    if($('lov-title'))$('lov-title').textContent=tunnelActive||!isVercel?'Kamera Tidak Merespons':'Laptop Server Offline';
-    if($('lov-msg'))$('lov-msg').textContent=d.message||'Pastikan kamera menyala di Wi-Fi rumah, lalu ketuk Pindai Kamera.';
-    clearTimeout(liveTimer);liveTimer=setTimeout(tick,3500);
-  };
-  const toggleFs=()=>{const b=$('live-box');if(document.fullscreenElement)document.exitFullscreen();else if(b.requestFullscreen)b.requestFullscreen()};
-  $('hud-fs').onclick=toggleFs;
-  $('lov-retry').onclick=()=>{haptic(12);tick()};
-  $('lov-scan').onclick=()=>{haptic(15);window.openTab('settings')};
+  // Wire Multi-Camera Switcher & Grid 2x2
+  document.querySelectorAll('#cam-bar [data-cam]').forEach(b=>b.onclick=()=>{
+    haptic(10);activeCamId=b.dataset.cam;gridView=false;renderLive();
+  });
+  if($('btn-grid22'))$('btn-grid22').onclick=()=>{haptic(12);gridView=!gridView;renderLive()};
+  document.querySelectorAll('[data-focuscam]').forEach(el=>el.onclick=()=>{
+    haptic(12);activeCamId=el.dataset.focuscam;gridView=false;renderLive();
+  });
+
+  if(gridView&&cameras.length>1){
+    const tickGrid=()=>{
+      if(tab!=='live'||!gridView||livePaused)return;
+      const now=Date.now();
+      document.querySelectorAll('#cam-grid img[data-gcam]').forEach(gimg=>{
+        gimg.src=`/live.jpg?camera_id=${encodeURIComponent(gimg.dataset.gcam)}&t=${now}`;
+      });
+      if($('lmeta'))$('lmeta').textContent=`Grid ${cameras.length} Kamera · Ketuk untuk perbesar`;
+      if($('lclock'))$('lclock').textContent=new Date().toLocaleTimeString('id-ID');
+      gridTimer=setTimeout(tickGrid,1500);
+    };
+    tickGrid();
+  }else{
+    const im=$('live'),vid=$('live-vid'),ov=$('live-ov'),badge=$('lbadge'),st=$('lstate'),meta=$('lmeta');
+    const tickSnap=()=>{
+      if(tab==='live'&&!livePaused&&liveMode==='snapshot'){
+        im.src=`/live.jpg?t=${Date.now()}${camQs}`;
+      }
+    };
+    const startMjpeg=()=>{
+      stopRtc();clearTimeout(liveTimer);
+      vid.style.display='none';im.style.display='block';ov.classList.remove('show');
+      badge.className='live-badge';st.textContent='MJPEG LIVE';
+      meta.textContent='Streaming MJPEG Mulus';
+      im.onload=()=>{ov.classList.remove('show');im.style.display='block';if($('lclock'))$('lclock').textContent=new Date().toLocaleTimeString('id-ID')};
+      im.onerror=()=>{
+        liveMode='snapshot';localStorage.setItem('cctv_live_mode','snapshot');
+        document.querySelectorAll('#mode-pills button').forEach(x=>x.classList.toggle('on',x.dataset.lm==='snapshot'));
+        toast('MJPEG belum tersedia, beralih ke mode Hemat.');
+        startLiveStream();
+      };
+      im.src=`/api/live/mjpeg?t=${Date.now()}${camQs}`;
+    };
+    const startWebRtc=async()=>{
+      stopRtc();clearTimeout(liveTimer);
+      if(!window.RTCPeerConnection){liveMode='mjpeg';startMjpeg();return}
+      im.style.display='none';vid.style.display='block';ov.classList.add('show');
+      if($('lov-title'))$('lov-title').textContent='Menyambung Video WebRTC...';
+      if($('lov-msg'))$('lov-msg').textContent='Negosiasi streaming 30 FPS dengan go2rtc laptop rumah.';
+      try{
+        const pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
+        rtcPc=pc;
+        pc.addTransceiver('video',{direction:'recvonly'});
+        pc.addTransceiver('audio',{direction:'recvonly'});
+        pc.ontrack=ev=>{
+          if(ev.streams&&ev.streams[0])vid.srcObject=ev.streams[0];
+          else{const ms=new MediaStream([ev.track]);vid.srcObject=ms}
+          vid.play().catch(()=>{});
+          ov.classList.remove('show');
+          badge.className='live-badge';st.textContent='WEBRTC 30FPS';
+          meta.textContent='Video Real-Time WebRTC Aktif';
+        };
+        const offer=await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        await new Promise(res=>{
+          if(pc.iceGatheringState==='complete')return res();
+          const t=setTimeout(res,1800);
+          pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==='complete'){clearTimeout(t);res()}};
+        });
+        const r=await apiFetch('/api/rtc/offer',{
+          method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({sdp:pc.localDescription.sdp,type:'offer',camera_id:activeCamId}),
+        });
+        const d=await r.json();
+        if(!r.ok||!d.sdp)throw new Error(d.detail||'WebRTC belum aktif');
+        await pc.setRemoteDescription({type:'answer',sdp:d.sdp});
+      }catch(e){
+        stopRtc();
+        if(e.message!=='auth'){
+          toast((e.message||'WebRTC belum siap')+' · Beralih otomatis ke Hemat.');
+          liveMode='snapshot';localStorage.setItem('cctv_live_mode','snapshot');
+          document.querySelectorAll('#mode-pills button').forEach(x=>x.classList.toggle('on',x.dataset.lm==='snapshot'));
+          startLiveStream();
+        }
+      }
+    };
+    const startLiveStream=()=>{
+      if(livePaused){badge.className='live-badge paused';st.textContent='JEDA';return}
+      if(liveMode==='webrtc'){startWebRtc();return}
+      if(liveMode==='mjpeg'){startMjpeg();return}
+      stopRtc();vid.style.display='none';
+      im.onload=()=>{
+        ov.classList.remove('show');im.style.display='block';
+        const modeLbl=!isVercel?'LIVE LOKAL':(tunnelActive?'LIVE TUNNEL':'MODE CLOUD');
+        const delayMs=!isVercel?950:(tunnelActive?1300:5000);
+        if(!livePaused){badge.className='live-badge';st.textContent=modeLbl}
+        meta.textContent=`${modeLbl} · Aktif`;
+        if($('lclock'))$('lclock').textContent=new Date().toLocaleTimeString('id-ID');
+        clearTimeout(liveTimer);liveTimer=setTimeout(tickSnap,delayMs);
+      };
+      im.onerror=()=>{
+        im.style.display='none';ov.classList.add('show');
+        badge.className='live-badge off';st.textContent='OFFLINE';
+        meta.textContent='Menunggu gambar dari kamera';
+        const d=(lastStatus&&lastStatus.camera_diag)||{};
+        if($('lov-title'))$('lov-title').textContent=tunnelActive||!isVercel?'Kamera Tidak Merespons':'Laptop Server Offline';
+        if($('lov-msg'))$('lov-msg').textContent=d.message||'Pastikan kamera menyala di Wi-Fi rumah, lalu ketuk Pindai Kamera.';
+        clearTimeout(liveTimer);liveTimer=setTimeout(tickSnap,3500);
+      };
+      tickSnap();
+    };
+
+    document.querySelectorAll('#mode-pills button').forEach(b=>b.onclick=()=>{
+      haptic(10);liveMode=b.dataset.lm;localStorage.setItem('cctv_live_mode',liveMode);
+      document.querySelectorAll('#mode-pills button').forEach(x=>x.classList.toggle('on',x===b));
+      livePaused=false;
+      if($('qa-pause-i'))$('qa-pause-i').innerHTML=ICO.pause;
+      if($('qa-pause-t'))$('qa-pause-t').textContent='Jeda Live';
+      startLiveStream();
+    });
+    const toggleFs=()=>{const b=$('live-box');if(document.fullscreenElement)document.exitFullscreen();else if(b.requestFullscreen)b.requestFullscreen()};
+    $('hud-fs').onclick=toggleFs;
+    $('lov-retry').onclick=()=>{haptic(12);startLiveStream()};
+    if($('lov-scan'))$('lov-scan').onclick=()=>{haptic(15);window.openTab('settings')};
+    $('qa-pause').onclick=()=>{
+      haptic(12);livePaused=!livePaused;
+      $('qa-pause-i').innerHTML=livePaused?ICO.play:ICO.pause;
+      $('qa-pause-t').textContent=livePaused?'Lanjutkan':'Jeda Live';
+      if(livePaused){badge.className='live-badge paused';st.textContent='JEDA';clearTimeout(liveTimer);stopRtc();if(liveMode==='mjpeg')im.src=''}
+      else startLiveStream();
+    };
+    if(lastStatus&&lastStatus.camera_diag&&lastStatus.camera_diag.host){
+      $('cam-host-pill').style.display='inline-flex';
+      $('cam-host-pill').textContent=lastStatus.camera_diag.host;
+    }
+    startLiveStream();
+  }
+
+  // Wire PTZ ONVIF controls (Admin)
+  if(isAdmin&&$('qa-ptz')){
+    $('qa-ptz').onclick=()=>{
+      haptic(12);ptzOpen=!ptzOpen;
+      $('qa-ptz').classList.toggle('danger-on',ptzOpen);
+      $('ptz-card').classList.toggle('show',ptzOpen);
+    };
+    document.querySelectorAll('[data-ptz]').forEach(btn=>btn.onclick=async()=>{
+      haptic(18);btn.disabled=true;
+      try{
+        const r=await apiFetch('/api/ptz/move',{
+          method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({camera_id:activeCamId,direction:btn.dataset.ptz,speed:0.55,duration:0.45}),
+        });
+        const d=await r.json();
+        toast(d.message||d.error||(d.ok?'Kamera digeser!':'PTZ gagal.'),!d.ok);
+      }catch(e){if(e.message!=='auth')toast('Gagal mengirim perintah PTZ',true)}
+      btn.disabled=false;
+    });
+    const loadPresets=async()=>{
+      const box=$('ptz-pre-list');if(!box)return;
+      box.innerHTML='<span style="font-size:12px;color:var(--mut)">Memuat preset ONVIF...</span>';
+      try{
+        const r=await apiFetch(`/api/ptz/presets?camera_id=${encodeURIComponent(activeCamId)}`);
+        const d=await r.json();
+        if(!d.ok){box.innerHTML=`<span style="font-size:12px;color:var(--mut)">${esc(d.error||'ONVIF belum aktif di kamera.')}</span>`;return}
+        const ps=d.presets||[];
+        if(!ps.length){box.innerHTML='<span style="font-size:12px;color:var(--mut)">Belum ada preset. Arahkan kamera lalu klik + Simpan.</span>';return}
+        box.innerHTML=ps.map(p=>`<button type="button" class="chip" data-ptzgoto="${esc(p.token)}">${esc(p.name)}</button>`).join('');
+        box.querySelectorAll('[data-ptzgoto]').forEach(b=>b.onclick=async()=>{
+          haptic(15);
+          const rr=await apiFetch('/api/ptz/preset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({camera_id:activeCamId,action:'goto',token:b.dataset.ptzgoto})});
+          const dd=await rr.json();
+          toast(dd.message||dd.error||'Menuju preset...',!dd.ok);
+        });
+      }catch{box.innerHTML='<span style="font-size:12px;color:var(--mut)">Gagal membaca preset.</span>'}
+    };
+    if($('ptz-load-pre'))$('ptz-load-pre').onclick=()=>{haptic(12);loadPresets()};
+    if($('ptz-save-pre'))$('ptz-save-pre').onclick=async()=>{
+      const nm=$('ptz-pre-name').value.trim();if(!nm){toast('Isi nama preset terlebih dahulu',true);return}
+      haptic(15);
+      const r=await apiFetch('/api/ptz/preset',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({camera_id:activeCamId,action:'set',name:nm})});
+      const d=await r.json();
+      toast(d.message||d.error||'Preset disimpan',!d.ok);
+      if(d.ok){$('ptz-pre-name').value='';loadPresets()}
+    };
+  }
+
   $('tile-ev').onclick=()=>{haptic(12);window.openTab('events')};
   $('tile-set').onclick=()=>{haptic(12);window.openTab('settings')};
   $('mf-all').onclick=()=>{haptic(12);window.openTab('events')};
   $('alert-callout').onclick=()=>{haptic(15);evSus=true;window.openTab('events')};
+  if($('qa-events'))$('qa-events').onclick=()=>{haptic(12);window.openTab('events')};
   $('lac-ask').onclick=()=>{haptic(12);openAiDrawer('Berdasarkan kondisi kamera sekarang dan kejadian hari ini, apakah rumah aman?')};
   $('qa-ai').onclick=async()=>{
     haptic(18);
@@ -1215,13 +1494,7 @@ function renderLive(){
     }catch(e){if(e.message!=='auth')toast('Gagal menjalankan analisis AI live',true)}
     btn.disabled=false;lbl.textContent='Analisis AI';
   };
-  $('qa-pause').onclick=()=>{
-    haptic(12);livePaused=!livePaused;
-    $('qa-pause-i').innerHTML=livePaused?ICO.play:ICO.pause;
-    $('qa-pause-t').textContent=livePaused?'Lanjutkan':'Jeda Live';
-    if(livePaused){badge.className='live-badge paused';st.textContent='JEDA';clearTimeout(liveTimer)}else tick();
-  };
-  $('qa-alarm').onclick=async()=>{
+  if($('qa-alarm'))$('qa-alarm').onclick=async()=>{
     haptic(25);
     const next=!(lastStatus&&lastStatus.instant_alarm);
     try{
@@ -1230,17 +1503,11 @@ function renderLive(){
         if(lastStatus)lastStatus.instant_alarm=next;
         updateLiveTelemetry();
         toast(next?'Mode Siaga Penuh AKTIF! Semua orang langsung ditandai mencurigakan.':'Mode Siaga Penuh dimatikan.');
-      }
+      }else{const d=await r.json().catch(()=>({}));toast(d.detail||'Gagal mengubah mode siaga',true)}
     }catch{toast('Gagal mengubah mode siaga',true)}
   };
-  if(lastStatus&&lastStatus.camera_diag&&lastStatus.camera_diag.host){
-    $('cam-host-pill').style.display='inline-flex';
-    $('cam-host-pill').textContent=lastStatus.camera_diag.host;
-  }
   updateLiveTelemetry();
-  if(!livePaused)tick();else{badge.className='live-badge paused';st.textContent='JEDA'}
 
-  // Muat 3 kejadian terbaru langsung di layar Live agar terintegrasi dengan tab Kejadian
   apiFetch('/api/events?limit=3').then(r=>r.json()).then(res=>{
     const box=$('mf-rows');if(!box)return;
     const items=res.items||[];
@@ -1260,8 +1527,9 @@ function renderLive(){
   }).catch(()=>{});
 }
 
-/* ---------- TAB 2: KEJADIAN AI & TAB 3: GALERI TERPADU ---------- */
+/* ---------- TAB 2: KEJADIAN AI & TAB 3: GALERI TERPADU + TIMELINE 24 JAM ---------- */
 function eventCardHtml(e){
+  const isAdmin=userRole!=='viewer';
   const tagCls=e.suspicious?'sus':e.category;
   const tagTxt=e.suspicious?'MENCURIGAKAN':(e.label||'ORANG').toUpperCase();
   const img=e.photo_url
@@ -1275,17 +1543,19 @@ function eventCardHtml(e){
   const aiBox=e.ai_summary?`<div class="ai-note">${esc(e.ai_summary)}</div>`:'';
   const clipBtn=e.clip_url?`<button class="mini pri" data-vid="${esc(e.clip_url)}" data-cap="${esc(fmtIso(e.detected_at))}" data-name="${esc(e.local_clip||'klip.mp4')}" data-ai="${esc(e.ai_summary||'')}">Putar Klip</button>`:'';
   const dlBtn=e.photo_url?`<a class="mini" href="${esc(e.photo_url)}${e.photo_url.includes('?')?'&dl=1':'?dl=1'}" download="${esc(e.local_photo||'foto.jpg')}">Unduh</a>`:'';
+  const delBtn=isAdmin?`<button class="mini bad" data-del-ev="${esc(e.uid)}">Hapus</button>`:'';
   return `<div class="c ${e.suspicious?'sus':''}">
     <div class="media">${img}<span class="tag ${tagCls}">${esc(tagTxt)}</span><span class="conf-pill">${Math.round((e.confidence||0)*100)}%</span></div>
     <div class="c-body">
       <div class="c-top"><div class="c-time">${esc(fmtIso(e.detected_at))}</div></div>
       ${badges.length?`<div class="badges">${badges.join('')}</div>`:''}
       ${aiBox}
-      <div class="c-btns">${clipBtn}${dlBtn}<button class="mini bad" data-del-ev="${esc(e.uid)}">Hapus</button></div>
+      <div class="c-btns">${clipBtn}${dlBtn}${delBtn}</div>
     </div></div>`;
 }
 
 function mediaCardHtml(f){
+  const isAdmin=userRole!=='viewer';
   const u=f.url||('/files/'+galKind+'/'+encodeURIComponent(f.name));
   const th=f.thumb_url||('/thumb/'+galKind+'/'+encodeURIComponent(f.name));
   const dlHref=u+(u.includes('?')?'&dl=1':'?dl=1');
@@ -1296,7 +1566,7 @@ function mediaCardHtml(f){
     :`<video controls preload="none" playsinline ${f.thumb?`poster="${esc(th)}"`:''} src="${esc(u)}"></video>`;
   return `<div class="c"><div class="media">${m}<span class="tag">${label}</span></div>
     <div class="c-body"><div class="c-top"><div class="c-time">${esc(f.time)}</div><div class="c-size">${f.mb?f.mb+' MB':'Cloud'}</div></div>
-    <div class="c-btns"><a class="mini" href="${esc(dlHref)}" download="${esc(f.name)}">Unduh</a><button class="mini bad" ${delAttr}>Hapus</button></div></div></div>`;
+    <div class="c-btns"><a class="mini" href="${esc(dlHref)}" download="${esc(f.name)}">Unduh</a>${isAdmin?`<button class="mini bad" ${delAttr}>Hapus</button>`:''}</div></div></div>`;
 }
 
 function renderListShell(){
@@ -1315,12 +1585,14 @@ function renderListShell(){
     <button class="chip ${evCat==='person'?'on':''}" data-cat="person">Orang</button>
     <button class="chip ${evCat==='vehicle'?'on':''}" data-cat="vehicle">Kendaraan</button>
     <button class="chip ${evCat==='animal'?'on':''}" data-cat="animal">Hewan</button>`:'';
+  const tlToggle=(!isEv&&galKind==='rekaman')?`<button class="chip ${tlMode?'on':''}" id="tl-toggle">Timeline 24J</button>`:'';
   const csvBtn=isEv?`<a class="chip" href="/api/events/export.csv?days=30" download>Unduh CSV</a>`:'';
   $('v').innerHTML=`
     ${segHtml}
     <div class="filter-panel">
       ${searchHtml}
       <div class="chip-row">
+        ${tlToggle}
         <button class="chip ${curDateChip==='all'?'on':''}" data-q="all">Semua</button>
         ${catChips}
         <button class="chip ${curDateChip==='today'?'on':''}" data-q="today">Hari Ini</button>
@@ -1330,20 +1602,21 @@ function renderListShell(){
         <span class="cnt-txt" id="cnt"></span>
       </div>
     </div>
+    <div id="tl-host"></div>
     <div id="list-body"></div>`;
 
   if(!isEv){
     document.querySelectorAll('#gal-seg button').forEach(b=>b.onclick=()=>{
-      haptic(10);galKind=b.dataset.gk;
-      document.querySelectorAll('#gal-seg button').forEach(x=>x.classList.toggle('on',x===b));
-      loadList(false);
+      haptic(10);galKind=b.dataset.gk;renderListShell();
     });
   }
+  if($('tl-toggle'))$('tl-toggle').onclick=()=>{haptic(10);tlMode=!tlMode;renderListShell()};
   document.querySelectorAll('.chip[data-q]').forEach(c=>c.onclick=()=>{
     haptic(10);curDateChip=c.dataset.q;
     curDate=curDateChip==='today'?localDateStr(0):curDateChip==='yest'?localDateStr(1):'';
     $('d').value=curDate;
     document.querySelectorAll('.chip[data-q]').forEach(x=>x.classList.toggle('on',x.dataset.q===curDateChip));
+    if(!isEv&&galKind==='rekaman'&&tlMode)loadTimeline();
     loadList(false);
   });
   document.querySelectorAll('.chip[data-cat]').forEach(c=>c.onclick=()=>{
@@ -1352,9 +1625,123 @@ function renderListShell(){
     else{evCat=evCat===v?'':v;document.querySelectorAll('.chip[data-cat]:not([data-cat="sus"])').forEach(x=>x.classList.toggle('on',x.dataset.cat===evCat))}
     loadList(false);
   });
-  $('d').onchange=()=>{curDate=$('d').value;curDateChip='';document.querySelectorAll('.chip[data-q]').forEach(c=>c.classList.remove('on'));loadList(false)};
+  $('d').onchange=()=>{
+    curDate=$('d').value;curDateChip='';
+    document.querySelectorAll('.chip[data-q]').forEach(c=>c.classList.remove('on'));
+    if(!isEv&&galKind==='rekaman'&&tlMode)loadTimeline();
+    loadList(false);
+  };
   if($('q'))$('q').oninput=()=>{clearTimeout(qTimer);qTimer=setTimeout(()=>{evQuery=$('q').value.trim();loadList(false)},300)};
+  if(!isEv&&galKind==='rekaman'&&tlMode)loadTimeline();
   loadList(false);
+}
+
+async function loadTimeline(){
+  const host=$('tl-host');if(!host)return;
+  const day=curDate||localDateStr(0);
+  host.innerHTML='<div class="skel" style="height:260px;margin-bottom:14px"></div>';
+  try{
+    const qs=`date=${encodeURIComponent(day)}`+(activeCamId?`&camera_id=${encodeURIComponent(activeCamId)}`:'');
+    const d=await(await apiFetch(`/api/timeline?${qs}`)).json();
+    const segs=d.segments||[],evs=d.events||[];
+    if(!segs.length){
+      host.innerHTML=`<div class="tl-card"><div class="tl-wrap"><b style="font-size:14px">Timeline 24 Jam (${esc(day)})</b><p class="hint" style="margin:6px 0 0">${d.tunnel_active?'Belum ada segmen rekaman 24 jam pada tanggal ini. Pilih tanggal lain di atas.':'Tunnel laptop rumah sedang offline — nyalakan run_all.bat di laptop rumah untuk memutar timeline 24 jam.'}</p></div></div>`;
+      return;
+    }
+    const segHtml=segs.map((s,idx)=>{
+      const left=(s.start_sec/86400)*100;
+      const wid=Math.max(0.35,((s.end_sec-s.start_sec)/86400)*100);
+      return `<div class="tl-seg" data-sidx="${idx}" style="left:${left.toFixed(3)}%;width:${wid.toFixed(3)}%" title="${esc(s.time)} (${s.mb} MB)"></div>`;
+    }).join('');
+    const pinHtml=evs.map((e,idx)=>{
+      const left=(e.sec/86400)*100;
+      return `<div class="tl-pin ${e.suspicious?'sus':''}" data-eidx="${idx}" style="left:${left.toFixed(3)}%" title="${fmtSec(e.sec)} · ${esc(e.label)}"></div>`;
+    }).join('');
+    host.innerHTML=`
+      <div class="tl-card">
+        <div class="tl-player"><video id="tl-vid" controls playsinline></video></div>
+        <div class="tl-ctrl">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <b id="tl-now" style="font-size:13.5px;font-variant-numeric:tabular-nums">--:--:--</b>
+            <span id="tl-seg-lbl" style="font-size:12px;color:var(--mut)">${segs.length} segmen · ${evs.length} kejadian AI</span>
+          </div>
+          <div class="actions">
+            <button type="button" class="mini" id="tl-bk">−15d</button>
+            <button type="button" class="mini" id="tl-fw">+15d</button>
+            <button type="button" class="mini on" data-spd="1">1×</button>
+            <button type="button" class="mini" data-spd="2">2×</button>
+            <button type="button" class="mini" data-spd="4">4×</button>
+            <a class="mini pri" id="tl-dl" download>Unduh</a>
+          </div>
+        </div>
+        <div class="tl-wrap">
+          <div class="tl-track" id="tl-track">
+            ${segHtml}${pinHtml}
+            <div class="tl-head" id="tl-head" style="left:0%"></div>
+          </div>
+          <div class="tl-ticks"><span>00:00</span><span>04:00</span><span>08:00</span><span>12:00</span><span>16:00</span><span>20:00</span><span>24:00</span></div>
+          <div id="tl-ev-info" style="font-size:12px;color:var(--mut);margin-top:8px">Ketuk garis biru (rekaman) atau titik merah/hijau (kejadian AI) untuk langsung melompat ke menit tersebut.</div>
+        </div>
+      </div>`;
+
+    const vid=$('tl-vid'),head=$('tl-head'),nowLbl=$('tl-now'),dlBtn=$('tl-dl');
+    let curIdx=segs.length-1,curRate=1;
+    const playSeg=(idx,seekOffset=0,autoPlay=true)=>{
+      if(idx<0||idx>=segs.length)return;
+      curIdx=idx;const s=segs[idx];
+      document.querySelectorAll('#tl-track .tl-seg').forEach(el=>el.classList.toggle('active',+el.dataset.sidx===idx));
+      vid.src=s.url;vid.playbackRate=curRate;
+      dlBtn.href=s.url+(s.url.includes('?')?'&dl=1':'?dl=1');dlBtn.download=s.name;
+      const applySeek=()=>{
+        if(seekOffset>0&&isFinite(vid.duration))vid.currentTime=Math.min(Math.max(0,seekOffset),Math.max(0,vid.duration-1));
+        if(autoPlay)vid.play().catch(()=>{});
+      };
+      vid.onloadedmetadata=applySeek;
+      const secNow=s.start_sec+seekOffset;
+      nowLbl.textContent=`${day} · ${fmtSec(secNow)}`;
+      head.style.left=((secNow/86400)*100).toFixed(3)+'%';
+    };
+    vid.ontimeupdate=()=>{
+      const s=segs[curIdx];if(!s)return;
+      const secNow=Math.min(86399,s.start_sec+(vid.currentTime||0));
+      nowLbl.textContent=`${day} · ${fmtSec(secNow)}`;
+      head.style.left=((secNow/86400)*100).toFixed(3)+'%';
+    };
+    vid.onended=()=>{if(curIdx+1<segs.length)playSeg(curIdx+1,0,true)};
+    $('tl-bk').onclick=()=>{vid.currentTime=Math.max(0,(vid.currentTime||0)-15)};
+    $('tl-fw').onclick=()=>{vid.currentTime=(vid.currentTime||0)+15};
+    host.querySelectorAll('[data-spd]').forEach(b=>b.onclick=()=>{
+      curRate=+b.dataset.spd;vid.playbackRate=curRate;
+      host.querySelectorAll('[data-spd]').forEach(x=>x.classList.toggle('pri',x===b));
+    });
+    const jumpToSec=(sec)=>{
+      let bestIdx=segs.findIndex(s=>sec>=s.start_sec&&sec<=s.end_sec);
+      if(bestIdx<0){
+        bestIdx=0;let bestDist=1e9;
+        segs.forEach((s,i)=>{const dist=Math.abs(s.start_sec-sec);if(dist<bestDist){bestDist=dist;bestIdx=i}});
+      }
+      const off=Math.max(0,sec-segs[bestIdx].start_sec);
+      playSeg(bestIdx,off,true);
+    };
+    $('tl-track').onclick=e=>{
+      const pin=e.target.closest('.tl-pin');
+      if(pin){
+        const ev=evs[+pin.dataset.eidx];
+        if(ev){
+          haptic(15);
+          $('tl-ev-info').innerHTML=`<b style="color:${ev.suspicious?'var(--bad)':'var(--ok)'}">${fmtSec(ev.sec)} · ${esc(ev.label)}${ev.suspicious?' (MENCURIGAKAN)':''}</b> — ${esc(ev.ai_summary||(ev.colors||[]).join(', ')||'Kejadian terdeteksi AI')}`;
+          jumpToSec(Math.max(0,ev.sec-4));
+        }
+        return;
+      }
+      const rect=$('tl-track').getBoundingClientRect();
+      const frac=Math.max(0,Math.min(1,(e.clientX-rect.left)/Math.max(1,rect.width)));
+      jumpToSec(Math.round(frac*86400));
+    };
+    playSeg(segs.length-1,0,false);
+  }catch(e){
+    if(e.message!=='auth')host.innerHTML='<div class="empty" style="margin-bottom:14px">Gagal memuat Timeline 24 Jam.</div>';
+  }
 }
 
 async function loadList(append=false){
@@ -1473,16 +1860,9 @@ async function renderAnalytics(){
   }catch(e){if(e.message!=='auth')$('v').innerHTML='<div class="empty">Gagal memuat analitik.</div>'}
 }
 
-/* ---------- TAB 5: PENGATURAN LENGKAP (KAMERA + ANDROID PUSH + INTEGRASI PIHAK KETIGA + ZONA + AI) ---------- */
+/* ---------- TAB 5: PENGATURAN LENGKAP (FASE 1-4) ---------- */
 async function renderSettings(){
   $('v').innerHTML='<div class="skel-grid"><div class="skel"></div><div class="skel"></div></div>';
-  const [cfg,camCfg,intCfg]=await Promise.all([
-    apiFetch('/api/settings').then(r=>r.json()),
-    apiFetch('/api/camera/config').then(r=>r.json()).catch(()=>({tunnel_active:false,diag:{}})),
-    apiFetch('/api/integrations').then(r=>r.json()).catch(()=>({telegram:{},discord:{},ntfy:{},whatsapp:{},webhook:{}})),
-  ]);
-  curCfg=JSON.parse(JSON.stringify(cfg));
-  const diag=camCfg.diag||{};
 
   let androidCard='';
   if(window.AndroidBridge){
@@ -1518,11 +1898,71 @@ async function renderSettings(){
     </div>`;
   }
 
+  const wireAndroid=()=>{
+    if(!window.AndroidBridge)return;
+    document.querySelectorAll('#nmode-seg button').forEach(b=>b.onclick=()=>{
+      haptic(12);
+      document.querySelectorAll('#nmode-seg button').forEach(x=>x.classList.toggle('on',x===b));
+      try{AndroidBridge.setNotifMode(b.dataset.nm);toast(b.dataset.nm==='person'?'Notifikasi untuk semua orang & mencurigakan aktif!':'Notifikasi hanya untuk kejadian mencurigakan.')}catch{}
+    });
+    if($('ab-test'))$('ab-test').onclick=()=>{haptic(20);try{AndroidBridge.testNotification();toast('Tes notifikasi dikirim! Cek bar notifikasi HP.')}catch{}};
+    if($('ab-bat'))$('ab-bat').onclick=()=>{try{AndroidBridge.openBatterySettings()}catch{}};
+    if($('ab-notif'))$('ab-notif').onclick=()=>{try{AndroidBridge.openNotifSettings()}catch{}};
+    if($('ab-srv'))$('ab-srv').onclick=()=>{try{AndroidBridge.openServerSettings()}catch{}};
+  };
+
+  if(userRole==='viewer'){
+    $('v').innerHTML=`<div class="set-col">${androidCard}
+      <div class="panel">
+        <h2>${ICO.users} Akun Keluarga (Mode Pantau)</h2>
+        <p class="hint">Anda masuk sebagai anggota keluarga dengan akses pantau saja (Live, Timeline 24 Jam, Kejadian, Analitik, dan Asisten AI). Pengaturan kamera, penghapusan video, dan otomasi hanya dapat diubah oleh Admin.</p>
+      </div></div>`;
+    wireAndroid();
+    return;
+  }
+
+  const [cfg,camCfg,intCfg,camListRes,faceRes,r2Res,autoRes,rolesRes]=await Promise.all([
+    apiFetch('/api/settings').then(r=>r.json()),
+    apiFetch('/api/camera/config').then(r=>r.json()).catch(()=>({tunnel_active:false,diag:{}})),
+    apiFetch('/api/integrations').then(r=>r.json()).catch(()=>({telegram:{},discord:{},ntfy:{},whatsapp:{},webhook:{}})),
+    apiFetch('/api/cameras').then(r=>r.json()).catch(()=>({cameras:[],tunnel_active:false})),
+    apiFetch('/api/faces').then(r=>r.json()).catch(()=>({enabled:true,members:[],tunnel_active:false})),
+    apiFetch('/api/backup/r2').then(r=>r.json()).catch(()=>({configured:false,mode:'suspicious'})),
+    apiFetch('/api/automation').then(r=>r.json()).catch(()=>({daily_report_enabled:false,daily_report_time:'07:00',rules:[]})),
+    apiFetch('/api/users/roles').then(r=>r.json()).catch(()=>({admin_emails:'',viewer_emails:'',users:[]})),
+  ]);
+  curCfg=JSON.parse(JSON.stringify(cfg));
+  const diag=camCfg.diag||{};
+  const allCams=camListRes.cameras||[];
+  const faceMembers=faceRes.members||[];
+  let autoRules=JSON.parse(JSON.stringify(autoRes.rules||[]));
+
+  const camItemsHtml=allCams.map(c=>`
+    <div class="scan-item" style="cursor:default">
+      <div><b>${esc(c.name)} ${c.primary?'<span class="pill-sm ok">Utama</span>':''}</b><span>${esc(c.masked_url||c.id)}</span></div>
+      ${c.primary?'':`<button type="button" class="mini bad" data-delcam="${esc(c.id)}">Hapus</button>`}
+    </div>`).join('')||'<p class="hint">Kamera utama aktif.</p>';
+
+  const faceItemsHtml=faceMembers.length?`<div class="face-grid">${faceMembers.map(m=>`
+    <div class="face-card">
+      <img src="/api/faces/photo/${encodeURIComponent(m.id)}?t=${Date.now()}" alt="${esc(m.name)}" onerror="this.style.visibility='hidden'">
+      <b>${esc(m.name)}</b>
+      <span>${esc(m.role)} · ${m.whitelist?'Whitelist':'Pantau'}</span>
+      <button type="button" class="mini bad" data-delface="${esc(m.id)}" style="margin-top:2px">Hapus</button>
+    </div>`).join('')}</div>`:'<p class="hint">Belum ada wajah keluarga terdaftar. Daftar sekarang agar sistem tidak memicu alarm palsu saat keluarga pulang malam.</p>';
+
+  const userListHtml=(rolesRes.users&&rolesRes.users.length)?`
+    <div class="scan-list" style="margin-bottom:10px">${rolesRes.users.map(u=>`
+      <div class="scan-item" style="cursor:default">
+        <div><b>${esc(u.email)}</b><span>Terdaftar ${esc(u.created_at||'-')}</span></div>
+        <span class="pill-sm ${u.role==='admin'?'ok':'warn'}">${u.role==='admin'?'Admin':'Keluarga'}</span>
+      </div>`).join('')}</div>`:'';
+
   $('v').innerHTML=`<div class="set-grid">
     <div class="set-col">
       ${androidCard}
       <div class="panel">
-        <h2>${ICO.wifi} Kamera RTSP &amp; Pemindai Wi-Fi</h2>
+        <h2>${ICO.wifi} Kamera Utama &amp; Pemindai Wi-Fi</h2>
         <p class="hint">Jika kamera offline karena IP router berubah (Error -138), ketuk <b>Pindai Kamera</b> untuk menemukan IP barunya otomatis.</p>
         <div class="diag-box ${diag.ok?'ok':'bad'}" id="cam-diag-box">
           <i class="sdot ${diag.ok?'ok':''}"></i>
@@ -1554,6 +1994,17 @@ async function renderSettings(){
       </div>
 
       <div class="panel">
+        <h2>${ICO.cam} Multi-Kamera (Hingga 4 Kamera · Grid 2×2)</h2>
+        <p class="hint">Tambahkan kamera garasi, halaman belakang, atau ruang tamu. Begitu disimpan, tombol <b>Grid 2×2</b> langsung muncul di tab Live.</p>
+        <div class="scan-list">${camItemsHtml}</div>
+        <div class="row2" style="margin-top:8px">
+          <div class="fld"><label>Nama Kamera Baru</label><input id="mc-name" type="text" placeholder="Garasi / Belakang"></div>
+          <div class="fld"><label>URL RTSP Kamera Baru</label><input id="mc-url" type="text" placeholder="rtsp://admin:PASS@192.168.1.4:554/h264_stream"></div>
+        </div>
+        <button class="btn pri" type="button" id="mc-add" style="width:100%" ${camListRes.tunnel_active?'':'disabled'}>+ Tambah Kamera</button>
+      </div>
+
+      <div class="panel">
         <h2>Zona Deteksi &amp; Kalibrasi Tinggi</h2>
         <p class="hint">Seret langsung di atas gambar kamera untuk mengatur area deteksi, zona terlarang, atau patokan tinggi.</p>
         <div class="seg" style="margin-bottom:10px">
@@ -1568,6 +2019,23 @@ async function renderSettings(){
           <label style="font-size:12px;color:var(--mut);display:inline-flex;align-items:center;gap:6px;margin-left:auto">Patokan (cm):
             <input id="ref-cm" type="number" min="30" max="400" value="${cfg.height_ref?cfg.height_ref[4]:200}" style="width:76px;padding:6px 8px;border-radius:10px;border:1px solid var(--line);background:var(--surf)">
           </label>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>${ICO.users} Pengenalan Wajah Keluarga (Whitelist Lokal)</h2>
+        <p class="hint">Berjalan 100% lokal di laptop rumah tanpa internet. Wajah keluarga tidak memicu alarm palsu jam rawan, sementara orang asing langsung ditandai.</p>
+        <div class="sw-row"><div><div class="sw-t">Aktifkan Whitelist Wajah Keluarga</div><div class="sw-s">Abaikan alarm malam/berlama-lama untuk anggota keluarga terdaftar</div></div>
+          <label class="switch"><input type="checkbox" id="face-en" ${faceRes.enabled?'checked':''}><span class="slider"></span></label></div>
+        ${faceItemsHtml}
+        <div class="row2" style="margin-top:8px">
+          <div class="fld"><label>Nama Anggota</label><input id="f-name" type="text" placeholder="Fathur / Ibu / Ayah"></div>
+          <div class="fld"><label>Peran</label><input id="f-role" type="text" value="Keluarga" placeholder="Keluarga / Pemilik"></div>
+        </div>
+        <div class="fld"><label>Unggah Foto Wajah Jelas (dari Galeri HP)</label><input id="f-file" type="file" accept="image/*"></div>
+        <div class="actions">
+          <button class="btn pri" type="button" id="f-enroll-file" style="flex:1" ${faceRes.tunnel_active?'':'disabled'}>Daftarkan dari Foto</button>
+          <button class="btn" type="button" id="f-enroll-live" style="flex:1" ${faceRes.tunnel_active?'':'disabled'}>Tangkap dari Live</button>
         </div>
       </div>
     </div>
@@ -1608,7 +2076,55 @@ async function renderSettings(){
       </div>
 
       <div class="panel">
-        <h2>${ICO.plug} Integrasi Pihak Ketiga (Notifikasi &amp; Otomasi)</h2>
+        <h2>${ICO.bolt} Otomasi Smart Home &amp; Laporan Harian AI</h2>
+        <p class="hint">Jalankan sirine speaker laptop, nyalakan lampu teras (Bardi/Tuya/Home Assistant/IFTTT), atau kirim laporan keamanan pagi AI otomatis.</p>
+        <div class="sw-row"><div><div class="sw-t">Laporan Pagi AI Otomatis</div><div class="sw-s">Ringkasan DeepSeek otomatis dikirim ke Telegram/Discord/WA</div></div>
+          <label class="switch"><input type="checkbox" id="au-daily" ${autoRes.daily_report_enabled?'checked':''}><span class="slider"></span></label></div>
+        <div class="row2" style="align-items:end;margin-bottom:10px">
+          <div class="fld" style="margin:0"><label>Jam Kirim Laporan</label><input id="au-time" type="time" value="${esc(autoRes.daily_report_time||'07:00')}"></div>
+          <div class="actions">
+            <button class="btn" type="button" id="au-send-now" style="flex:1">Kirim Laporan</button>
+            <button class="btn bad" type="button" id="au-siren-test">Tes Sirine</button>
+          </div>
+        </div>
+        <div id="au-rules-box"></div>
+        <div class="actions" style="margin-top:8px">
+          <button class="btn" type="button" id="au-add-rule">+ Tambah Aturan</button>
+          <button class="btn ok" type="button" id="au-save" style="flex:1">Simpan Otomasi</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>${ICO.cloud} Backup Cloud Cloudflare R2 (10 GB Gratis)</h2>
+        <p class="hint">Simpan otomatis foto &amp; klip mencurigakan ke Cloudflare R2 (10 GB/bulan gratis, egress Rp 0) agar bukti aman meski laptop mati/hilang.</p>
+        <div class="diag-box ${r2Res.configured?'ok':''}">
+          <i class="sdot ${r2Res.configured?'ok':''}"></i>
+          <span>${r2Res.configured?`Backup R2 aktif (${esc(r2Res.bucket)} · mode ${esc(r2Res.mode)})`:'Cloudflare R2 belum aktif — isi data bucket di bawah untuk mengaktifkan'}</span>
+        </div>
+        <div class="row2">
+          <div class="fld"><label>Mode Backup Otomatis</label>
+            <select id="r2-mode">
+              <option value="suspicious" ${(r2Res.mode||'suspicious')==='suspicious'?'selected':''}>Kejadian Mencurigakan (Hemat)</option>
+              <option value="all_clips" ${r2Res.mode==='all_clips'?'selected':''}>Semua Foto &amp; Klip Deteksi</option>
+              <option value="off" ${r2Res.mode==='off'?'selected':''}>Nonaktif</option>
+            </select>
+          </div>
+          <div class="fld"><label>Nama Bucket R2</label><input id="r2-bkt" type="text" value="${esc(r2Res.bucket||'')}" placeholder="cctv-backup"></div>
+        </div>
+        <div class="fld"><label>S3 Endpoint R2</label><input id="r2-ep" type="url" value="${esc(r2Res.endpoint||'')}" placeholder="https://ACCOUNT_ID.r2.cloudflarestorage.com"></div>
+        <div class="row2">
+          <div class="fld"><label>Access Key ID ${r2Res.has_keys?'(tersimpan)':''}</label><input id="r2-ak" type="password" placeholder="Kosongkan jika tidak diubah"></div>
+          <div class="fld"><label>Secret Access Key ${r2Res.has_keys?'(tersimpan)':''}</label><input id="r2-sk" type="password" placeholder="Kosongkan jika tidak diubah"></div>
+        </div>
+        <div class="fld"><label>Public URL Bucket (opsional)</label><input id="r2-pub" type="url" value="${esc(r2Res.public_url||'')}" placeholder="https://pub-xxxx.r2.dev"></div>
+        <div class="actions">
+          <button class="btn ok" type="button" id="r2-save" style="flex:1">Simpan R2</button>
+          <button class="btn" type="button" id="r2-test">Tes Koneksi R2</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>${ICO.plug} Integrasi Pihak Ketiga (Notifikasi &amp; Webhook)</h2>
         <p class="hint">Hubungkan CCTV ke Telegram, Discord, ntfy.sh, WhatsApp, atau Home Assistant / n8n / IFTTT. Semua kanal aktif otomatis menerima peringatan.</p>
 
         <div class="int-card">
@@ -1661,21 +2177,193 @@ async function renderSettings(){
 
         <button class="btn ok" type="button" id="save-int" style="width:100%;padding:12px">Simpan Semua Integrasi</button>
       </div>
+
+      <div class="panel">
+        <h2>${ICO.users} Multi-Akun &amp; Hak Akses (Admin vs Keluarga)</h2>
+        <p class="hint">Pisahkan email Admin (akses penuh) dan email Keluarga (hanya pantau live, timeline, kejadian &amp; AI — tidak bisa hapus rekaman atau ubah pengaturan).</p>
+        ${userListHtml}
+        <div class="fld"><label>Email Admin (pisahkan koma; kosong = semua akun jadi Admin kecuali daftar Keluarga)</label><input id="rl-adm" type="text" value="${esc(rolesRes.admin_emails||'')}" placeholder="cctv@fathur.id"></div>
+        <div class="fld"><label>Email Keluarga / Viewer (Hanya Pantau)</label><input id="rl-view" type="text" value="${esc(rolesRes.viewer_emails||'')}" placeholder="ayah1@gmail.com, ibuk1@gmail.com"></div>
+        <button class="btn pri" type="button" id="rl-save" style="width:100%">Simpan Hak Akses</button>
+      </div>
     </div>
   </div>`;
 
-  // Wire AndroidBridge settings controls
-  if(window.AndroidBridge){
-    document.querySelectorAll('#nmode-seg button').forEach(b=>b.onclick=()=>{
-      haptic(12);
-      document.querySelectorAll('#nmode-seg button').forEach(x=>x.classList.toggle('on',x===b));
-      try{AndroidBridge.setNotifMode(b.dataset.nm);toast(b.dataset.nm==='person'?'Notifikasi untuk semua orang & mencurigakan aktif!':'Notifikasi hanya untuk kejadian mencurigakan.')}catch{}
-    });
-    if($('ab-test'))$('ab-test').onclick=()=>{haptic(20);try{AndroidBridge.testNotification();toast('Tes notifikasi dikirim! Cek bar notifikasi HP.')}catch{}};
-    if($('ab-bat'))$('ab-bat').onclick=()=>{try{AndroidBridge.openBatterySettings()}catch{}};
-    if($('ab-notif'))$('ab-notif').onclick=()=>{try{AndroidBridge.openNotifSettings()}catch{}};
-    if($('ab-srv'))$('ab-srv').onclick=()=>{try{AndroidBridge.openServerSettings()}catch{}};
-  }
+  wireAndroid();
+
+  // Wire Multi-Camera add & delete
+  $('mc-add').onclick=async()=>{
+    const nm=$('mc-name').value.trim(),url=$('mc-url').value.trim();
+    if(!nm||!url){toast('Isi nama kamera dan URL RTSP kamera baru',true);return}
+    haptic(15);$('mc-add').disabled=true;
+    try{
+      const r=await apiFetch('/api/cameras',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:nm,rtsp_url:url,enabled:true})});
+      const d=await r.json();
+      if(r.ok){toast(`Kamera '${nm}' ditambahkan!`);loadStatus();renderSettings()}
+      else toast(d.detail||'Gagal menambah kamera',true);
+    }catch(e){if(e.message!=='auth')toast('Gagal menambah kamera',true)}
+    $('mc-add').disabled=false;
+  };
+  document.querySelectorAll('[data-delcam]').forEach(btn=>btn.onclick=async()=>{
+    haptic(15);const cid=btn.dataset.delcam;btn.disabled=true;
+    const r=await apiFetch(`/api/cameras/${encodeURIComponent(cid)}`,{method:'DELETE'});
+    if(r.ok){toast('Kamera dihapus');loadStatus();renderSettings()}else toast('Gagal menghapus kamera',true);
+  });
+
+  // Wire Family Face Whitelist
+  $('face-en').onchange=async()=>{
+    const en=$('face-en').checked;
+    const r=await apiFetch('/api/faces/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:en})});
+    if(r.ok)toast(en?'Whitelist wajah keluarga diaktifkan':'Whitelist wajah keluarga dimatikan');
+  };
+  const submitFace=async(fromLive,imgB64='')=>{
+    const nm=$('f-name').value.trim(),rl=$('f-role').value.trim()||'Keluarga';
+    if(!nm){toast('Masukkan nama anggota keluarga terlebih dahulu',true);return}
+    haptic(15);
+    try{
+      const r=await apiFetch('/api/faces/enroll',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({name:nm,role:rl,whitelist:true,from_live:fromLive,image_b64:imgB64,camera_id:activeCamId})});
+      const d=await r.json();
+      if(r.ok){
+        toast(d.member&&!d.member.face_detected?`Wajah '${nm}' disimpan (tips: pakai foto lebih jelas menghadap depan agar makin akurat)`:`Wajah keluarga '${nm}' berhasil didaftarkan!`);
+        renderSettings();
+      }else toast(d.detail||'Gagal mendaftarkan wajah',true);
+    }catch(e){if(e.message!=='auth')toast('Gagal mendaftarkan wajah',true)}
+  };
+  $('f-enroll-live').onclick=()=>submitFace(true);
+  $('f-enroll-file').onclick=()=>{
+    const f=$('f-file').files&&$('f-file').files[0];
+    if(!f){toast('Pilih file foto wajah dari galeri terlebih dahulu',true);return}
+    const rd=new FileReader();
+    rd.onload=()=>submitFace(false,String(rd.result||''));
+    rd.readAsDataURL(f);
+  };
+  document.querySelectorAll('[data-delface]').forEach(btn=>btn.onclick=async()=>{
+    haptic(15);const mid=btn.dataset.delface;btn.disabled=true;
+    const r=await apiFetch(`/api/faces/${encodeURIComponent(mid)}`,{method:'DELETE'});
+    if(r.ok){toast('Data wajah dihapus');renderSettings()}else toast('Gagal menghapus wajah',true);
+  });
+
+  // Wire Smart Home Automation Rules Editor
+  const renderRules=()=>{
+    const box=$('au-rules-box');if(!box)return;
+    box.innerHTML=autoRules.map((rl,idx)=>`
+      <div class="rule-card" data-ridx="${idx}">
+        <div class="rule-head">
+          <label style="display:flex;align-items:center;gap:8px;font-weight:700;font-size:13px;cursor:pointer">
+            <input type="checkbox" class="rl-on" ${rl.enabled?'checked':''}> Aktif
+          </label>
+          <button type="button" class="mini bad rl-del" data-rdel="${idx}">Hapus</button>
+        </div>
+        <div class="row2">
+          <div class="fld" style="margin:4px 0"><label>Nama Aturan</label><input type="text" class="rl-name" value="${esc(rl.name||'')}"></div>
+          <div class="fld" style="margin:4px 0"><label>Pemicu (Trigger)</label>
+            <select class="rl-trig">
+              <option value="suspicious" ${rl.trigger==='suspicious'?'selected':''}>Kejadian Mencurigakan</option>
+              <option value="unknown_person" ${rl.trigger==='unknown_person'?'selected':''}>Orang Tidak Dikenal</option>
+              <option value="any_person" ${rl.trigger==='any_person'?'selected':''}>Semua Orang</option>
+              <option value="vehicle" ${rl.trigger==='vehicle'?'selected':''}>Kendaraan</option>
+            </select>
+          </div>
+        </div>
+        <div class="row2">
+          <div class="fld" style="margin:4px 0"><label>Jam Aktif Mulai</label><input type="time" class="rl-t1" value="${esc(rl.time_start||'00:00')}"></div>
+          <div class="fld" style="margin:4px 0"><label>Jam Aktif Selesai</label><input type="time" class="rl-t2" value="${esc(rl.time_end||'23:59')}"></div>
+        </div>
+        <div class="actions" style="margin:6px 0">
+          <label class="chip" style="cursor:pointer"><input type="checkbox" class="rl-sir" ${rl.laptop_siren?'checked':''}> Sirine Laptop</label>
+          <label class="chip" style="cursor:pointer"><input type="checkbox" class="rl-r2" ${rl.r2_backup?'checked':''}> Backup R2</label>
+        </div>
+        <div class="fld" style="margin:4px 0 0"><label>Webhook Lampu / Smart Home (Bardi / Home Assistant / IFTTT — opsional)</label>
+          <input type="url" class="rl-wh" value="${esc(rl.webhook_url||'')}" placeholder="https://maker.ifttt.com/trigger/lampu_teras/with/key/...">
+        </div>
+      </div>`).join('')||'<p class="hint">Belum ada aturan otomasi. Klik + Tambah Aturan.</p>';
+    box.querySelectorAll('[data-rdel]').forEach(b=>b.onclick=()=>{autoRules.splice(+b.dataset.rdel,1);renderRules()});
+  };
+  const collectRules=()=>Array.from(document.querySelectorAll('#au-rules-box .rule-card')).map((el,i)=>({
+    id:(autoRules[i]&&autoRules[i].id)||('rule_'+(i+1)),
+    enabled:el.querySelector('.rl-on').checked,
+    name:el.querySelector('.rl-name').value.trim()||('Aturan '+(i+1)),
+    trigger:el.querySelector('.rl-trig').value,
+    time_start:el.querySelector('.rl-t1').value||'00:00',
+    time_end:el.querySelector('.rl-t2').value||'23:59',
+    cooldown_s:(autoRules[i]&&autoRules[i].cooldown_s)||60,
+    laptop_siren:el.querySelector('.rl-sir').checked,
+    r2_backup:el.querySelector('.rl-r2').checked,
+    webhook_url:el.querySelector('.rl-wh').value.trim(),
+    webhook_payload:(autoRules[i]&&autoRules[i].webhook_payload)||'',
+  }));
+  renderRules();
+  $('au-add-rule').onclick=()=>{
+    autoRules=collectRules();
+    autoRules.push({id:'rule_'+(autoRules.length+1),name:'Aturan Baru',enabled:true,trigger:'suspicious',time_start:'22:00',time_end:'05:00',cooldown_s:60,laptop_siren:true,webhook_url:'',webhook_payload:'',r2_backup:true});
+    renderRules();
+  };
+  $('au-save').onclick=async()=>{
+    haptic(15);$('au-save').disabled=true;
+    const payload={daily_report_enabled:$('au-daily').checked,daily_report_time:$('au-time').value||'07:00',rules:collectRules()};
+    try{
+      const r=await apiFetch('/api/automation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      if(r.ok)toast('Aturan otomasi & jadwal laporan harian disimpan!');
+      else toast('Gagal menyimpan otomasi',true);
+    }catch(e){if(e.message!=='auth')toast('Gagal menyimpan otomasi',true)}
+    $('au-save').disabled=false;
+  };
+  $('au-siren-test').onclick=async()=>{
+    haptic(25);$('au-siren-test').disabled=true;
+    try{
+      const r=await apiFetch('/api/automation/test-siren',{method:'POST'});
+      const d=await r.json();
+      toast(d.message||d.detail||'Sirine dites!',!r.ok||!d.ok);
+    }catch(e){if(e.message!=='auth')toast('Gagal menyalakan sirine laptop',true)}
+    $('au-siren-test').disabled=false;
+  };
+  $('au-send-now').onclick=async()=>{
+    haptic(18);const b=$('au-send-now');b.disabled=true;b.textContent='Menyusun AI...';
+    try{
+      const r=await apiFetch('/api/automation/send-report',{method:'POST'});
+      const d=await r.json();
+      if(r.ok&&d.ok)toast('Laporan Harian AI berhasil dikirim ke Telegram/Discord/WA!');
+      else toast(d.detail||'Gagal mengirim laporan harian AI',true);
+    }catch(e){if(e.message!=='auth')toast('Gagal menghubungi server untuk laporan AI',true)}
+    b.disabled=false;b.textContent='Kirim Laporan';
+  };
+
+  // Wire Cloudflare R2 Backup
+  $('r2-save').onclick=async()=>{
+    haptic(15);$('r2-save').disabled=true;
+    const payload={
+      mode:$('r2-mode').value,endpoint:$('r2-ep').value.trim(),bucket:$('r2-bkt').value.trim(),
+      access_key_id:$('r2-ak').value.trim(),secret_access_key:$('r2-sk').value.trim(),public_url:$('r2-pub').value.trim(),
+    };
+    try{
+      const r=await apiFetch('/api/backup/r2',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      if(r.ok){toast('Pengaturan Backup Cloudflare R2 disimpan!');renderSettings()}
+      else toast('Gagal menyimpan R2',true);
+    }catch(e){if(e.message!=='auth')toast('Gagal menyimpan R2',true)}
+    $('r2-save').disabled=false;
+  };
+  $('r2-test').onclick=async()=>{
+    haptic(15);const b=$('r2-test');b.disabled=true;b.textContent='Menguji...';
+    try{
+      const r=await apiFetch('/api/backup/r2/test',{method:'POST'});
+      const d=await r.json();
+      toast(d.message||(d.ok?'Koneksi R2 sukses!':'Koneksi R2 gagal'),!d.ok);
+    }catch(e){if(e.message!=='auth')toast('Gagal menguji koneksi R2',true)}
+    b.disabled=false;b.textContent='Tes Koneksi R2';
+  };
+
+  // Wire Multi-Account Roles
+  $('rl-save').onclick=async()=>{
+    haptic(15);$('rl-save').disabled=true;
+    try{
+      const r=await apiFetch('/api/users/roles',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({admin_emails:$('rl-adm').value.trim(),viewer_emails:$('rl-view').value.trim()})});
+      if(r.ok){toast('Hak akses Admin & Keluarga disimpan!');renderSettings()}
+      else toast('Gagal menyimpan hak akses',true);
+    }catch(e){if(e.message!=='auth')toast('Gagal menyimpan hak akses',true)}
+    $('rl-save').disabled=false;
+  };
 
   // Wire Third-Party Integrations save & test
   $('save-int').onclick=async()=>{
@@ -1830,6 +2518,7 @@ async function renderSettings(){
       loiter_seconds:+$('s-loiter').value||20,instant_alarm:$('s-instant').checked,
       gemini_model:gem==='off'?'':gem,retention_days:+$('s-ret').value||7,min_free_gb:+$('s-free').value||5,
       telegram_token:$('s-tgt').value.trim(),telegram_chat_id:$('s-tgc').value.trim(),
+      face_whitelist_enabled:$('face-en').checked,
     };
     const r=await apiFetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     if(r.ok){toast('Pengaturan disimpan & langsung aktif!');loadStatus()}else toast('Gagal menyimpan pengaturan',true);
@@ -1911,7 +2600,7 @@ $('v').onclick=e=>{
     $('lbv').pause();$('lbv').style.display='none';$('lbi').style.display='block';$('lbi').src=lb;
     $('lb-ai').textContent=aiNote;$('lb-ai').classList.toggle('show',!!aiNote);
     $('lb-cap').textContent=t.dataset.cap;$('lb-dl').href=lb+(lb.includes('?')?'&dl=1':'?dl=1');$('lb-dl').download=lbItem.name;
-    $('lb-del').style.display='';$('lb').classList.add('open');return;
+    $('lb-del').style.display=userRole==='viewer'?'none':'';$('lb').classList.add('open');return;
   }
   const vid=t.dataset.vid;
   if(vid){
@@ -1932,6 +2621,7 @@ document.onkeydown=e=>{if(e.key==='Escape'){closeAi();closeLb();$('cm-cancel').c
 /* ---------- NAVIGATION & ANDROID DEEP-LINK HOOKS ---------- */
 function show(){
   clearTimeout(liveTimer);
+  stopRtc();
   if(tab==='events')$('ev-badge').classList.remove('show');
   if(tab==='live')renderLive();
   else if(tab==='events'||tab==='galeri')renderListShell();

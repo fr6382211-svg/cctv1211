@@ -13,9 +13,13 @@ import uuid
 from datetime import datetime
 import cv2
 import ai_vision as ai
+import automation
 import cam_net
+import cameras_cfg
 import config as C
+import face_db
 import integrations
+import r2_backup
 import supa
 import tg_bot
 from ultralytics import YOLO
@@ -24,11 +28,12 @@ C.need_rtsp()
 DATA = C.DATA
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 _lock = threading.Lock()
+_yolo_lock = threading.Lock()
 _conv_q: queue.Queue = queue.Queue()
 _sync_q: queue.Queue = queue.Queue()
 _ai_q: queue.Queue = queue.Queue()
 S = {
-    "small": None, "full": None, "person_time": 0.0, "person_uid": "",
+    "small": None, "full": None, "person_time": 0.0, "person_uid": "", "person_sus": False,
     "recording": False, "last_frame": time.time(), "connecting": True, "active_url": "",
 }
 
@@ -81,6 +86,8 @@ def annotate(full, detections: list[dict]):
         x1, y1, x2, y2 = d["box"]
         if d["suspicious"]:
             color = (0, 0, 255)
+        elif d.get("face_whitelisted"):
+            color = (240, 200, 40)
         elif d["category"] == "person":
             color = (0, 210, 70)
         elif d["category"] == "vehicle":
@@ -88,7 +95,12 @@ def annotate(full, detections: list[dict]):
         else:
             color = (220, 200, 0)
         cv2.rectangle(img, (x1, y1), (x2, y2), color, th)
-        tag = "MENCURIGAKAN" if d["suspicious"] else d["label"]
+        if d["suspicious"]:
+            tag = "MENCURIGAKAN"
+        elif d.get("face_whitelisted") and d.get("face_name"):
+            tag = f"Keluarga: {d['face_name']}"
+        else:
+            tag = d["label"]
         if d["color"]:
             tag += f" ({d['color']})"
         if d["height_cm"]:
@@ -118,7 +130,7 @@ def notify_all_channels(img, title: str, message: str, event_payload: dict, susp
         print("[detektor] notifikasi gagal:", e, flush=True)
 
 
-def to_h264(src, thumb_path=None, clip_uid=""):
+def to_h264(src, thumb_path=None, clip_uid="", is_sus: bool = False):
     if not src or not src.exists():
         return
     tmp = src.with_name(src.stem + "_conv.mp4")
@@ -136,7 +148,7 @@ def to_h264(src, thumb_path=None, clip_uid=""):
         dst = src.with_name(src.stem.replace("_raw", "") + ".mp4")
         tmp.replace(dst)
         if clip_uid:
-            _sync_q.put(("clip", clip_uid, dst.name))
+            _sync_q.put(("clip", clip_uid, dst.name, bool(is_sus)))
     else:
         tmp.unlink(missing_ok=True)
         if thumb_path is not None:
@@ -146,9 +158,11 @@ def to_h264(src, thumb_path=None, clip_uid=""):
 
 def convert_worker():
     while True:
-        src, thumb_path, clip_uid = _conv_q.get()
+        item = _conv_q.get()
+        src, thumb_path, clip_uid = item[:3]
+        is_sus = bool(item[3]) if len(item) > 3 else False
         try:
-            to_h264(src, thumb_path, clip_uid)
+            to_h264(src, thumb_path, clip_uid, is_sus=is_sus)
         finally:
             _conv_q.task_done()
 
@@ -159,10 +173,17 @@ def sync_worker():
         try:
             kind = job[0]
             if kind == "event":
-                supa.record_event(**job[1])
+                ev_kw = job[1]
+                supa.record_event(**ev_kw)
+                if r2_backup.is_configured() and ev_kw.get("local_photo"):
+                    if C.R2_BACKUP_MODE == "all_clips" or ev_kw.get("suspicious"):
+                        r2_backup.backup_file(DATA / "foto" / ev_kw["local_photo"], f"photos/{ev_kw['local_photo']}", "image/jpeg")
             elif kind == "clip":
-                _, uid, clip_name = job
+                uid, clip_name = job[1], job[2]
+                is_sus = bool(job[3]) if len(job) > 3 else False
                 supa.update_event_clip(uid, clip_name, upload_clip=True)
+                if r2_backup.is_configured() and (C.R2_BACKUP_MODE == "all_clips" or is_sus):
+                    r2_backup.backup_file(DATA / "klip" / clip_name, f"clips/{clip_name}", "video/mp4")
             elif kind == "ai":
                 _, uid, summary, age_range = job
                 supa.update_event_ai(uid, summary, age_range)
@@ -249,7 +270,8 @@ def detect_loop(model):
             continue
 
         cls_ids, cls_lookup = ai.active_classes(C.DETECT_CLASSES)
-        res = model(roi, classes=cls_ids, conf=C.CONF, imgsz=C.YOLO_IMGSZ, verbose=False)[0]
+        with _yolo_lock:
+            res = model(roi, classes=cls_ids, conf=C.CONF, imgsz=C.YOLO_IMGSZ, verbose=False)[0]
         now = time.time()
         if len(res.boxes) == 0:
             if now - last_person_seen > 5.0:
@@ -261,6 +283,7 @@ def detect_loop(model):
         sx, sy = FW / max(1, W), FH / max(1, H)
         night_mode = ai.is_night_ir(src_full)
         dt_now = datetime.now()
+        face_check = bool(C.FACE_WHITELIST_ENABLED and face_db.has_members())
 
         dets = []
         has_person = False
@@ -271,14 +294,26 @@ def detect_loop(model):
             bx1, by1, bx2, by2 = b.xyxy[0].tolist()
             fx1, fy1 = int((bx1 + x1) * sx), int((by1 + y1) * sy)
             fx2, fy2 = int((bx2 + x1) * sx), int((by2 + y1) * sy)
+            face_name = ""
+            face_whitelisted = False
             if cat == "person":
                 has_person = True
+                if face_check:
+                    crop = src_full[max(0, fy1):min(FH, fy2), max(0, fx1):min(FW, fx2)]
+                    fr = face_db.recognize_in_person_crop(crop)
+                    if fr["matched"]:
+                        face_name = fr["name"]
+                        face_whitelisted = bool(fr["whitelist"])
+                    elif fr["face_found"]:
+                        face_name = "Orang Tidak Dikenal"
             dets.append({
                 "category": cat, "label": lbl, "conf": conf_v,
                 "box": (fx1, fy1, fx2, fy2),
                 "norm": (fx1 / max(1, FW), fy1 / max(1, FH), fx2 / max(1, FW), fy2 / max(1, FH)),
                 "color": ai.detect_color_label(src_full, (fx1, fy1, fx2, fy2), cat, lbl, night_mode),
                 "suspicious": False, "reasons": [],
+                "face_name": face_name,
+                "face_whitelisted": face_whitelisted,
                 "height_cm": ai.estimate_height_cm(
                     (fx1 / max(1, FW), fy1 / max(1, FH), fx2 / max(1, FW), fy2 / max(1, FH)),
                     C.HEIGHT_REF,
@@ -297,12 +332,13 @@ def detect_loop(model):
                 reasons = []
                 if C.INSTANT_ALARM:
                     reasons.append("Mode Siaga Penuh")
-                if in_night:
-                    reasons.append("Jam Rawan")
-                if streak >= C.LOITER_SECONDS:
-                    reasons.append(f"Berlama-lama ({int(streak)}d)")
-                if ai.in_danger_roi(d["norm"], C.DANGER_ROI):
-                    reasons.append("Zona Terlarang")
+                if not d.get("face_whitelisted"):
+                    if in_night:
+                        reasons.append("Jam Rawan")
+                    if streak >= C.LOITER_SECONDS:
+                        reasons.append(f"Berlama-lama ({int(streak)}d)")
+                    if ai.in_danger_roi(d["norm"], C.DANGER_ROI):
+                        reasons.append("Zona Terlarang")
                 if reasons:
                     d["suspicious"] = True
                     d["reasons"] = reasons
@@ -322,14 +358,21 @@ def detect_loop(model):
             uid = f"{stamp}_{uuid.uuid4().hex[:6]}"
             photo_name = f"{stamp}.jpg"
             img = annotate(src_full, dets)
-            cv2.imwrite(str(DATA / "foto" / photo_name), img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            photo_file = DATA / "foto" / photo_name
+            cv2.imwrite(str(photo_file), img, [cv2.IMWRITE_JPEG_QUALITY, 90])
             save_thumb(img, "foto", stamp)
 
             colors = list(dict.fromkeys(d["color"] for d in dets if d["color"]))
+            for d in dets:
+                if d.get("face_whitelisted") and d.get("face_name"):
+                    tag_f = f"Keluarga: {d['face_name']}"
+                    if tag_f not in colors:
+                        colors.insert(0, tag_f)
             reasons = list(dict.fromkeys(r for d in dets for r in d["reasons"]))
             upload_photo = (pcat == "person") or any_suspicious
             _sync_q.put(("event", {
                 "local_uid": uid,
+                "camera_id": C.CAMERA_ID,
                 "detected_at": dt_now.astimezone().isoformat(),
                 "category": pcat,
                 "label": primary["label"],
@@ -347,6 +390,28 @@ def detect_loop(model):
                 with _lock:
                     S["person_time"] = now
                     S["person_uid"] = uid
+                    S["person_sus"] = any_suspicious
+
+            ev_payload = {
+                "event": "detection",
+                "uid": uid,
+                "camera_id": C.CAMERA_ID,
+                "detected_at": dt_now.astimezone().isoformat(),
+                "category": pcat,
+                "label": primary["label"],
+                "confidence": round(float(primary["conf"]), 3),
+                "suspicious": any_suspicious,
+                "reasons": reasons,
+                "colors": colors,
+                "est_height_cm": primary["height_cm"],
+                "face_name": primary.get("face_name", ""),
+                "face_whitelisted": bool(primary.get("face_whitelisted")),
+            }
+            threading.Thread(
+                target=automation.evaluate_event,
+                args=(ev_payload, photo_file),
+                daemon=True,
+            ).start()
 
             if C.has_ai_vision() and (any_suspicious or (has_person and now - last_gemini > C.GEMINI_COOLDOWN)):
                 if not any_suspicious or (now - last_gemini > 15.0):
@@ -360,31 +425,21 @@ def detect_loop(model):
                         _ai_q.put((uid, gjpg.tobytes(), ctx))
 
             if (has_person or any_suspicious) and (now - last_notify > C.NOTIFY_COOLDOWN or any_suspicious):
-                last_notify = now
-                title = f"{'🚨 MENCURIGAKAN' if any_suspicious else '📌 ' + primary['label']} Terdeteksi"
-                msg_lines = [f"Waktu: {stamp}"]
-                if colors:
-                    msg_lines.append(f"Ciri: {', '.join(colors)}")
-                if reasons:
-                    msg_lines.append(f"Alasan: {', '.join(reasons)}")
-                ev_payload = {
-                    "event": "detection",
-                    "uid": uid,
-                    "camera_id": C.CAMERA_ID,
-                    "detected_at": dt_now.astimezone().isoformat(),
-                    "category": pcat,
-                    "label": primary["label"],
-                    "confidence": round(float(primary["conf"]), 3),
-                    "suspicious": any_suspicious,
-                    "reasons": reasons,
-                    "colors": colors,
-                    "est_height_cm": primary["height_cm"],
-                }
-                threading.Thread(
-                    target=notify_all_channels,
-                    args=(img, title, "\n".join(msg_lines), ev_payload, any_suspicious),
-                    daemon=True,
-                ).start()
+                if not (primary.get("face_whitelisted") and not any_suspicious):
+                    last_notify = now
+                    title = f"{'🚨 MENCURIGAKAN' if any_suspicious else '📌 ' + primary['label']} Terdeteksi"
+                    msg_lines = [f"Waktu: {stamp}"]
+                    if primary.get("face_name"):
+                        msg_lines.append(f"Wajah: {primary['face_name']}")
+                    if colors:
+                        msg_lines.append(f"Ciri: {', '.join(colors)}")
+                    if reasons:
+                        msg_lines.append(f"Alasan: {', '.join(reasons)}")
+                    threading.Thread(
+                        target=notify_all_channels,
+                        args=(img, title, "\n".join(msg_lines), ev_payload, any_suspicious),
+                        daemon=True,
+                    ).start()
         elif has_person or any_suspicious:
             with _lock:
                 S["person_time"] = now
@@ -498,6 +553,167 @@ def _current_full_frame():
         return f.copy() if f is not None else None
 
 
+def _extra_camera_worker(cam_id: str, cam_name: str, rtsp_url: str, model, stop_ev: threading.Event):
+    """Worker ringan untuk kamera tambahan (maks 3): tulis live_{id}.jpg + deteksi YOLO + otomasi."""
+    info = cam_net.parse_rtsp(rtsp_url)
+    live_path = cameras_cfg.live_jpg_path(cam_id)
+    prev_g = None
+    last_snap = 0.0
+    last_notify = 0.0
+    fail_streak = 0
+
+    while not stop_ev.is_set():
+        if not info["valid"] or not cam_net.tcp_reachable(info["host"], info["port"], timeout=2.5):
+            fail_streak += 1
+            stop_ev.wait(min(20, 6 + fail_streak * 2))
+            continue
+
+        cap = _make_capture(rtsp_url, "tcp" if C.RTSP_TRANSPORT != "udp" else "udp")
+        if not cap.isOpened():
+            cap.release()
+            fail_streak += 1
+            stop_ev.wait(min(18, 6 + fail_streak * 2))
+            continue
+
+        fail_streak = 0
+        print(f"[detektor:{cam_id}] Kamera tambahan '{cam_name}' terhubung ({info['host']})", flush=True)
+        last_live_t = 0.0
+        last_det_t = 0.0
+        while not stop_ev.is_set():
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                break
+            now = time.time()
+            if now - last_live_t >= 0.5:
+                last_live_t = now
+                try:
+                    fh, fw = frame.shape[:2]
+                    lw, lh = fit_size(fw, fh, 640, 360)
+                    limg = frame if (fw == lw and fh == lh) else cv2.resize(frame, (lw, lh))
+                    ok_j, jpg = cv2.imencode(".jpg", limg, [cv2.IMWRITE_JPEG_QUALITY, 70])
+                    if ok_j:
+                        C.atomic_write(live_path, jpg.tobytes())
+                except OSError:
+                    pass
+
+            if now - last_det_t < max(1.5, C.DETECT_INTERVAL):
+                continue
+            last_det_t = now
+            g = cv2.GaussianBlur(cv2.cvtColor(cv2.resize(frame, (240, 135)), cv2.COLOR_BGR2GRAY), (5, 5), 0)
+            moved = False
+            if prev_g is not None and prev_g.shape == g.shape:
+                _, th_m = cv2.threshold(cv2.absdiff(prev_g, g), 25, 255, cv2.THRESH_BINARY)
+                moved = cv2.countNonZero(th_m) > max(20, C.MOTION_PIXELS // 2)
+            prev_g = g
+            if not moved:
+                continue
+
+            cls_ids, cls_lookup = ai.active_classes(C.DETECT_CLASSES)
+            with _yolo_lock:
+                res = model(frame, classes=cls_ids, conf=C.CONF, imgsz=C.YOLO_IMGSZ, verbose=False)[0]
+            if len(res.boxes) == 0:
+                continue
+
+            FH, FW = frame.shape[:2]
+            night_mode = ai.is_night_ir(frame)
+            dt_now = datetime.now()
+            in_night = ai.in_night_window(dt_now, C.SUSPICIOUS_START, C.SUSPICIOUS_END)
+            face_check = bool(C.FACE_WHITELIST_ENABLED and face_db.has_members())
+            dets = []
+            for b in res.boxes:
+                cid_b = int(b.cls[0])
+                cat, lbl = cls_lookup.get(cid_b, ("person", "Orang"))
+                fx1, fy1, fx2, fy2 = [int(v) for v in b.xyxy[0].tolist()]
+                fname, fwhite = "", False
+                if cat == "person" and face_check:
+                    crop = frame[max(0, fy1):min(FH, fy2), max(0, fx1):min(FW, fx2)]
+                    fr = face_db.recognize_in_person_crop(crop)
+                    if fr["matched"]:
+                        fname, fwhite = fr["name"], bool(fr["whitelist"])
+                    elif fr["face_found"]:
+                        fname = "Orang Tidak Dikenal"
+                reasons = []
+                if cat == "person":
+                    if C.INSTANT_ALARM:
+                        reasons.append("Mode Siaga Penuh")
+                    if not fwhite and in_night:
+                        reasons.append("Jam Rawan")
+                dets.append({
+                    "category": cat, "label": lbl, "conf": float(b.conf[0]),
+                    "box": (fx1, fy1, fx2, fy2),
+                    "norm": (fx1 / max(1, FW), fy1 / max(1, FH), fx2 / max(1, FW), fy2 / max(1, FH)),
+                    "color": ai.detect_color_label(frame, (fx1, fy1, fx2, fy2), cat, lbl, night_mode),
+                    "suspicious": bool(reasons), "reasons": reasons,
+                    "face_name": fname, "face_whitelisted": fwhite, "height_cm": None,
+                })
+
+            any_sus = any(d["suspicious"] for d in dets)
+            primary = max(dets, key=lambda d: (1 if d["suspicious"] else 0, d["conf"]))
+            if now - last_snap > max(8.0, C.SNAP_COOLDOWN):
+                last_snap = now
+                stamp = dt_now.strftime("%Y-%m-%d_%H-%M-%S")
+                uid = f"{cam_id}_{stamp}_{uuid.uuid4().hex[:5]}"
+                photo_name = f"{cam_id}_{stamp}.jpg"
+                img = annotate(frame, dets)
+                pfile = DATA / "foto" / photo_name
+                cv2.imwrite(str(pfile), img, [cv2.IMWRITE_JPEG_QUALITY, 88])
+                save_thumb(img, "foto", f"{cam_id}_{stamp}")
+                colors = list(dict.fromkeys([f"Kamera: {cam_name}"] + [d["color"] for d in dets if d["color"]]))
+                reasons = list(dict.fromkeys(r for d in dets for r in d["reasons"]))
+                _sync_q.put(("event", {
+                    "local_uid": uid, "camera_id": cam_id, "detected_at": dt_now.astimezone().isoformat(),
+                    "category": primary["category"], "label": primary["label"], "confidence": primary["conf"],
+                    "colors": colors, "suspicious": any_sus, "reasons": reasons, "est_height_cm": None,
+                    "local_photo": photo_name, "upload_photo": (primary["category"] == "person") or any_sus,
+                }))
+                ev_payload = {
+                    "event": "detection", "uid": uid, "camera_id": cam_id,
+                    "detected_at": dt_now.astimezone().isoformat(),
+                    "category": primary["category"], "label": primary["label"],
+                    "suspicious": any_sus, "reasons": reasons, "colors": colors,
+                    "face_name": primary.get("face_name", ""), "face_whitelisted": bool(primary.get("face_whitelisted")),
+                }
+                threading.Thread(target=automation.evaluate_event, args=(ev_payload, pfile), daemon=True).start()
+                if (primary["category"] == "person" or any_sus) and (now - last_notify > C.NOTIFY_COOLDOWN or any_sus):
+                    if not (primary.get("face_whitelisted") and not any_sus):
+                        last_notify = now
+                        title = f"{'🚨 MENCURIGAKAN' if any_sus else '📌 ' + primary['label']} ({cam_name})"
+                        threading.Thread(
+                            target=notify_all_channels,
+                            args=(img, title, f"Kamera: {cam_name}\nWaktu: {stamp}", ev_payload, any_sus),
+                            daemon=True,
+                        ).start()
+        cap.release()
+        stop_ev.wait(4)
+
+
+def extra_cameras_manager(model):
+    """Pantau data/cameras.json dan jalankan worker deteksi untuk kamera tambahan."""
+    workers: dict[str, tuple[str, threading.Event]] = {}
+    while True:
+        try:
+            cams = cameras_cfg.list_cameras(include_secrets=True)
+            desired = {
+                c["id"]: (c.get("name", c["id"]), c.get("rtsp_url", ""))
+                for c in cams
+                if not c.get("primary") and c.get("enabled", True) and c.get("rtsp_url")
+            }
+            for cid in list(workers.keys()):
+                old_url, ev = workers[cid]
+                if cid not in desired or desired[cid][1] != old_url:
+                    ev.set()
+                    workers.pop(cid, None)
+            for cid, (cname, url) in desired.items():
+                if cid not in workers:
+                    ev = threading.Event()
+                    t = threading.Thread(target=_extra_camera_worker, args=(cid, cname, url, model, ev), daemon=True)
+                    t.start()
+                    workers[cid] = (url, ev)
+        except Exception as e:
+            print("[detektor] extra cameras manager error:", e, flush=True)
+        time.sleep(10)
+
+
 def main():
     if not shutil.which("ffmpeg"):
         raise SystemExit("FFmpeg tidak ditemukan. Jalankan install.bat terlebih dahulu.")
@@ -507,6 +723,8 @@ def main():
     threading.Thread(target=sync_worker, daemon=True).start()
     threading.Thread(target=ai_worker, daemon=True).start()
     threading.Thread(target=detect_loop, args=(model,), daemon=True).start()
+    threading.Thread(target=extra_cameras_manager, args=(model,), daemon=True).start()
+    threading.Thread(target=automation.daily_report_loop, args=(supa,), daemon=True).start()
     threading.Thread(target=tg_bot.poll_forever, args=(_current_full_frame,), daemon=True).start()
     threading.Thread(target=watchdog, daemon=True).start()
 
@@ -516,6 +734,7 @@ def main():
     buf = collections.deque(maxlen=max(1, int(C.PRE_SECONDS * 30)))
     writer = raw_path = thumb_path = None
     clip_uid = ""
+    clip_sus = False
     clip_end = clip_start = handled = last_live = last_cloud_live = prev_frame_ts = last_url_chk = 0.0
     print(f"[detektor] jalan (fps~{fps_ema:.0f}, kelas={C.DETECT_CLASSES}, imgsz={C.YOLO_IMGSZ})", flush=True)
 
@@ -546,8 +765,9 @@ def main():
             if writer is not None:
                 writer.release()
                 writer = None
-                _conv_q.put((raw_path, thumb_path, clip_uid))
+                _conv_q.put((raw_path, thumb_path, clip_uid, clip_sus))
                 clip_uid = ""
+                clip_sus = False
             time.sleep(1 if url_swapped else 4)
             cap = open_cap()
             continue
@@ -568,13 +788,14 @@ def main():
             S["full"] = frame
             pt = S["person_time"]
             p_uid = S["person_uid"]
+            p_sus = S["person_sus"]
 
         buf_max = max(1, int(C.PRE_SECONDS * fps_ema))
         buf.append(small)
         while len(buf) > buf_max:
             buf.popleft()
 
-        if now - last_live >= 1.0:
+        if now - last_live >= 0.35:
             last_live = now
             try:
                 lw, lh = fit_size(tw, th, 640, 360)
@@ -593,6 +814,7 @@ def main():
 
         if pt > handled:
             handled = pt
+            clip_sus = clip_sus or bool(p_sus)
             if writer is None:
                 stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
                 raw_path = DATA / "klip" / f"{stamp}_raw.mp4"
@@ -625,8 +847,9 @@ def main():
                 writer = None
                 with _lock:
                     S["recording"] = False
-                _conv_q.put((raw_path, thumb_path, clip_uid))
+                _conv_q.put((raw_path, thumb_path, clip_uid, clip_sus))
                 clip_uid = ""
+                clip_sus = False
                 print("[detektor] klip selesai", flush=True)
 
 

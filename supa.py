@@ -236,6 +236,7 @@ def record_event(
     est_height_cm: int | None,
     local_photo: str = "",
     upload_photo: bool = False,
+    camera_id: str = "",
 ) -> str:
     photo_remote = ""
     if upload_photo and local_photo:
@@ -244,7 +245,7 @@ def record_event(
 
     row = {
         "local_uid": local_uid,
-        "camera_id": C.CAMERA_ID,
+        "camera_id": camera_id or C.CAMERA_ID,
         "detected_at": detected_at,
         "category": category,
         "label": label,
@@ -325,7 +326,7 @@ def _row_matches_tokens(d: dict, tokens: list[str]) -> bool:
     return all(t in blob for t in tokens)
 
 
-def query_cloud_events(category: str = "", suspicious_only: bool = False, date: str = "", offset: int = 0, limit: int = 50, require_media: str = "", q: str = ""):
+def query_cloud_events(category: str = "", suspicious_only: bool = False, date: str = "", offset: int = 0, limit: int = 50, require_media: str = "", q: str = "", camera_id: str = ""):
     if not C.has_supabase():
         return {"items": [], "total": 0, "has_more": False}
     tokens = [t for t in q.strip().lower().split() if t]
@@ -334,6 +335,8 @@ def query_cloud_events(category: str = "", suspicious_only: bool = False, date: 
         params.append(("limit", "500"))
     else:
         params.extend([("limit", str(limit)), ("offset", str(offset))])
+    if camera_id:
+        params.append(("camera_id", f"eq.{camera_id}"))
     if category in ("person", "animal", "vehicle"):
         params.append(("category", f"eq.{category}"))
     if suspicious_only:
@@ -373,6 +376,7 @@ def query_cloud_events(category: str = "", suspicious_only: bool = False, date: 
     for d in rows:
         items.append({
             "uid": d.get("local_uid", ""),
+            "camera_id": d.get("camera_id", C.CAMERA_ID),
             "detected_at": d.get("detected_at", ""),
             "category": d.get("category", "person"),
             "label": d.get("label", "Orang"),
@@ -394,11 +398,14 @@ def query_cloud_events(category: str = "", suspicious_only: bool = False, date: 
     return {"items": items, "total": total, "has_more": offset + len(items) < total}
 
 
-def query_events(category: str = "", suspicious_only: bool = False, date: str = "", offset: int = 0, limit: int = 50, q: str = ""):
+def query_events(category: str = "", suspicious_only: bool = False, date: str = "", offset: int = 0, limit: int = 50, q: str = "", camera_id: str = ""):
     if C.IS_VERCEL and C.has_supabase():
-        return query_cloud_events(category=category, suspicious_only=suspicious_only, date=date, offset=offset, limit=limit, q=q)
+        return query_cloud_events(category=category, suspicious_only=suspicious_only, date=date, offset=offset, limit=limit, q=q, camera_id=camera_id)
 
     where, params = [], []
+    if camera_id:
+        where.append("camera_id=?")
+        params.append(camera_id)
     if category in ("person", "animal", "vehicle"):
         where.append("category=?")
         params.append(category)
@@ -434,6 +441,7 @@ def query_events(category: str = "", suspicious_only: bool = False, date: str = 
             need_sign.append(d["clip_path"])
         items.append({
             "uid": d["local_uid"],
+            "camera_id": d["camera_id"],
             "detected_at": d["detected_at"],
             "category": d["category"],
             "label": d["label"],
@@ -774,6 +782,8 @@ def pull_cloud_settings() -> bool:
         "TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID", "INSTANT_ALARM",
         "DISCORD_WEBHOOK_URL", "NTFY_TOPIC", "NTFY_SERVER",
         "FONNTE_TOKEN", "WA_TARGET", "CUSTOM_WEBHOOK_URL", "WEBHOOK_SECRET",
+        "VIEWER_EMAILS", "ADMIN_EMAIL", "DAILY_REPORT_ENABLED", "DAILY_REPORT_TIME",
+        "R2_BACKUP_MODE", "R2_ENDPOINT", "R2_BUCKET", "R2_PUBLIC_URL", "FACE_WHITELIST_ENABLED",
     }
     updates = {k: str(v) for k, v in cfg.items() if k in allowed_keys}
     if updates:
@@ -829,6 +839,42 @@ def _allowed_admin_emails() -> set[str]:
     return {e.strip().lower() for e in C.ADMIN_EMAIL.split(",") if e.strip()}
 
 
+def _allowed_viewer_emails() -> set[str]:
+    if not C.VIEWER_EMAILS:
+        return set()
+    return {e.strip().lower() for e in C.VIEWER_EMAILS.split(",") if e.strip()}
+
+
+def _allowed_login_emails() -> set[str]:
+    admins = _allowed_admin_emails()
+    if not admins:
+        return set()
+    return admins | _allowed_viewer_emails()
+
+
+def role_for_email(email: str) -> str:
+    em = (email or "").strip().lower()
+    admins = _allowed_admin_emails()
+    viewers = _allowed_viewer_emails()
+    if em and em in viewers and em not in admins:
+        return "viewer"
+    return "admin"
+
+
+def list_auth_users_safe() -> list[dict]:
+    out = []
+    for u in _auth_users():
+        em = str(u.get("email") or "").strip().lower()
+        if not em:
+            continue
+        out.append({
+            "email": em,
+            "role": role_for_email(em),
+            "created_at": str(u.get("created_at") or "")[:10],
+        })
+    return out
+
+
 def needs_admin_bootstrap() -> bool:
     if not C.has_supabase_secret():
         return False
@@ -856,9 +902,9 @@ def bootstrap_admin(email: str, password: str) -> dict:
 
 def sign_in(email: str, password: str) -> dict:
     email = email.strip().lower()
-    allowed = _allowed_admin_emails()
+    allowed = _allowed_login_emails()
     if allowed and email not in allowed:
-        raise PermissionError("Email ini tidak terdaftar sebagai pemilik CCTV.")
+        raise PermissionError("Email ini tidak terdaftar sebagai pemilik atau anggota keluarga CCTV.")
     with _http() as cl:
         r = cl.post(
             f"{C.SUPABASE_URL}/auth/v1/token?grant_type=password",
@@ -888,6 +934,31 @@ def refresh_session(refresh_token: str) -> dict | None:
     return None
 
 
+_role_sync_ts = 0.0
+
+
+def sync_roles_from_cloud(token: str = ""):
+    global _role_sync_ts
+    now = time.time()
+    if not (C.IS_VERCEL and C.has_supabase()) or (now - _role_sync_ts < 45.0):
+        return
+    _role_sync_ts = now
+    prev = current_user_token.get()
+    if token:
+        current_user_token.set(token)
+    try:
+        cfg, _ = get_cloud_settings()
+        if cfg:
+            upd = {}
+            for k in ("ADMIN_EMAIL", "VIEWER_EMAILS"):
+                if k in cfg:
+                    upd[k] = str(cfg[k])
+            if upd:
+                C.update_env(upd)
+    finally:
+        current_user_token.set(prev)
+
+
 def verify_jwt(token: str) -> dict | None:
     if not (token and C.has_supabase()):
         return None
@@ -895,7 +966,14 @@ def verify_jwt(token: str) -> dict | None:
     now = time.time()
     cached = _jwt_cache.get(key)
     if cached and cached[0] > now:
-        return cached[1]
+        sync_roles_from_cloud(token)
+        c_out = dict(cached[1])
+        em_c = (c_out.get("email") or "").lower()
+        allowed_c = _allowed_login_emails()
+        if allowed_c and em_c not in allowed_c:
+            return None
+        c_out["role"] = role_for_email(em_c)
+        return c_out
 
     claims = None
     try:
@@ -920,10 +998,12 @@ def verify_jwt(token: str) -> dict | None:
 
     if not claims:
         return None
+    sync_roles_from_cloud(token)
     email = (claims.get("email") or "").lower()
-    allowed = _allowed_admin_emails()
+    allowed = _allowed_login_emails()
     if allowed and email not in allowed:
         return None
+    claims["role"] = role_for_email(email)
     exp = min(float(claims.get("exp") or now + 60), now + 60)
-    _jwt_cache[key] = (exp, claims)
+    _jwt_cache[key] = (exp, dict(claims))
     return claims

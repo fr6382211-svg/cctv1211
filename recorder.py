@@ -227,6 +227,71 @@ def record_forever():
         time.sleep(wait_s)
 
 
+def _record_extra_camera(cam_id: str, rtsp_url: str, stop_ev: threading.Event, timeout_opt: list[str]):
+    """Rekam 24 jam kamera tambahan ke data/rekaman/{cam_id}_YYYY-MM-DD_HH-MM-SS.mp4."""
+    out = (C.DATA / "rekaman" / f"{cam_id}_%Y-%m-%d_%H-%M-%S.mp4").as_posix()
+    info = cam_net.parse_rtsp(rtsp_url)
+    fail_streak = 0
+    while not stop_ev.is_set():
+        if not info["valid"] or not cam_net.tcp_reachable(info["host"], info["port"], timeout=2.5):
+            fail_streak += 1
+            stop_ev.wait(min(20, 6 + fail_streak * 2))
+            continue
+        transport = "tcp" if C.RTSP_TRANSPORT != "udp" else "udp"
+        cmd = [
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "-rtsp_transport", transport, *timeout_opt, "-i", rtsp_url,
+            "-map", "0:v:0", "-c:v", "copy", "-an",
+            "-f", "segment", "-segment_time", str(C.SEGMENT_SECONDS),
+            "-strftime", "1", "-reset_timestamps", "1", "-segment_format", "mp4",
+            "-segment_format_options", "movflags=+frag_keyframe+empty_moov+default_base_moof",
+            out,
+        ]
+        print(f"[perekam:{cam_id}] Mulai merekam 24 jam ({info['host']}:{info['port']})...", flush=True)
+        p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        while p.poll() is None and not stop_ev.is_set():
+            stop_ev.wait(4)
+        if stop_ev.is_set() and p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+            break
+        fail_streak = min(fail_streak + 1, 6)
+        stop_ev.wait(8)
+
+
+def extra_recorders_manager():
+    """Pantau data/cameras.json dan jalankan perekam 24 jam untuk kamera tambahan (maks 3)."""
+    import cameras_cfg
+    timeout_opt = _rtsp_timeout_opt()
+    workers: dict[str, tuple[str, threading.Event]] = {}
+    while True:
+        try:
+            cams = cameras_cfg.list_cameras(include_secrets=True)
+            desired = {
+                c["id"]: c.get("rtsp_url", "")
+                for c in cams
+                if not c.get("primary") and c.get("enabled", True) and c.get("rtsp_url")
+            }
+            for cid in list(workers.keys()):
+                old_url, ev = workers[cid]
+                if cid not in desired or desired[cid] != old_url:
+                    ev.set()
+                    workers.pop(cid, None)
+            for cid, url in desired.items():
+                if cid not in workers:
+                    ev = threading.Event()
+                    t = threading.Thread(target=_record_extra_camera, args=(cid, url, ev, timeout_opt), daemon=True)
+                    t.start()
+                    workers[cid] = (url, ev)
+        except Exception as e:
+            print("[perekam] extra manager error:", e, flush=True)
+        time.sleep(10)
+
+
 if __name__ == "__main__":
     threading.Thread(target=cleanup_loop, daemon=True).start()
+    threading.Thread(target=extra_recorders_manager, daemon=True).start()
     record_forever()

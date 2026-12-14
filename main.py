@@ -188,6 +188,8 @@ if __name__ == "__main__":
     wcmd[wcmd.index("--port") + 1] = str(active_port)
     if C.ENABLE_TUNNEL:
         SERVICES["tunnel"] = [sys.executable, "tunnel.py", str(active_port)]
+    if C.ENABLE_WEBRTC and (shutil.which("go2rtc") or (C.BASE_DIR / "go2rtc.exe").is_file() or (C.BASE_DIR / "go2rtc").is_file()):
+        SERVICES["rtc"] = [sys.executable, "rtc_stream.py"]
     _print_urls(active_port)
     job = _create_windows_job()
     procs, started_at, backoff, next_try = {}, {}, {}, {}

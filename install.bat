@@ -131,6 +131,15 @@ if errorlevel 1 if not exist "%BASE%\cloudflared.exe" (
     )
 )
 
+where go2rtc >nul 2>&1
+if errorlevel 1 if not exist "%BASE%\go2rtc.exe" (
+    echo       - Mengunduh mesin video WebRTC ^(go2rtc.exe^)...
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; $zip=Join-Path $env:TEMP 'go2rtc_cctv.zip'; $ext=Join-Path $env:TEMP 'go2rtc_cctv_ext'; Invoke-WebRequest -Uri 'https://github.com/AlexxIT/go2rtc/releases/latest/download/go2rtc_win64.zip' -OutFile $zip -UseBasicParsing; if(Test-Path $ext){Remove-Item $ext -Recurse -Force}; Expand-Archive -Path $zip -DestinationPath $ext -Force; $exe=Get-ChildItem -Path $ext -Filter 'go2rtc.exe' -Recurse | Select-Object -First 1; if(-not $exe){throw 'go2rtc.exe tidak ditemukan'}; Copy-Item $exe.FullName (Join-Path $env:BASE 'go2rtc.exe') -Force; Remove-Item $zip -Force -ErrorAction SilentlyContinue; Remove-Item $ext -Recurse -Force -ErrorAction SilentlyContinue" >> "%LOG%" 2>&1
+    if errorlevel 1 (
+        echo [PERINGATAN] go2rtc.exe belum bisa diunduh otomatis. Live video tetap berjalan via MJPEG/Snapshot.
+    )
+)
+
 if not exist ".env" if exist ".env.example" (
     copy /Y ".env.example" ".env" >nul
 )

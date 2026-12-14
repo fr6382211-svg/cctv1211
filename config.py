@@ -193,6 +193,25 @@ def reload_settings():
     CUSTOM_WEBHOOK_URL = os.getenv("CUSTOM_WEBHOOK_URL", "").strip()
     WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip()
 
+    global ENABLE_WEBRTC, GO2RTC_PORT
+    ENABLE_WEBRTC = os.getenv("ENABLE_WEBRTC", "1").strip().lower() not in ("0", "false", "off")
+    GO2RTC_PORT = max(1024, min(65535, _i("GO2RTC_PORT", 1984)))
+
+    global R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_PUBLIC_URL, R2_BACKUP_MODE
+    R2_ENDPOINT = os.getenv("R2_ENDPOINT", "").strip().rstrip("/")
+    R2_BUCKET = os.getenv("R2_BUCKET", "").strip()
+    R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID", "").strip()
+    R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "").strip()
+    R2_PUBLIC_URL = os.getenv("R2_PUBLIC_URL", "").strip().rstrip("/")
+    r2m = os.getenv("R2_BACKUP_MODE", "suspicious").strip().lower()
+    R2_BACKUP_MODE = r2m if r2m in ("off", "suspicious", "all_clips") else "suspicious"
+
+    global DAILY_REPORT_ENABLED, DAILY_REPORT_TIME, VIEWER_EMAILS, FACE_WHITELIST_ENABLED
+    DAILY_REPORT_ENABLED = os.getenv("DAILY_REPORT_ENABLED", "0").strip().lower() in ("1", "true", "on")
+    DAILY_REPORT_TIME = os.getenv("DAILY_REPORT_TIME", "07:00").strip()[:5] or "07:00"
+    VIEWER_EMAILS = os.getenv("VIEWER_EMAILS", "").strip().lower()
+    FACE_WHITELIST_ENABLED = os.getenv("FACE_WHITELIST_ENABLED", "1").strip().lower() not in ("0", "false", "off")
+
     for _s in SUBDIRS:
         try:
             (DATA / _s).mkdir(parents=True, exist_ok=True)
@@ -216,6 +235,18 @@ FONNTE_TOKEN = ""
 WA_TARGET = ""
 CUSTOM_WEBHOOK_URL = ""
 WEBHOOK_SECRET = ""
+ENABLE_WEBRTC = True
+GO2RTC_PORT = 1984
+R2_ENDPOINT = ""
+R2_BUCKET = ""
+R2_ACCESS_KEY_ID = ""
+R2_SECRET_ACCESS_KEY = ""
+R2_PUBLIC_URL = ""
+R2_BACKUP_MODE = "suspicious"
+DAILY_REPORT_ENABLED = False
+DAILY_REPORT_TIME = "07:00"
+VIEWER_EMAILS = ""
+FACE_WHITELIST_ENABLED = True
 reload_settings()
 
 
@@ -324,7 +355,12 @@ def update_env(values: dict[str, str]):
                     key = m.group(1)
                     seen.add(key)
                     val = cleaned[key]
-                    out.append(f"{key}={val}" if val != "" or key in ("DANGER_ROI", "HEIGHT_REF", "ADMIN_EMAIL", "INSTANT_ALARM") else f"# {key}=")
+                    keep_empty = (
+                        "DANGER_ROI", "HEIGHT_REF", "ADMIN_EMAIL", "VIEWER_EMAILS",
+                        "INSTANT_ALARM", "R2_BACKUP_MODE", "DAILY_REPORT_ENABLED",
+                        "FACE_WHITELIST_ENABLED", "ENABLE_WEBRTC",
+                    )
+                    out.append(f"{key}={val}" if val != "" or key in keep_empty else f"# {key}=")
                 else:
                     out.append(line)
             for key, val in cleaned.items():

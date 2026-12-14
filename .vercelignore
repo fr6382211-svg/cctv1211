@@ -7,6 +7,10 @@ setup_web.py
 ai_vision.py
 tunnel.py
 tg_bot.py
+face_db.py
+rtc_stream.py
+go2rtc.exe
+*.zip
 requirements-local.txt
 README.md
 mobile_app/
