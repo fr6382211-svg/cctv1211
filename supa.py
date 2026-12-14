@@ -838,6 +838,8 @@ def pull_cloud_settings() -> bool:
         "R2_BACKUP_MODE", "R2_ENDPOINT", "R2_BUCKET", "R2_PUBLIC_URL", "FACE_WHITELIST_ENABLED",
         "GDRIVE_BACKUP_MODE", "GDRIVE_WEBHOOK_URL", "GDRIVE_FOLDER_NAME", "GDRIVE_FOLDER_ID",
         "PLATE_AI_ENABLED",
+        "PTZ_PATROL_ENABLED", "PTZ_PATROL_START", "PTZ_PATROL_END",
+        "PTZ_PATROL_INTERVAL_MIN", "PTZ_PATROL_MODE", "PTZ_PATROL_STEP_SEC",
     }
     updates = {k: str(v) for k, v in cfg.items() if k in allowed_keys}
     if updates:
@@ -910,9 +912,39 @@ def role_for_email(email: str) -> str:
     em = (email or "").strip().lower()
     admins = _allowed_admin_emails()
     viewers = _allowed_viewer_emails()
-    if em and em in viewers and em not in admins:
+    if admins:
+        return "admin" if em in admins else "viewer"
+    if em and em in viewers:
         return "viewer"
     return "admin"
+
+
+def create_viewer_account(email: str, password: str) -> dict:
+    """Buat (atau perbarui password) akun View-Only (Keluarga) langsung di Supabase Auth."""
+    em = (email or "").strip().lower()
+    pw = (password or "").strip()
+    if "@" not in em or len(pw) < 6:
+        raise ValueError("Masukkan email valid dan password minimal 6 karakter.")
+    if not C.has_supabase_secret():
+        raise ValueError("SUPABASE_SECRET_KEY belum tersedia di server untuk membuat akun langsung.")
+    existing = next((u for u in _auth_users() if str(u.get("email") or "").strip().lower() == em), None)
+    with _http() as cl:
+        if existing and existing.get("id"):
+            r = cl.put(
+                f"{C.SUPABASE_URL}/auth/v1/admin/users/{existing['id']}",
+                headers=_admin_headers({"Content-Type": "application/json"}),
+                json={"password": pw, "email_confirm": True},
+            )
+        else:
+            r = cl.post(
+                f"{C.SUPABASE_URL}/auth/v1/admin/users",
+                headers=_admin_headers({"Content-Type": "application/json"}),
+                json={"email": em, "password": pw, "email_confirm": True},
+            )
+        if r.status_code not in (200, 201):
+            body = r.json() if "json" in r.headers.get("content-type", "") else {}
+            raise ValueError(body.get("msg") or body.get("message") or f"Supabase Auth gagal ({r.status_code}).")
+    return {"email": em, "role": "viewer", "updated": bool(existing)}
 
 
 def list_auth_users_safe() -> list[dict]:
@@ -991,18 +1023,18 @@ def refresh_session(refresh_token: str) -> dict | None:
 _role_sync_ts = 0.0
 
 
-def sync_roles_from_cloud(token: str = ""):
+def sync_roles_from_cloud(token: str = "", force: bool = False):
     global _role_sync_ts
     now = time.time()
-    if not (C.IS_VERCEL and C.has_supabase()) or (now - _role_sync_ts < 45.0):
+    if not (C.IS_VERCEL and C.has_supabase()) or (not force and (now - _role_sync_ts < 45.0)):
         return
-    _role_sync_ts = now
     prev = current_user_token.get()
     if token:
         current_user_token.set(token)
     try:
         cfg, _ = get_cloud_settings()
         if cfg:
+            _role_sync_ts = now
             upd = {}
             for k in ("ADMIN_EMAIL", "VIEWER_EMAILS"):
                 if k in cfg:

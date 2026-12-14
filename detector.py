@@ -833,7 +833,12 @@ def main():
     threading.Thread(target=plate_worker, daemon=True).start()
     threading.Thread(target=detect_loop, args=(model,), daemon=True).start()
     threading.Thread(target=extra_cameras_manager, args=(model,), daemon=True).start()
+    def _is_person_active() -> bool:
+        with _lock:
+            return (time.time() - float(S.get("person_time") or 0.0)) < 15.0
+
     threading.Thread(target=automation.daily_report_loop, args=(supa,), daemon=True).start()
+    threading.Thread(target=automation.ptz_patrol_loop, args=(_is_person_active,), daemon=True).start()
     threading.Thread(target=tg_bot.poll_forever, args=(_current_full_frame,), daemon=True).start()
     threading.Thread(target=watchdog, daemon=True).start()
 

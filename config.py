@@ -215,7 +215,7 @@ def reload_settings():
     global GDRIVE_BACKUP_MODE, GDRIVE_WEBHOOK_URL, GDRIVE_WEBHOOK_SECRET, GDRIVE_FOLDER_NAME, GDRIVE_FOLDER_ID
     global GDRIVE_CLIENT_ID, GDRIVE_CLIENT_SECRET, GDRIVE_REFRESH_TOKEN
     gdm = os.getenv("GDRIVE_BACKUP_MODE", "suspicious").strip().lower()
-    GDRIVE_BACKUP_MODE = gdm if gdm in ("off", "suspicious", "all_clips") else "suspicious"
+    GDRIVE_BACKUP_MODE = gdm if gdm in ("off", "suspicious", "all_clips", "all_with_24h") else "suspicious"
     GDRIVE_WEBHOOK_URL = os.getenv("GDRIVE_WEBHOOK_URL", "").strip()
     GDRIVE_WEBHOOK_SECRET = os.getenv("GDRIVE_WEBHOOK_SECRET", "").strip()
     GDRIVE_FOLDER_NAME = os.getenv("GDRIVE_FOLDER_NAME", "CCTV-Satpam").strip() or "CCTV-Satpam"
@@ -227,6 +227,15 @@ def reload_settings():
     global PLATE_AI_ENABLED, PLATE_COOLDOWN
     PLATE_AI_ENABLED = os.getenv("PLATE_AI_ENABLED", "1").strip().lower() not in ("0", "false", "off")
     PLATE_COOLDOWN = max(4.0, _f("PLATE_COOLDOWN", 12))
+
+    global PTZ_PATROL_ENABLED, PTZ_PATROL_START, PTZ_PATROL_END, PTZ_PATROL_INTERVAL_MIN, PTZ_PATROL_MODE, PTZ_PATROL_STEP_SEC
+    PTZ_PATROL_ENABLED = os.getenv("PTZ_PATROL_ENABLED", "1").strip().lower() not in ("0", "false", "off")
+    PTZ_PATROL_START = os.getenv("PTZ_PATROL_START", "21:00").strip()[:5] or "21:00"
+    PTZ_PATROL_END = os.getenv("PTZ_PATROL_END", "05:00").strip()[:5] or "05:00"
+    PTZ_PATROL_INTERVAL_MIN = max(1, min(240, _i("PTZ_PATROL_INTERVAL_MIN", 25)))
+    pm = os.getenv("PTZ_PATROL_MODE", "sweep").strip().lower()
+    PTZ_PATROL_MODE = pm if pm in ("sweep", "presets", "step") else "sweep"
+    PTZ_PATROL_STEP_SEC = max(0.3, min(4.0, _f("PTZ_PATROL_STEP_SEC", 1.2)))
 
     for _s in SUBDIRS:
         try:
@@ -273,6 +282,12 @@ GDRIVE_CLIENT_SECRET = ""
 GDRIVE_REFRESH_TOKEN = ""
 PLATE_AI_ENABLED = True
 PLATE_COOLDOWN = 12.0
+PTZ_PATROL_ENABLED = True
+PTZ_PATROL_START = "21:00"
+PTZ_PATROL_END = "05:00"
+PTZ_PATROL_INTERVAL_MIN = 25
+PTZ_PATROL_MODE = "sweep"
+PTZ_PATROL_STEP_SEC = 1.2
 reload_settings()
 
 

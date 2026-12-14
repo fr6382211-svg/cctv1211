@@ -115,7 +115,7 @@ input:focus{outline:none;border-color:var(--ac);box-shadow:0 0 0 3px rgba(59,130
     <div class="logo">
       <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
     </div>
-    <span class="badge-pill">Keamanan Rumah AI · v5.0 Pro</span>
+    <span class="badge-pill" id="login-ver-pill">Keamanan Rumah AI · v6.0 Standalone</span>
     <div><h1 id="title">CCTV Satpam</h1><p class="sub" id="sub">Memeriksa status autentikasi...</p></div>
   </div>
   <form id="f">
@@ -140,35 +140,45 @@ input:focus{outline:none;border-color:var(--ac);box-shadow:0 0 0 3px rgba(59,130
   </form>
   <a class="foot-btn" id="apk-login" href="/CCTV-Satpam.apk" download="CCTV-Satpam.apk">
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-    <span>Unduh Aplikasi Android (.apk)</span>
+    <span>Unduh Aplikasi Android v6.0 Standalone (.apk)</span>
   </a>
   <button type="button" class="foot-btn" id="srv-login" style="display:none">
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
-    <span>Ganti Alamat Server</span>
+    <span id="srv-login-lbl">Ganti Server (Cloud / Wi-Fi LAN)</span>
   </button>
   <div class="msg" id="msg"></div>
 </div>
 <script>
-if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
+const IS_STANDALONE=location.hostname==='app.cctvsatpam.local';
+if(!IS_STANDALONE&&'serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 const $=i=>document.getElementById(i);
 const savedT=localStorage.getItem('cctv_theme')||(matchMedia('(prefers-color-scheme:light)').matches?'light':'dark');
 document.documentElement.setAttribute('data-theme',savedT);
 if(window.AndroidBridge&&AndroidBridge.setTheme)try{AndroidBridge.setTheme(savedT==='light')}catch{}
-const isApk=navigator.userAgent.includes('CCTVSatpamAndroid')||!!window.AndroidBridge;
+const isApk=IS_STANDALONE||navigator.userAgent.includes('CCTVSatpamAndroid')||!!window.AndroidBridge;
+function getApiBase(){
+  if(!IS_STANDALONE)return '';
+  try{if(window.AndroidBridge&&AndroidBridge.getServerUrl){const u=(AndroidBridge.getServerUrl()||'').trim().replace(/\/+$/,'');if(u)return u}}catch{}
+  return (localStorage.getItem('cctv_server_url')||'https://cctv1211.vercel.app').replace(/\/+$/,'');
+}
+const API_BASE=getApiBase();
 if(isApk){
   $('apk-login').style.display='none';
   if(window.AndroidBridge&&AndroidBridge.openServerSettings){
     $('srv-login').style.display='flex';
+    $('srv-login-lbl').textContent='Server: '+API_BASE.replace(/^https?:\/\//,'')+' (Ganti)';
     $('srv-login').onclick=()=>AndroidBridge.openServerSettings();
   }
 }
+const savedEmail=localStorage.getItem('cctv_email')||'';
+if(savedEmail)$('email').value=savedEmail;
 $('eye').onclick=()=>{
   const p=$('pass');
   p.type=p.type==='password'?'text':'password';
   $('eye').style.color=p.type==='text'?'var(--ac)':'var(--mut)';
 };
 let mode='login',useSupa=true;
-fetch('/api/auth/state').then(r=>r.json()).then(st=>{
+fetch(API_BASE+'/api/auth/state').then(r=>r.json()).then(st=>{
   useSupa=!!st.supabase;
   if(!useSupa){
     $('lbl-user').textContent='Username';
@@ -180,20 +190,34 @@ fetch('/api/auth/state').then(r=>r.json()).then(st=>{
     $('sub').textContent='Daftarkan email & password sekali ini untuk mengamankan CCTV.';
     $('btn').textContent='Buat Akun & Masuk';
   }else{
-    $('sub').textContent='Pantau rumah, rekaman 24 jam & peringatan AI';
+    $('sub').textContent=IS_STANDALONE?'Aplikasi Standalone siap · Masuk untuk memantau kamera':'Pantau rumah, rekaman 24 jam & peringatan AI';
   }
-}).catch(()=>{$('sub').textContent='Masuk untuk memantau kamera rumah'});
+}).catch(()=>{$('sub').textContent=IS_STANDALONE?'Server '+API_BASE.replace(/^https?:\/\//,'')+' belum terjangkau — cek internet atau ganti ke IP LAN':'Masuk untuk memantau kamera rumah'});
 $('f').onsubmit=async e=>{
   e.preventDefault();const b=$('btn'),m=$('msg');
   b.disabled=true;b.textContent='Memproses...';m.className='msg';
-  const ep=mode==='bootstrap'?'/api/auth/bootstrap':'/api/auth/login';
+  const ep=API_BASE+(mode==='bootstrap'?'/api/auth/bootstrap':'/api/auth/login');
   try{
+    const em=$('email').value.trim();
     const r=await fetch(ep,{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({email:$('email').value,password:$('pass').value})});
+      credentials:IS_STANDALONE?'omit':'same-origin',
+      body:JSON.stringify({email:em,password:$('pass').value})});
     const d=await r.json();
-    if(r.ok&&d.ok){location.href='/';return}
+    if(r.ok&&d.ok){
+      if(d.access_token){
+        localStorage.setItem('cctv_access',d.access_token);
+        if(d.refresh_token)localStorage.setItem('cctv_refresh',d.refresh_token);
+        localStorage.setItem('cctv_email',d.email||em);
+        localStorage.setItem('cctv_role',d.role||'admin');
+        if(window.AndroidBridge&&AndroidBridge.setAuthSession){
+          try{AndroidBridge.setAuthSession(d.access_token,d.refresh_token||'',d.email||em,d.role||'admin')}catch{}
+        }
+      }
+      location.href=IS_STANDALONE?'https://app.cctvsatpam.local/':'/';
+      return;
+    }
     m.className='msg bad';m.textContent=d.detail||'Email atau password salah.';
-  }catch{m.className='msg bad';m.textContent='Gagal menghubungi server. Cek koneksi internet.'}
+  }catch{m.className='msg bad';m.textContent='Gagal menghubungi server ('+(API_BASE||location.host)+'). Cek koneksi internet atau ketuk Ganti Server.'}
   b.disabled=false;b.textContent=mode==='bootstrap'?'Buat Akun & Masuk':'Masuk ke Dashboard';
 };
 </script></body></html>"""
@@ -817,6 +841,8 @@ main#v>*{animation:viewIn .2s cubic-bezier(.2,.8,.2,1) both}
 }
 .ptr-pill.show{opacity:1;transform:translate(-50%,0) scale(1)}
 .upd-banner{border-color:rgba(59,130,246,.55);background:linear-gradient(135deg,rgba(59,130,246,.16),rgba(99,102,241,.14))}
+.off-banner{border-color:rgba(245,158,11,.5);background:rgba(245,158,11,.14)}
+.nav-tabs.cols4{grid-template-columns:repeat(4,1fr)}
 body.pip-mode header,body.pip-mode .nav-bar,body.pip-mode .cam-bar,body.pip-mode .live-meta-bar,
 body.pip-mode .qgrid,body.pip-mode .ptz-card,body.pip-mode .ai-live-card,body.pip-mode .bento,
 body.pip-mode .alert-callout,body.pip-mode .mini-feed,body.pip-mode .banner,body.pip-mode .hud-btn{display:none!important}
@@ -829,6 +855,7 @@ body.pip-mode .live-box{width:100vw!important;height:100vh!important;aspect-rati
   .ai-form input{font-size:16px}
   .cam-grid,.plate-grid{grid-template-columns:1fr}
   .qgrid.five{grid-template-columns:repeat(3,1fr)}
+  .nav-tabs.cols4{grid-template-columns:repeat(4,1fr)}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style></head><body>
@@ -844,7 +871,7 @@ body.pip-mode .live-box{width:100vw!important;height:100vh!important;aspect-rati
       <div class="brand-row">
         <h1>CCTV Satpam</h1>
         <span class="siaga-tag" id="siaga-tag">SIAGA</span>
-        <span class="role-tag" id="role-tag">KELUARGA</span>
+        <span class="role-tag" id="role-tag">VIEW-ONLY</span>
       </div>
       <div class="sub-line"><i class="sdot" id="hdr-dot"></i><span id="sub-hdr">Menghubungkan...</span></div>
     </div>
@@ -858,9 +885,12 @@ body.pip-mode .live-box{width:100vw!important;height:100vh!important;aspect-rati
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
       <span class="lbl-d" id="siren-lbl">Bisu</span>
     </button>
-    <a class="ibtn" id="apk-btn" href="/CCTV-Satpam.apk" download="CCTV-Satpam.apk" title="Unduh Aplikasi Android v5.0 Pro (.apk)">
+    <button class="ibtn icon-only" id="srv-hdr-btn" style="display:none" title="Ganti Server (Cloud Vercel / Wi-Fi LAN / Tailscale)">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+    </button>
+    <a class="ibtn" id="apk-btn" href="/CCTV-Satpam.apk" download="CCTV-Satpam.apk" title="Unduh Aplikasi Android v6.0 Standalone (.apk)">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-      <span class="lbl-d">APK v5</span>
+      <span class="lbl-d">APK v6</span>
     </a>
     <button class="ibtn icon-only" id="theme-btn" title="Ganti tema terang/gelap"></button>
     <button class="ibtn icon-only" id="logout-btn" title="Keluar">
@@ -870,7 +900,7 @@ body.pip-mode .live-box{width:100vw!important;height:100vh!important;aspect-rati
 </div></header>
 
 <nav class="nav-bar" aria-label="Menu utama">
-  <div class="nav-tabs" role="tablist">
+  <div class="nav-tabs" id="nav-tabs" role="tablist">
     <button data-k="live" class="on">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
       <span>Live</span>
@@ -888,7 +918,7 @@ body.pip-mode .live-box{width:100vw!important;height:100vh!important;aspect-rati
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
       <span>Analitik</span>
     </button>
-    <button data-k="settings">
+    <button data-k="settings" id="nav-settings">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
       <span>Atur</span>
     </button>
@@ -896,10 +926,17 @@ body.pip-mode .live-box{width:100vw!important;height:100vh!important;aspect-rati
 </nav>
 
 <div class="wrap">
-  <div class="banner upd-banner" id="upd-banner">
-    <span id="upd-txt">Pembaruan Aplikasi Android <b>v5.0 Pro</b> tersedia (PiP melayang, Kunci Sidik Jari, Zoom 2.5×, Upload Foto Wajah &amp; Share)!</span>
+  <div class="banner off-banner" id="offline-banner">
+    <span id="offline-txt">Mode Offline Standalone · Menampilkan data terakhir tersimpan di HP.</span>
     <div class="actions">
-      <a class="btn pri" id="upd-dl" href="/CCTV-Satpam.apk" download="CCTV-Satpam.apk">Perbarui APK v5.0</a>
+      <button class="btn" id="off-srv" type="button" style="display:none">Ganti Server</button>
+      <button class="btn pri" id="off-retry" type="button">Coba Lagi</button>
+    </div>
+  </div>
+  <div class="banner upd-banner" id="upd-banner">
+    <span id="upd-txt">Pembaruan Aplikasi Android <b>v6.0 Standalone</b> tersedia (Buka instan offline, Patroli Putar PTZ 21:00–05:00 &amp; Mode View-Only)!</span>
+    <div class="actions">
+      <a class="btn pri" id="upd-dl" href="/CCTV-Satpam.apk" download="CCTV-Satpam.apk">Perbarui APK v6.0</a>
       <button class="btn" id="upd-dismiss" type="button">Nanti</button>
     </div>
   </div>
@@ -974,18 +1011,88 @@ body.pip-mode .live-box{width:100vw!important;height:100vh!important;aspect-rati
 <div id="toast"></div>
 
 <script>
-if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
+const IS_STANDALONE=location.hostname==='app.cctvsatpam.local';
+if(!IS_STANDALONE&&'serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 const $=i=>document.getElementById(i);
-const isApk=navigator.userAgent.includes('CCTVSatpamAndroid')||!!window.AndroidBridge;
+const isApk=IS_STANDALONE||navigator.userAgent.includes('CCTVSatpamAndroid')||!!window.AndroidBridge;
 if(isApk)$('apk-btn').style.display='none';
+
+function getApiBase(){
+  if(!IS_STANDALONE)return '';
+  try{if(window.AndroidBridge&&AndroidBridge.getServerUrl){const u=(AndroidBridge.getServerUrl()||'').trim().replace(/\/+$/,'');if(u)return u}}catch{}
+  return (localStorage.getItem('cctv_server_url')||'https://cctv1211.vercel.app').replace(/\/+$/,'');
+}
+let API_BASE=getApiBase();
+function getAuthToken(){
+  try{if(window.AndroidBridge&&AndroidBridge.getAuthToken){const t=AndroidBridge.getAuthToken();if(t)return t}}catch{}
+  return localStorage.getItem('cctv_access')||'';
+}
+function getRefreshToken(){
+  try{if(window.AndroidBridge&&AndroidBridge.getRefreshToken){const t=AndroidBridge.getRefreshToken();if(t)return t}}catch{}
+  return localStorage.getItem('cctv_refresh')||'';
+}
+function saveSessionTokens(acc,ref,em,rl){
+  if(acc)localStorage.setItem('cctv_access',acc);
+  if(ref)localStorage.setItem('cctv_refresh',ref);
+  if(em)localStorage.setItem('cctv_email',em);
+  if(rl)localStorage.setItem('cctv_role',rl);
+  if(window.AndroidBridge&&AndroidBridge.setAuthSession){
+    try{AndroidBridge.setAuthSession(acc||'',ref||'',em||localStorage.getItem('cctv_email')||'',rl||localStorage.getItem('cctv_role')||'admin')}catch{}
+  }
+}
+function clearSessionTokens(){
+  localStorage.removeItem('cctv_access');localStorage.removeItem('cctv_refresh');
+  if(window.AndroidBridge&&AndroidBridge.clearAuthSession){try{AndroidBridge.clearAuthSession()}catch{}}
+}
+function loginHref(){return IS_STANDALONE?'https://app.cctvsatpam.local/login':'/login'}
+if(IS_STANDALONE&&!getAuthToken()){location.replace(loginHref())}
+
+function apiUrl(u){
+  if(!u)return u;
+  if(/^https?:\/\//i.test(u))return u;
+  return API_BASE+(u.startsWith('/')?u:'/'+u);
+}
+function mediaUrl(u){
+  if(!u)return '';
+  if(/^https?:\/\//i.test(u))return u;
+  let full=API_BASE+(u.startsWith('/')?u:'/'+u);
+  if(IS_STANDALONE){
+    const tok=getAuthToken();
+    if(tok&&!full.includes('access_token=')&&!full.includes('b_sig=')){
+      full+=(full.includes('?')?'&':'?')+'access_token='+encodeURIComponent(tok);
+    }
+  }
+  return full;
+}
+
+if(window.AndroidBridge&&AndroidBridge.openServerSettings){
+  $('srv-hdr-btn').style.display='';
+  $('srv-hdr-btn').onclick=()=>{haptic(12);AndroidBridge.openServerSettings()};
+  $('off-srv').style.display='';
+  $('off-srv').onclick=()=>{haptic(12);AndroidBridge.openServerSettings()};
+}
+if($('upd-dl'))$('upd-dl').href=apiUrl('/CCTV-Satpam.apk');
 
 let tab='live',galKind='rekaman',offset=0,livePaused=false,liveTimer=null,gridTimer=null,pendingDel=null,lbItem=null,toastTimer=null;
 let evCat='',evSus=false,evQuery='',qTimer=null,curDate='',curDateChip='all',anDays=7;
 let anSub='stats',plQ='',plType='',plStatus='',plSort='frequent',plQTimer=null;
-let curCfg=null,lastStatus=null,isVercel=false,tunnelActive=false,userRole='admin';
+let curCfg=null,lastStatus=null,isVercel=false,tunnelActive=false,userRole=localStorage.getItem('cctv_role')||'admin';
 let cameras=[],activeCamId='',gridView=false,liveMode=localStorage.getItem('cctv_live_mode')||'snapshot',rtcPc=null,ptzOpen=false,webrtcReady=false;
 let tlMode=true;
 let sirenOn=localStorage.getItem('cctv_siren')==='1',audioCtx=null,lastSusUid=null;
+
+function applyRoleLocks(){
+  const isViewer=userRole==='viewer';
+  const ns=$('nav-settings'),nt=$('nav-tabs');
+  if(ns)ns.style.display=isViewer?'none':'';
+  if(nt)nt.classList.toggle('cols4',isViewer);
+  $('role-tag').classList.toggle('on',isViewer);
+  if(isViewer&&tab==='settings'){
+    tab='live';
+    document.querySelectorAll('.nav-tabs button').forEach(x=>x.classList.toggle('on',x.dataset.k==='live'));
+    show();
+  }
+}
 
 const ICO={
   sun:'<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>',
@@ -1025,12 +1132,13 @@ function stopRtc(){if(rtcPc){try{rtcPc.close()}catch{}rtcPc=null}clearTimeout(gr
 
 async function shareContent(title,text,imageUrl=''){
   haptic(15);
+  const absImg=imageUrl?mediaUrl(imageUrl):'';
   if(window.AndroidBridge&&AndroidBridge.shareEvent){
-    try{AndroidBridge.shareEvent(title||'CCTV Satpam',text||title||'CCTV Satpam',imageUrl||'');return}catch{}
+    try{AndroidBridge.shareEvent(title||'CCTV Satpam',text||title||'CCTV Satpam',absImg||'');return}catch{}
   }
-  const fullText=[title,text,imageUrl?(location.origin+(imageUrl.startsWith('/')?imageUrl:'/'+imageUrl)):''].filter(Boolean).join('\n');
+  const fullText=[title,text,absImg||''].filter(Boolean).join('\n');
   if(navigator.share){
-    try{await navigator.share({title:title||'CCTV Satpam',text:text||'',url:imageUrl||location.href});return}catch{}
+    try{await navigator.share({title:title||'CCTV Satpam',text:text||'',url:absImg||location.href});return}catch{}
   }
   try{
     if(navigator.clipboard&&navigator.clipboard.writeText){await navigator.clipboard.writeText(fullText);toast('Info kejadian disalin — siap ditempel ke WhatsApp!');return}
@@ -1039,10 +1147,11 @@ async function shareContent(title,text,imageUrl=''){
 }
 function saveToGallery(url,filename){
   haptic(15);
+  const abs=mediaUrl(url);
   if(window.AndroidBridge&&AndroidBridge.saveImageToGallery){
-    try{AndroidBridge.saveImageToGallery(url,filename||'cctv.jpg');return}catch{}
+    try{AndroidBridge.saveImageToGallery(abs,filename||'cctv.jpg');return}catch{}
   }
-  const a=document.createElement('a');a.href=url+(url.includes('?')?'&dl=1':'?dl=1');a.download=filename||'cctv.jpg';a.click();
+  const a=document.createElement('a');a.href=abs+(abs.includes('?')?'&dl=1':'?dl=1');a.download=filename||'cctv.jpg';a.click();
 }
 function attachZoom(box,target,resetBtn){
   if(!box||!target)return{reset:()=>{}};
@@ -1143,11 +1252,60 @@ function applyTheme(t){
 }
 applyTheme(localStorage.getItem('cctv_theme')||(matchMedia('(prefers-color-scheme:light)').matches?'light':'dark'));
 $('theme-btn').onclick=()=>{haptic(12);applyTheme(document.documentElement.getAttribute('data-theme')==='light'?'dark':'light')};
-$('logout-btn').onclick=async()=>{await fetch('/api/auth/logout',{method:'POST'});location.href='/login'};
+$('logout-btn').onclick=async()=>{
+  try{await fetch(apiUrl('/api/auth/logout'),{method:'POST',headers:getAuthToken()?{'Authorization':'Bearer '+getAuthToken()}:{}})}catch{}
+  clearSessionTokens();
+  location.href=loginHref();
+};
+if($('off-retry'))$('off-retry').onclick=()=>{haptic(15);loadStatus();show()};
+
+let refreshPromise=null;
+async function tryRefreshAuth(){
+  const rt=getRefreshToken();
+  if(!rt)return false;
+  if(refreshPromise)return refreshPromise;
+  refreshPromise=(async()=>{
+    try{
+      const r=await fetch(apiUrl('/api/auth/refresh'),{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        credentials:IS_STANDALONE?'omit':'same-origin',
+        body:JSON.stringify({refresh_token:rt}),
+      });
+      if(!r.ok)return false;
+      const d=await r.json();
+      if(d&&d.access_token){
+        saveSessionTokens(d.access_token,d.refresh_token||rt,d.email||'',d.role||'');
+        return true;
+      }
+    }catch{}
+    return false;
+  })();
+  const ok=await refreshPromise;
+  refreshPromise=null;
+  return ok;
+}
 
 async function apiFetch(url,opts){
-  const r=await fetch(url,opts);
-  if(r.status===401){location.href='/login';throw new Error('auth')}
+  const full=apiUrl(url);
+  const buildOpts=()=>{
+    const o=Object.assign({},opts||{});
+    const h=Object.assign({},o.headers||{});
+    const tok=getAuthToken();
+    if(tok&&!h['Authorization']&&!h['authorization'])h['Authorization']='Bearer '+tok;
+    o.headers=h;
+    if(IS_STANDALONE)o.credentials='omit';
+    return o;
+  };
+  let r=await fetch(full,buildOpts());
+  if(r.status===401){
+    const refreshed=await tryRefreshAuth();
+    if(refreshed)r=await fetch(full,buildOpts());
+  }
+  if(r.status===401){
+    clearSessionTokens();
+    location.href=loginHref();
+    throw new Error('auth');
+  }
   return r;
 }
 
@@ -1164,7 +1322,7 @@ function updateLiveTelemetry(){
   if(!s)return;
   const hd=$('hdr-dot'),sh=$('sub-hdr');
   $('siaga-tag').classList.toggle('on',!!s.instant_alarm);
-  $('role-tag').classList.toggle('on',userRole==='viewer');
+  applyRoleLocks();
   if(s.stream){
     hd.className='sdot ok';
     sh.textContent=(isVercel&&tunnelActive?'Terhubung · Tunnel Cepat':!isVercel?'Terhubung · Lokal':'Mode Cloud')+(s.fps?` · ${Math.round(s.fps)} FPS`:'');
@@ -1177,11 +1335,17 @@ function updateLiveTelemetry(){
   }
 
   if(tab!=='live')return;
-  const dCam=$('d-cam'),dRec=$('d-rec'),dDet=$('d-det');
+  const dCam=$('d-cam'),dRec=$('d-rec'),dDet=$('d-det'),dPat=$('d-pat');
   if(dCam){
     dCam.className='sdot'+(s.stream?' ok':'');
     dRec.className='sdot'+(s.perekam?' ok':'');
     dDet.className='sdot'+(s.detektor?' ok':'');
+    const pt=s.ptz_patrol||{};
+    if(dPat)dPat.className='sdot'+(pt.enabled?(pt.active_window?' ok':' warn'):'');
+    const patLbl=$('t-patrol');
+    if(patLbl){
+      patLbl.textContent=pt.enabled?`Patroli Putar PTZ: ${pt.time_start||'21:00'}–${pt.time_end||'05:00'} · tiap ${pt.interval_min||25} menit${pt.active_window?' (Aktif Malam Ini)':''}${pt.last_time?' · Terakhir '+pt.last_time:''}`:'Patroli Putar PTZ: Nonaktif';
+    }
     $('t-last').textContent=s.last_person||'Belum ada deteksi';
     $('t-counts').textContent=(isVercel&&!tunnelActive)?`${s.isi.foto.n} kejadian di cloud`:`${s.isi.foto.n} foto · ${s.isi.klip.n} klip · ${s.isi.rekaman.n} rekaman`;
     const pct=Math.min(100,Math.round(100*(s.disk_total_gb-s.disk_free_gb)/Math.max(1,s.disk_total_gb)));
@@ -1192,6 +1356,12 @@ function updateLiveTelemetry(){
     $('t-net').textContent=isVercel?(tunnelActive?'Tunnel Aktif':'Cloud Only'):(tunnelActive?'Lokal + Tunnel':'Wi-Fi Lokal');
     const aiTxt=s.ai_label&&s.ai_label!=='Off'?`${s.ai_label} ON`:(s.gemini_on?'AI ON':'Lokal');
     $('t-ai').textContent=`DB: ${sb.schema_ready?'Aktif':'Perlu SQL'} · AI: ${aiTxt}`+(s.tailscale_ip?` · TS: ${s.tailscale_ip}`:'');
+    const tSet=$('tile-set');
+    if(tSet){
+      tSet.classList.toggle('tap',userRole!=='viewer');
+      const chev=tSet.querySelector('svg');
+      if(chev)chev.style.display=userRole==='viewer'?'none':'';
+    }
     const qa=$('qa-alarm');
     if(qa){
       qa.classList.toggle('danger-on',!!s.instant_alarm);
@@ -1217,21 +1387,26 @@ function updateLiveTelemetry(){
 async function loadStatus(){
   try{
     const s=await(await apiFetch('/api/status')).json();
+    $('offline-banner').classList.remove('show');
+    try{localStorage.setItem('cctv_cache_status',JSON.stringify(s))}catch{}
     const prevCamCount=cameras.length;
+    const prevRole=userRole;
     lastStatus=s;
     isVercel=!!s.is_vercel;
     tunnelActive=!!s.tunnel_active;
     userRole=s.user_role||'admin';
+    localStorage.setItem('cctv_role',userRole);
     webrtcReady=!!s.webrtc_ready;
     if(Array.isArray(s.cameras)&&s.cameras.length){
       cameras=s.cameras.filter(c=>c.enabled!==false);
       if(!activeCamId||!cameras.some(c=>c.id===activeCamId))activeCamId=cameras[0].id;
     }
     const sb=s.supabase||{};
-    $('sql-banner').classList.toggle('show',!!(sb.configured&&!sb.schema_ready));
+    $('sql-banner').classList.toggle('show',!!(userRole!=='viewer'&&sb.configured&&!sb.schema_ready));
     if(sb.sql_editor_url)$('open-sql').href=sb.sql_editor_url;
+    applyRoleLocks();
     updateLiveTelemetry();
-    if(tab==='live'&&cameras.length!==prevCamCount&&cameras.length>1)renderLive();
+    if(tab==='live'&&(prevRole!==userRole||(cameras.length!==prevCamCount&&cameras.length>1)))renderLive();
 
     const ls=s.latest_suspicious;
     if(ls&&ls.uid){
@@ -1251,7 +1426,20 @@ async function loadStatus(){
   }catch(e){
     if(e.message!=='auth'){
       $('hdr-dot').className='sdot';
-      $('sub-hdr').textContent='Koneksi terganggu';
+      $('sub-hdr').textContent='Offline · Memakai cache tersimpan';
+      if(!lastStatus){
+        try{
+          const cached=JSON.parse(localStorage.getItem('cctv_cache_status')||'null');
+          if(cached){
+            lastStatus=cached;
+            isVercel=!!cached.is_vercel;
+            userRole=cached.user_role||userRole;
+            applyRoleLocks();
+            updateLiveTelemetry();
+          }
+        }catch{}
+      }
+      if(IS_STANDALONE)$('offline-banner').classList.add('show');
     }
   }
 }
@@ -1262,6 +1450,7 @@ function renderLive(){
   stopRtc();
   const isAdmin=userRole!=='viewer';
   const camQs=activeCamId?`&camera_id=${encodeURIComponent(activeCamId)}`:'';
+  const snapHref=mediaUrl(`/live.jpg?t=${Date.now()}${camQs}`);
   const camBarHtml=cameras.length>1?`
     <div class="cam-bar" id="cam-bar">
       ${cameras.map(c=>`<button type="button" class="chip ${!gridView&&activeCamId===c.id?'on':''}" data-cam="${esc(c.id)}">${esc(c.name)}</button>`).join('')}
@@ -1272,7 +1461,7 @@ function renderLive(){
     <div class="cam-grid" id="cam-grid">
       ${cameras.slice(0,4).map(c=>`
         <div class="cam-cell" data-focuscam="${esc(c.id)}">
-          <img data-gcam="${esc(c.id)}" src="/live.jpg?camera_id=${encodeURIComponent(c.id)}&t=${Date.now()}" alt="${esc(c.name)}">
+          <img data-gcam="${esc(c.id)}" src="${esc(mediaUrl(`/live.jpg?camera_id=${encodeURIComponent(c.id)}&t=${Date.now()}`))}" alt="${esc(c.name)}">
           <span class="cam-cap">${esc(c.name)}</span>
         </div>`).join('')}
     </div>`:`
@@ -1328,7 +1517,7 @@ function renderLive(){
           <div class="qi">${ICO.plate}</div>
           <span>Scan Plat</span>
         </button>
-        ${isAdmin?`<button class="qtile ${ptzOpen?'danger-on':''}" id="qa-ptz"><div class="qi">${ICO.ptz}</div><span>Geser PTZ</span></button>`:`<a class="qtile" href="/live.jpg?t=${Date.now()}${camQs}" download="cctv_snapshot.jpg" id="qa-snap"><div class="qi">${ICO.cam}</div><span>Simpan Foto</span></a>`}
+        ${isAdmin?`<button class="qtile ${ptzOpen?'danger-on':''}" id="qa-ptz"><div class="qi">${ICO.ptz}</div><span>Geser PTZ</span></button>`:`<a class="qtile" href="${esc(snapHref)}" download="cctv_snapshot.jpg" id="qa-snap"><div class="qi">${ICO.cam}</div><span>Simpan Foto</span></a>`}
         <button class="qtile" id="qa-pause">
           <div class="qi" id="qa-pause-i">${livePaused?ICO.play:ICO.pause}</div>
           <span id="qa-pause-t">${livePaused?'Lanjutkan':'Jeda Live'}</span>
@@ -1340,7 +1529,7 @@ function renderLive(){
         <div class="ai-live-head">
           <b style="font-size:13.5px;display:flex;align-items:center;gap:6px">${ICO.ptz} Kontrol Geser PTZ (ONVIF)</b>
           <div class="actions">
-            <a class="mini" href="/live.jpg?t=${Date.now()}${camQs}" download="cctv_snapshot.jpg">Simpan Foto</a>
+            <a class="mini" href="${esc(snapHref)}" download="cctv_snapshot.jpg">Simpan Foto</a>
             <button class="mini" type="button" id="ptz-load-pre">Muat Preset</button>
           </div>
         </div>
@@ -1384,12 +1573,14 @@ function renderLive(){
     <div>
       <div class="bento">
         <div class="tile span2">
-          <div class="tile-head"><span class="tile-lbl">Kesehatan Sistem</span></div>
+          <div class="tile-head"><span class="tile-lbl">Kesehatan Sistem &amp; Patroli</span></div>
           <div class="stat-row">
             <span class="stat-chip"><i class="sdot" id="d-cam"></i>Kamera</span>
             <span class="stat-chip"><i class="sdot" id="d-rec"></i>Rekam 24J</span>
             <span class="stat-chip"><i class="sdot" id="d-det"></i>Detektor AI</span>
+            <span class="stat-chip"><i class="sdot" id="d-pat"></i>Patroli PTZ</span>
           </div>
+          <div class="tile-sub" id="t-patrol" style="margin-top:7px">Patroli Putar PTZ: 21:00–05:00</div>
         </div>
         <div class="tile span2 tap" id="tile-ev">
           <div class="tile-head"><span class="tile-lbl">Deteksi Terakhir</span>${ICO.chev}</div>
@@ -1402,8 +1593,8 @@ function renderLive(){
           <div class="pbar"><i id="t-bar" style="width:0"></i></div>
           <div class="tile-sub" id="t-ret">-</div>
         </div>
-        <div class="tile tap" id="tile-set">
-          <div class="tile-head"><span class="tile-lbl">Jaringan &amp; AI</span>${ICO.chev}</div>
+        <div class="tile ${isAdmin?'tap':''}" id="tile-set">
+          <div class="tile-head"><span class="tile-lbl">Jaringan &amp; AI</span>${isAdmin?ICO.chev:''}</div>
           <div class="tile-val" id="t-net">-</div>
           <div class="tile-sub" id="t-ai">-</div>
         </div>
@@ -1438,7 +1629,7 @@ function renderLive(){
       if(tab!=='live'||!gridView||livePaused)return;
       const now=Date.now();
       document.querySelectorAll('#cam-grid img[data-gcam]').forEach(gimg=>{
-        gimg.src=`/live.jpg?camera_id=${encodeURIComponent(gimg.dataset.gcam)}&t=${now}`;
+        gimg.src=mediaUrl(`/live.jpg?camera_id=${encodeURIComponent(gimg.dataset.gcam)}&t=${now}`);
       });
       if($('lmeta'))$('lmeta').textContent=`Grid ${cameras.length} Kamera · Ketuk untuk perbesar`;
       if($('lclock'))$('lclock').textContent=new Date().toLocaleTimeString('id-ID');
@@ -1449,7 +1640,7 @@ function renderLive(){
     const im=$('live'),vid=$('live-vid'),ov=$('live-ov'),badge=$('lbadge'),st=$('lstate'),meta=$('lmeta');
     const tickSnap=()=>{
       if(tab==='live'&&!livePaused&&liveMode==='snapshot'){
-        im.src=`/live.jpg?t=${Date.now()}${camQs}`;
+        im.src=mediaUrl(`/live.jpg?t=${Date.now()}${camQs}`);
       }
     };
     const startMjpeg=()=>{
@@ -1464,7 +1655,7 @@ function renderLive(){
         toast('MJPEG belum tersedia, beralih ke mode Hemat.');
         startLiveStream();
       };
-      im.src=`/api/live/mjpeg?t=${Date.now()}${camQs}`;
+      im.src=mediaUrl(`/api/live/mjpeg?t=${Date.now()}${camQs}`);
     };
     const startWebRtc=async()=>{
       stopRtc();clearTimeout(liveTimer);
@@ -1612,7 +1803,7 @@ function renderLive(){
   }
 
   $('tile-ev').onclick=()=>{haptic(12);window.openTab('events')};
-  $('tile-set').onclick=()=>{haptic(12);window.openTab('settings')};
+  if($('tile-set'))$('tile-set').onclick=()=>{if(userRole==='viewer')return;haptic(12);window.openTab('settings')};
   $('mf-all').onclick=()=>{haptic(12);window.openTab('events')};
   $('alert-callout').onclick=()=>{haptic(15);evSus=true;window.openTab('events')};
   if($('qa-events'))$('qa-events').onclick=()=>{haptic(12);window.openTab('events')};
@@ -1692,14 +1883,14 @@ function renderLive(){
   };
   updateLiveTelemetry();
 
-  apiFetch('/api/events?limit=3').then(r=>r.json()).then(res=>{
+  const renderRecentRows=items=>{
     const box=$('mf-rows');if(!box)return;
-    const items=res.items||[];
     if(!items.length){box.innerHTML='<span class="tile-sub">Belum ada kejadian tercatat.</span>';return}
     box.innerHTML=items.map(e=>{
-      const th=e.photo_url?`<img src="${esc(e.photo_url)}" loading="lazy" alt="">`:`<div style="width:54px;height:36px;border-radius:8px;background:var(--surf);display:grid;place-items:center;font-size:11px;color:var(--mut)">AI</div>`;
+      const pUrl=e.photo_url?mediaUrl(e.photo_url):'';
+      const th=pUrl?`<img src="${esc(pUrl)}" loading="lazy" alt="">`:`<div style="width:54px;height:36px;border-radius:8px;background:var(--surf);display:grid;place-items:center;font-size:11px;color:var(--mut)">AI</div>`;
       const sub=e.ai_summary||(e.colors&&e.colors.length?e.colors.join(' · '):fmtIso(e.detected_at));
-      return `<div class="mf-row" ${e.photo_url?`data-lb="${esc(e.photo_url)}" data-cap="${esc(fmtIso(e.detected_at))}" data-name="${esc(e.local_photo||'kejadian.jpg')}" data-ev="${esc(e.uid)}" data-ai="${esc(e.ai_summary||'')}"`:''}>
+      return `<div class="mf-row" ${pUrl?`data-lb="${esc(pUrl)}" data-cap="${esc(fmtIso(e.detected_at))}" data-name="${esc(e.local_photo||'kejadian.jpg')}" data-ev="${esc(e.uid)}" data-ai="${esc(e.ai_summary||'')}"`:''}>
         ${th}
         <div class="mf-meta">
           <b style="color:${e.suspicious?'var(--bad)':'var(--tx)'}">${e.suspicious?'MENCURIGAKAN · ':''}${esc(e.label)} · ${esc(fmtIso(e.detected_at))}</b>
@@ -1708,7 +1899,14 @@ function renderLive(){
         ${ICO.chev}
       </div>`;
     }).join('');
-  }).catch(()=>{});
+  };
+  apiFetch('/api/events?limit=3').then(r=>r.json()).then(res=>{
+    const items=res.items||[];
+    try{localStorage.setItem('cctv_cache_recent',JSON.stringify(items))}catch{}
+    renderRecentRows(items);
+  }).catch(()=>{
+    try{const cached=JSON.parse(localStorage.getItem('cctv_cache_recent')||'null');if(cached)renderRecentRows(cached)}catch{}
+  });
 }
 
 /* ---------- TAB 2: KEJADIAN AI & TAB 3: GALERI TERPADU + TIMELINE 24 JAM ---------- */
@@ -1716,8 +1914,10 @@ function eventCardHtml(e){
   const isAdmin=userRole!=='viewer';
   const tagCls=e.suspicious?'sus':e.category;
   const tagTxt=e.suspicious?'MENCURIGAKAN':(e.label||'ORANG').toUpperCase();
-  const img=e.photo_url
-    ?`<img loading="lazy" src="${esc(e.photo_url)}" data-lb="${esc(e.photo_url)}" data-cap="${esc(fmtIso(e.detected_at))}" data-name="${esc(e.local_photo||'kejadian.jpg')}" data-ev="${esc(e.uid)}" data-ai="${esc(e.ai_summary||'')}">`
+  const pUrl=e.photo_url?mediaUrl(e.photo_url):'';
+  const cUrl=e.clip_url?mediaUrl(e.clip_url):'';
+  const img=pUrl
+    ?`<img loading="lazy" src="${esc(pUrl)}" data-lb="${esc(pUrl)}" data-cap="${esc(fmtIso(e.detected_at))}" data-name="${esc(e.local_photo||'kejadian.jpg')}" data-ev="${esc(e.uid)}" data-ai="${esc(e.ai_summary||'')}">`
     :`<div class="empty" style="border:0;padding:30px;height:100%;justify-content:center">Tanpa foto</div>`;
   const badges=[];
   if(e.reasons&&e.reasons.length)e.reasons.forEach(r=>badges.push(`<span class="b red tap" data-filterq="${esc(r)}" title="Filter kejadian ini">${esc(r)}</span>`));
@@ -1726,9 +1926,9 @@ function eventCardHtml(e){
   if(e.ai_age_range&&e.ai_age_range!=='Tidak jelas')badges.push(`<span class="b tap" data-filterq="${esc(e.ai_age_range)}">Usia: ${esc(e.ai_age_range)}</span>`);
   const aiBox=e.ai_summary?`<div class="ai-note">${esc(e.ai_summary)}</div>`:'';
   const shareTxt=`${e.suspicious?'[MENCURIGAKAN] ':''}${e.label||'Aktivitas'} · ${fmtIso(e.detected_at)}${e.ai_summary?'\n'+e.ai_summary:''}${e.colors&&e.colors.length?'\nCiri: '+e.colors.join(', '):''}`;
-  const clipBtn=e.clip_url?`<button class="mini pri" data-vid="${esc(e.clip_url)}" data-cap="${esc(fmtIso(e.detected_at))}" data-name="${esc(e.local_clip||'klip.mp4')}" data-ai="${esc(e.ai_summary||'')}">Putar Klip</button>`:'';
-  const shareBtn=`<button class="mini" data-share-t="${esc('CCTV Satpam: '+(e.label||'Kejadian'))}" data-share-b="${esc(shareTxt)}" data-share-u="${esc(e.photo_url||'')}">Bagikan</button>`;
-  const dlBtn=e.photo_url?`<a class="mini" href="${esc(e.photo_url)}${e.photo_url.includes('?')?'&dl=1':'?dl=1'}" download="${esc(e.local_photo||'foto.jpg')}">Unduh</a>`:'';
+  const clipBtn=cUrl?`<button class="mini pri" data-vid="${esc(cUrl)}" data-cap="${esc(fmtIso(e.detected_at))}" data-name="${esc(e.local_clip||'klip.mp4')}" data-ai="${esc(e.ai_summary||'')}">Putar Klip</button>`:'';
+  const shareBtn=`<button class="mini" data-share-t="${esc('CCTV Satpam: '+(e.label||'Kejadian'))}" data-share-b="${esc(shareTxt)}" data-share-u="${esc(pUrl||'')}">Bagikan</button>`;
+  const dlBtn=pUrl?`<a class="mini" href="${esc(pUrl)}${pUrl.includes('?')?'&dl=1':'?dl=1'}" download="${esc(e.local_photo||'foto.jpg')}">Unduh</a>`:'';
   const delBtn=isAdmin?`<button class="mini bad" data-del-ev="${esc(e.uid)}">Hapus</button>`:'';
   return `<div class="c ${e.suspicious?'sus':''}">
     <div class="media">${img}<span class="tag ${tagCls}">${esc(tagTxt)}</span><span class="conf-pill">${Math.round((e.confidence||0)*100)}%</span></div>
@@ -1742,8 +1942,8 @@ function eventCardHtml(e){
 
 function mediaCardHtml(f){
   const isAdmin=userRole!=='viewer';
-  const u=f.url||('/files/'+galKind+'/'+encodeURIComponent(f.name));
-  const th=f.thumb_url||('/thumb/'+galKind+'/'+encodeURIComponent(f.name));
+  const u=mediaUrl(f.url||('/files/'+galKind+'/'+encodeURIComponent(f.name)));
+  const th=mediaUrl(f.thumb_url||('/thumb/'+galKind+'/'+encodeURIComponent(f.name)));
   const dlHref=u+(u.includes('?')?'&dl=1':'?dl=1');
   const label=galKind==='foto'?'FOTO':galKind==='klip'?'KLIP':'24 JAM';
   const delAttr=(f.url&&f.uid)?`data-del-ev="${esc(f.uid)}"`:`data-del="${esc(f.name)}"`;
@@ -1772,7 +1972,7 @@ function renderListShell(){
     <button class="chip ${evCat==='vehicle'?'on':''}" data-cat="vehicle">Kendaraan</button>
     <button class="chip ${evCat==='animal'?'on':''}" data-cat="animal">Hewan</button>`:'';
   const tlToggle=(!isEv&&galKind==='rekaman')?`<button class="chip ${tlMode?'on':''}" id="tl-toggle">Timeline 24J</button>`:'';
-  const csvBtn=isEv?`<a class="chip" href="/api/events/export.csv?days=30" download>Unduh CSV</a>`:'';
+  const csvBtn=isEv?`<a class="chip" href="${esc(mediaUrl('/api/events/export.csv?days=30'))}" download>Unduh CSV</a>`:'';
   $('v').innerHTML=`
     ${segHtml}
     <div class="filter-panel">
@@ -1875,9 +2075,10 @@ async function loadTimeline(){
     const playSeg=(idx,seekOffset=0,autoPlay=true)=>{
       if(idx<0||idx>=segs.length)return;
       curIdx=idx;const s=segs[idx];
+      const segUrl=mediaUrl(s.url);
       document.querySelectorAll('#tl-track .tl-seg').forEach(el=>el.classList.toggle('active',+el.dataset.sidx===idx));
-      vid.src=s.url;vid.playbackRate=curRate;
-      dlBtn.href=s.url+(s.url.includes('?')?'&dl=1':'?dl=1');dlBtn.download=s.name;
+      vid.src=segUrl;vid.playbackRate=curRate;
+      dlBtn.href=segUrl+(segUrl.includes('?')?'&dl=1':'?dl=1');dlBtn.download=s.name;
       const applySeek=()=>{
         if(seekOffset>0&&isFinite(vid.duration))vid.currentTime=Math.min(Math.max(0,seekOffset),Math.max(0,vid.duration-1));
         if(autoPlay)vid.play().catch(()=>{});
@@ -1936,11 +2137,7 @@ async function loadList(append=false){
     offset=0;if($('cnt'))$('cnt').textContent='';
     body.innerHTML='<div class="skel-grid"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div>';
   }
-  try{
-    const url=tab==='events'
-      ?`/api/events?offset=${offset}&limit=50`+(evCat?`&category=${evCat}`:'')+(evSus?'&suspicious=1':'')+(curDate?`&date=${curDate}`:'')+(evQuery?`&q=${encodeURIComponent(evQuery)}`:'')
-      :`/api/list/${galKind}?offset=${offset}&limit=100`+(curDate?`&date=${curDate}`:'');
-    const res=await(await apiFetch(url)).json();
+  const renderListResult=res=>{
     const a=res.items||[];
     if($('cnt'))$('cnt').textContent=res.total?`${Math.min(offset+a.length,res.total)} / ${res.total}`:'';
     if(!append&&!a.length){
@@ -1956,7 +2153,27 @@ async function loadList(append=false){
       const b=document.createElement('button');b.id='more';b.className='btn more';
       b.textContent=`Muat lebih banyak (${offset} / ${res.total})`;b.onclick=()=>loadList(true);body.appendChild(b);
     }
-  }catch(e){if(e.message!=='auth')body.innerHTML='<div class="empty">Gagal memuat data. Tarik atau muat ulang.</div>'}
+  };
+  try{
+    const url=tab==='events'
+      ?`/api/events?offset=${offset}&limit=50`+(evCat?`&category=${evCat}`:'')+(evSus?'&suspicious=1':'')+(curDate?`&date=${curDate}`:'')+(evQuery?`&q=${encodeURIComponent(evQuery)}`:'')
+      :`/api/list/${galKind}?offset=${offset}&limit=100`+(curDate?`&date=${curDate}`:'');
+    const res=await(await apiFetch(url)).json();
+    if(!append&&tab==='events'&&!evCat&&!evSus&&!curDate&&!evQuery){
+      try{localStorage.setItem('cctv_cache_events',JSON.stringify(res))}catch{}
+    }
+    renderListResult(res);
+  }catch(e){
+    if(e.message!=='auth'){
+      if(!append&&tab==='events'){
+        try{
+          const cached=JSON.parse(localStorage.getItem('cctv_cache_events')||'null');
+          if(cached){renderListResult(cached);return}
+        }catch{}
+      }
+      body.innerHTML='<div class="empty">Gagal memuat data. Tarik ke bawah untuk menyegarkan atau cek koneksi server.</div>';
+    }
+  }
 }
 
 /* ---------- TAB 4: ANALITIK + DATABASE PLAT NOMOR & KENDARAAN ---------- */
@@ -1981,7 +2198,16 @@ async function renderPlates(){
       +(plQ?`&q=${encodeURIComponent(plQ)}`:'')
       +(plType?`&vehicle_type=${encodeURIComponent(plType)}`:'')
       +(plStatus?`&status=${encodeURIComponent(plStatus)}`:'');
-    const res=await(await apiFetch(`/api/plates?${qs}`)).json();
+    let res;
+    try{
+      res=await(await apiFetch(`/api/plates?${qs}`)).json();
+      if(!plQ&&!plType&&!plStatus)try{localStorage.setItem('cctv_cache_plates',JSON.stringify(res))}catch{}
+    }catch(fetchErr){
+      if(fetchErr.message==='auth')throw fetchErr;
+      const cached=JSON.parse(localStorage.getItem('cctv_cache_plates')||'null');
+      if(!cached)throw fetchErr;
+      res=cached;
+    }
     const items=res.items||[],st=res.stats||{};
     const top=st.top_plate;
     const topTxt=top?`${top.plate_number}`:'-';
@@ -1992,7 +2218,8 @@ async function renderPlates(){
       const stPill=p.status==='watchlist'?'<span class="pill-sm" style="background:rgba(239,68,68,.18);color:var(--bad)">Watchlist</span>'
         :p.status==='trusted'?'<span class="pill-sm ok">Dikenal</span>':'';
       const modelTxt=[p.vehicle_type,p.full_model,p.vehicle_color].filter(Boolean).join(' · ')||'Kendaraan';
-      const photoHtml=p.photo_url?`<img src="${esc(p.photo_url)}" loading="lazy" alt="${esc(p.plate_number)}" data-lb="${esc(p.photo_url)}" data-cap="${esc(p.plate_number+' · '+modelTxt)}" data-name="plat_${esc(p.plate_number.replace(/\s+/g,'_'))}.jpg">`:'';
+      const pPhoto=p.photo_url?mediaUrl(p.photo_url):'';
+      const photoHtml=pPhoto?`<img src="${esc(pPhoto)}" loading="lazy" alt="${esc(p.plate_number)}" data-lb="${esc(pPhoto)}" data-cap="${esc(p.plate_number+' · '+modelTxt)}" data-name="plat_${esc(p.plate_number.replace(/\s+/g,'_'))}.jpg">`:'';
       return `<div class="plate-card ${cls}">
         <div class="plate-top">
           <span class="plate-box">${esc(p.plate_number)}</span>
@@ -2032,7 +2259,7 @@ async function renderPlates(){
           <button type="button" class="btn pri" id="pl-scan-live">${ICO.spark} Scan Plat &amp; Model Live</button>
           ${isAdmin?'<button type="button" class="btn" id="pl-toggle-form">+ Daftar / Edit Plat</button>':''}
         </div>
-        <a class="btn" href="/api/plates/export.csv" download>Unduh CSV Plat</a>
+        <a class="btn" href="${esc(mediaUrl('/api/plates/export.csv'))}" download>Unduh CSV Plat</a>
       </div>
 
       <div id="pl-scan-res" class="ai-live-card" style="margin:0 0 14px"></div>
@@ -2199,7 +2426,7 @@ async function renderAnalytics(){
         <div class="actions">${[7,14,30].map(d=>`<button class="chip ${anDays===d?'on':''}" data-andays="${d}">${d} Hari</button>`).join('')}</div>
         <div class="actions">
           <button class="btn pri" type="button" id="an-ai-btn">${ICO.spark} Ringkas AI</button>
-          <a class="btn" href="/api/events/export.csv?days=${anDays}" download>CSV</a>
+          <a class="btn" href="${esc(mediaUrl(`/api/events/export.csv?days=${anDays}`))}" download>CSV</a>
         </div>
       </div>
       <div class="an-kpis">
@@ -2250,18 +2477,24 @@ async function renderAnalytics(){
   }catch(e){if(e.message!=='auth')$('v').innerHTML=anSegHtml()+'<div class="empty">Gagal memuat analitik.</div>';wireAnSeg()}
 }
 
-/* ---------- TAB 5: PENGATURAN LENGKAP (FASE 1-4) ---------- */
+/* ---------- TAB 5: PENGATURAN LENGKAP KHUSUS ADMIN (FASE 1-4 + PATROLI PTZ + VIEW-ONLY RBAC) ---------- */
 async function renderSettings(){
+  if(userRole==='viewer'){
+    toast('Menu Atur hanya untuk Admin. Akun Anda dalam Mode View-Only.',true);
+    window.openTab('live');
+    return;
+  }
   $('v').innerHTML='<div class="skel-grid"><div class="skel"></div><div class="skel"></div></div>';
 
   let androidCard='';
   if(window.AndroidBridge){
-    let srvUrl='https://cctv1211.vercel.app',nMode='sus',nGranted=true,appVer='4.0',appCode=4;
+    let srvUrl='https://cctv1211.vercel.app',nMode='sus',nGranted=true,appVer='4.0',appCode=4,standaloneOn=IS_STANDALONE;
     let lockOn=false,lockAvail=false,awakeOn=true,pipAvail=false,autoPip=false;
     try{srvUrl=AndroidBridge.getServerUrl()||srvUrl}catch{}
     try{const nc=JSON.parse(AndroidBridge.getNotifConfig());nMode=nc.mode||'sus';nGranted=!!nc.granted}catch{}
     try{if(AndroidBridge.getAppVersion)appVer=AndroidBridge.getAppVersion()||'4.0'}catch{}
     try{if(AndroidBridge.getAppVersionCode)appCode=+AndroidBridge.getAppVersionCode()||4}catch{}
+    try{if(AndroidBridge.isStandalone)standaloneOn=!!AndroidBridge.isStandalone()}catch{}
     try{if(AndroidBridge.getAppLock)lockOn=!!AndroidBridge.getAppLock()}catch{}
     try{if(AndroidBridge.isLockAvailable)lockAvail=!!AndroidBridge.isLockAvailable()}catch{}
     try{if(AndroidBridge.getKeepScreenOn)awakeOn=!!AndroidBridge.getKeepScreenOn()}catch{}
@@ -2276,12 +2509,12 @@ async function renderSettings(){
         <label class="switch"><input type="checkbox" id="ab-autopip" ${autoPip?'checked':''}><span class="slider"></span></label></div>`:''}`:`
       <div class="diag-box" style="margin:8px 0">
         <i class="sdot"></i>
-        <span>Anda masih memakai APK v${esc(appVer)}. <a href="/CCTV-Satpam.apk" download="CCTV-Satpam.apk" style="color:var(--ac);font-weight:700">Unduh APK v5.1 Pro</a> untuk Kunci Sidik Jari, PiP, &amp; Upload Foto Galeri!</span>
+        <span>Anda masih memakai APK v${esc(appVer)}. <a href="${esc(apiUrl('/CCTV-Satpam.apk'))}" download="CCTV-Satpam.apk" style="color:var(--ac);font-weight:700">Unduh APK v6.0 Standalone</a> untuk Mesin Offline &amp; Patroli PTZ!</span>
       </div>`;
     androidCard=`
     <div class="panel">
-      <h2>${ICO.bell} Aplikasi Android <span class="pill-sm ${appCode>=5?'ok':'warn'}" style="margin-left:auto">v${esc(appVer)}${appCode>=5?' Pro':''}</span></h2>
-      <p class="hint">Push notifikasi berjalan di latar belakang lengkap dengan foto kamera &amp; tombol aksi cepat.</p>
+      <h2>${ICO.bell} Aplikasi Android <span class="pill-sm ${appCode>=7?'ok':'warn'}" style="margin-left:auto">v${esc(appVer)}${standaloneOn?' Standalone':(appCode>=5?' Pro':'')}</span></h2>
+      <p class="hint">${standaloneOn?'Mesin Standalone Native aktif: seluruh UI dimuat instan dari dalam APK (<0.2 detik) lengkap dengan cache offline &amp; push notifikasi latar belakang.':'Push notifikasi berjalan di latar belakang lengkap dengan foto kamera &amp; tombol aksi cepat.'}</p>
       <div class="diag-box ${nGranted?'ok':'bad'}">
         <i class="sdot ${nGranted?'ok':''}"></i>
         <span>${nGranted?'Izin notifikasi Android aktif':'Izin notifikasi belum aktif — ketuk tombol Izin di bawah'}</span>
@@ -2301,7 +2534,7 @@ async function renderSettings(){
         <button class="btn" type="button" id="ab-notif">Izin Notifikasi</button>
       </div>
       <div class="fld" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
-        <label>Alamat Server Aktif</label>
+        <label>Alamat Server Aktif (Cloud Vercel / Direct Wi-Fi LAN / Tailscale)</label>
         <div style="display:flex;gap:8px;align-items:center">
           <input type="text" value="${esc(srvUrl)}" readonly style="flex:1;opacity:.85">
           <button class="btn" type="button" id="ab-srv">Ganti</button>
@@ -2329,32 +2562,36 @@ async function renderSettings(){
     if($('ab-srv'))$('ab-srv').onclick=()=>{try{AndroidBridge.openServerSettings()}catch{}};
   };
 
-  if(userRole==='viewer'){
-    $('v').innerHTML=`<div class="set-col">${androidCard}
-      <div class="panel">
-        <h2>${ICO.users} Akun Keluarga (Mode Pantau)</h2>
-        <p class="hint">Anda masuk sebagai anggota keluarga dengan akses pantau saja (Live, Timeline 24 Jam, Kejadian, Analitik, dan Asisten AI). Pengaturan kamera, penghapusan video, dan otomasi hanya dapat diubah oleh Admin.</p>
-      </div></div>`;
+  let cfg,camCfg,intCfg,camListRes,faceRes,r2Res,gdRes,autoRes,rolesRes;
+  try{
+    [cfg,camCfg,intCfg,camListRes,faceRes,r2Res,gdRes,autoRes,rolesRes]=await Promise.all([
+      apiFetch('/api/settings').then(r=>{if(r.status===403)throw new Error('forbidden');return r.json()}),
+      apiFetch('/api/camera/config').then(r=>r.json()).catch(()=>({tunnel_active:false,diag:{}})),
+      apiFetch('/api/integrations').then(r=>r.json()).catch(()=>({telegram:{},discord:{},ntfy:{},whatsapp:{},webhook:{}})),
+      apiFetch('/api/cameras').then(r=>r.json()).catch(()=>({cameras:[],tunnel_active:false})),
+      apiFetch('/api/faces').then(r=>r.json()).catch(()=>({enabled:true,members:[],tunnel_active:false})),
+      apiFetch('/api/backup/r2').then(r=>r.json()).catch(()=>({configured:false,mode:'suspicious'})),
+      apiFetch('/api/backup/gdrive').then(r=>r.json()).catch(()=>({configured:false,mode:'suspicious',apps_script_code:''})),
+      apiFetch('/api/automation').then(r=>r.json()).catch(()=>({daily_report_enabled:false,daily_report_time:'07:00',ptz_patrol:{},rules:[]})),
+      apiFetch('/api/users/roles').then(r=>r.json()).catch(()=>({admin_emails:'',viewer_emails:'',users:[]})),
+    ]);
+  }catch(err){
+    if(err&&err.message==='forbidden'){
+      userRole='viewer';localStorage.setItem('cctv_role','viewer');applyRoleLocks();
+      toast('Menu Atur hanya dapat diakses oleh Admin.',true);
+      return;
+    }
+    $('v').innerHTML=`<div class="set-col">${androidCard}<div class="empty"><b>Server Tidak Terjangkau</b><span>Periksa koneksi internet atau ketuk Ganti Server di atas.</span></div></div>`;
     wireAndroid();
     return;
   }
-
-  const [cfg,camCfg,intCfg,camListRes,faceRes,r2Res,gdRes,autoRes,rolesRes]=await Promise.all([
-    apiFetch('/api/settings').then(r=>r.json()),
-    apiFetch('/api/camera/config').then(r=>r.json()).catch(()=>({tunnel_active:false,diag:{}})),
-    apiFetch('/api/integrations').then(r=>r.json()).catch(()=>({telegram:{},discord:{},ntfy:{},whatsapp:{},webhook:{}})),
-    apiFetch('/api/cameras').then(r=>r.json()).catch(()=>({cameras:[],tunnel_active:false})),
-    apiFetch('/api/faces').then(r=>r.json()).catch(()=>({enabled:true,members:[],tunnel_active:false})),
-    apiFetch('/api/backup/r2').then(r=>r.json()).catch(()=>({configured:false,mode:'suspicious'})),
-    apiFetch('/api/backup/gdrive').then(r=>r.json()).catch(()=>({configured:false,mode:'suspicious',apps_script_code:''})),
-    apiFetch('/api/automation').then(r=>r.json()).catch(()=>({daily_report_enabled:false,daily_report_time:'07:00',rules:[]})),
-    apiFetch('/api/users/roles').then(r=>r.json()).catch(()=>({admin_emails:'',viewer_emails:'',users:[]})),
-  ]);
   curCfg=JSON.parse(JSON.stringify(cfg));
   const diag=camCfg.diag||{};
   const allCams=camListRes.cameras||[];
   const faceMembers=faceRes.members||[];
   let autoRules=JSON.parse(JSON.stringify(autoRes.rules||[]));
+  const ptCfg=Object.assign({enabled:true,time_start:'21:00',time_end:'05:00',interval_min:25,mode:'sweep',step_sec:1.2,pause_on_person:true},autoRes.ptz_patrol||{});
+  const ptStat=autoRes.patrol_status||(lastStatus&&lastStatus.ptz_patrol)||{};
 
   const camItemsHtml=allCams.map(c=>`
     <div class="scan-item" style="cursor:default">
@@ -2364,7 +2601,7 @@ async function renderSettings(){
 
   const faceItemsHtml=faceMembers.length?`<div class="face-grid">${faceMembers.map(m=>`
     <div class="face-card">
-      <img src="/api/faces/photo/${encodeURIComponent(m.id)}?t=${Date.now()}" alt="${esc(m.name)}" onerror="this.style.visibility='hidden'">
+      <img src="${esc(mediaUrl(`/api/faces/photo/${encodeURIComponent(m.id)}?t=${Date.now()}`))}" alt="${esc(m.name)}" onerror="this.style.visibility='hidden'">
       <b>${esc(m.name)}</b>
       <span>${esc(m.role)} · ${m.whitelist?'Whitelist':'Pantau'}</span>
       <button type="button" class="mini bad" data-delface="${esc(m.id)}" style="margin-top:2px">Hapus</button>
@@ -2374,7 +2611,7 @@ async function renderSettings(){
     <div class="scan-list" style="margin-bottom:10px">${rolesRes.users.map(u=>`
       <div class="scan-item" style="cursor:default">
         <div><b>${esc(u.email)}</b><span>Terdaftar ${esc(u.created_at||'-')}</span></div>
-        <span class="pill-sm ${u.role==='admin'?'ok':'warn'}">${u.role==='admin'?'Admin':'Keluarga'}</span>
+        <span class="pill-sm ${u.role==='admin'?'ok':'warn'}">${u.role==='admin'?'Admin Penuh':'View-Only'}</span>
       </div>`).join('')}</div>`:'';
 
   $('v').innerHTML=`<div class="set-grid">
@@ -2393,7 +2630,7 @@ async function renderSettings(){
         </div>
         <div class="scan-list" id="scan-list"></div>
         <div class="row2">
-          <div class="fld"><label>IP Kamera</label><input id="cam-host" type="text" value="${esc(camCfg.host||'')}" placeholder="192.168.1.3"></div>
+          <div class="fld"><label>IP Kamera</label><input id="cam-host" type="text" value="${esc(camCfg.host||'')}" placeholder="192.168.1.7"></div>
           <div class="fld"><label>Transport RTSP</label>
             <select id="cam-tr">
               <option value="auto" ${(camCfg.transport||'auto')==='auto'?'selected':''}>Otomatis (TCP → UDP)</option>
@@ -2407,9 +2644,43 @@ async function renderSettings(){
           <div class="fld"><label>Port RTSP</label><input id="cam-port" type="number" value="${camCfg.port||554}"></div>
         </div>
         <div class="fld"><label>URL RTSP Lengkap (opsional — kosongkan jika hanya ganti IP)</label>
-          <input id="cam-full" type="text" placeholder="${esc(camCfg.masked_url||'rtsp://admin:KODE@192.168.1.3:554/h264_stream')}">
+          <input id="cam-full" type="text" placeholder="${esc(camCfg.masked_url||'rtsp://admin:KODE@192.168.1.7:554/h264_stream')}">
         </div>
         <button class="btn ok" type="button" id="btn-cam-save" style="width:100%" ${camCfg.tunnel_active?'':'disabled'}>Simpan &amp; Sambungkan Kamera</button>
+      </div>
+
+      <div class="panel">
+        <h2>${ICO.ptz} Patroli Putar Kamera Otomatis (PTZ Terjadwal)</h2>
+        <p class="hint">Putar kamera secara otomatis pada jam malam (default <b>21:00 – 05:00</b>) setiap <b>20–30 menit</b> sekali untuk menyapu area halaman tanpa titik buta.</p>
+        <div class="diag-box ${ptCfg.enabled?'ok':''}" id="pt-diag-box">
+          <i class="sdot ${ptCfg.enabled?'ok':''}"></i>
+          <span id="pt-diag-txt">${ptCfg.enabled?`Jadwal aktif ${esc(ptCfg.time_start)}–${esc(ptCfg.time_end)} · tiap ${ptCfg.interval_min} menit${ptStat.active_window?' · Sedang dalam jam patroli':''}${ptStat.last_time?' · Terakhir: '+esc(ptStat.last_time)+' ('+esc(ptStat.last_msg||'OK')+')':''}`:'Patroli putar otomatis sedang dimatikan'}</span>
+        </div>
+        <div class="sw-row"><div><div class="sw-t">Aktifkan Patroli Putar Otomatis</div><div class="sw-s">Kamera berputar sendiri sesuai jadwal &amp; interval di bawah</div></div>
+          <label class="switch"><input type="checkbox" id="pt-en" ${ptCfg.enabled?'checked':''}><span class="slider"></span></label></div>
+        <div class="row2" style="margin-top:8px">
+          <div class="fld"><label>Jam Mulai Patroli</label><input id="pt-start" type="time" value="${esc(ptCfg.time_start||'21:00')}"></div>
+          <div class="fld"><label>Jam Selesai Patroli</label><input id="pt-end" type="time" value="${esc(ptCfg.time_end||'05:00')}"></div>
+        </div>
+        <div class="row2">
+          <div class="fld"><label>Interval Putar (menit · rekomen 20–30)</label><input id="pt-int" type="number" min="1" max="240" value="${ptCfg.interval_min||25}"></div>
+          <div class="fld"><label>Pola Gerakan Kamera</label>
+            <select id="pt-mode">
+              <option value="sweep" ${ptCfg.mode==='sweep'?'selected':''}>Sapuan Kiri → Kanan → Tengah</option>
+              <option value="presets" ${ptCfg.mode==='presets'?'selected':''}>Keliling Preset ONVIF Kamera</option>
+              <option value="step" ${ptCfg.mode==='step'?'selected':''}>Bergantian Arah tiap Interval</option>
+            </select>
+          </div>
+        </div>
+        <div class="row2" style="align-items:center">
+          <div class="fld"><label>Durasi Geser per Langkah (detik)</label><input id="pt-step" type="number" min="0.3" max="4.0" step="0.1" value="${ptCfg.step_sec||1.2}"></div>
+          <div class="sw-row" style="padding-top:14px"><div><div class="sw-t">Tunda saat Ada Orang</div><div class="sw-s">Jangan geser kamera saat merekam orang</div></div>
+            <label class="switch"><input type="checkbox" id="pt-pause" ${ptCfg.pause_on_person!==false?'checked':''}><span class="slider"></span></label></div>
+        </div>
+        <div class="actions" style="margin-top:6px">
+          <button class="btn ok" type="button" id="pt-save" style="flex:1">Simpan Jadwal Patroli</button>
+          <button class="btn pri" type="button" id="pt-test">${ICO.ptz} Tes Putar Sekarang</button>
+        </div>
       </div>
 
       <div class="panel">
@@ -2431,7 +2702,7 @@ async function renderSettings(){
           <button type="button" id="mode-danger">Terlarang (Merah)</button>
           <button type="button" id="mode-height">Tinggi (Hijau)</button>
         </div>
-        <div class="roi-wrap"><img id="roi-img" src="/live.jpg?${Date.now()}" alt="Preview kamera"><canvas id="roi-cv"></canvas></div>
+        <div class="roi-wrap"><img id="roi-img" src="${esc(mediaUrl(`/live.jpg?${Date.now()}`))}" alt="Preview kamera"><canvas id="roi-cv"></canvas></div>
         <div class="actions" style="margin-top:10px;align-items:center">
           <button class="btn" type="button" id="clr-danger">Hapus Terlarang</button>
           <button class="btn" type="button" id="clr-height">Hapus Tinggi</button>
@@ -2460,6 +2731,23 @@ async function renderSettings(){
     </div>
 
     <div class="set-col">
+      <div class="panel">
+        <h2>${ICO.users} Hak Akses Ketat: Admin vs View-Only</h2>
+        <p class="hint">Menu <b>Atur</b>, kontrol PTZ, Mode Siaga, dan tombol Hapus <b>hanya bisa diakses oleh Admin</b>. Semua akun lain otomatis masuk ke <b>Mode View-Only</b> (hanya menonton Live, Kejadian, Galeri 24J, Analitik &amp; AI).</p>
+        ${userListHtml}
+        <div class="int-card" style="margin-bottom:12px">
+          <div class="int-head"><b>+ Buat Akun View-Only Baru (Keluarga / Tamu)</b><span class="pill-sm warn">View-Only</span></div>
+          <div class="row2">
+            <div class="fld" style="margin:4px 0"><label>Email Akun View-Only</label><input id="vw-email" type="email" placeholder="keluarga@gmail.com"></div>
+            <div class="fld" style="margin:4px 0"><label>Password (min. 6 karakter)</label><input id="vw-pass" type="text" placeholder="Minimal 6 karakter"></div>
+          </div>
+          <button class="btn ok" type="button" id="vw-create" style="width:100%;margin-top:6px">+ Buat Akun View-Only Sekarang</button>
+        </div>
+        <div class="fld"><label>Daftar Email Admin Penuh (pisahkan koma · selain daftar ini otomatis View-Only)</label><input id="rl-adm" type="text" value="${esc(rolesRes.admin_emails||rolesRes.current_email||'')}" placeholder="cctv@fathur.id"></div>
+        <div class="fld"><label>Daftar Email View-Only yang Diizinkan Login</label><input id="rl-view" type="text" value="${esc(rolesRes.viewer_emails||'')}" placeholder="ayah@gmail.com, ibu@gmail.com"></div>
+        <button class="btn pri" type="button" id="rl-save" style="width:100%">Simpan Daftar Hak Akses</button>
+      </div>
+
       <div class="panel">
         <h2>Deteksi, Keamanan &amp; AI</h2>
         <div class="sw-row"><div><div class="sw-t">Mode Siaga Penuh</div><div class="sw-s">Setiap orang langsung ditandai Mencurigakan &amp; kirim notifikasi</div></div>
@@ -2641,15 +2929,6 @@ async function renderSettings(){
 
         <button class="btn ok" type="button" id="save-int" style="width:100%;padding:12px">Simpan Semua Integrasi</button>
       </div>
-
-      <div class="panel">
-        <h2>${ICO.users} Multi-Akun &amp; Hak Akses (Admin vs Keluarga)</h2>
-        <p class="hint">Pisahkan email Admin (akses penuh) dan email Keluarga (hanya pantau live, timeline, kejadian &amp; AI — tidak bisa hapus rekaman atau ubah pengaturan).</p>
-        ${userListHtml}
-        <div class="fld"><label>Email Admin (pisahkan koma; kosong = semua akun jadi Admin kecuali daftar Keluarga)</label><input id="rl-adm" type="text" value="${esc(rolesRes.admin_emails||'')}" placeholder="cctv@fathur.id"></div>
-        <div class="fld"><label>Email Keluarga / Viewer (Hanya Pantau)</label><input id="rl-view" type="text" value="${esc(rolesRes.viewer_emails||'')}" placeholder="ayah1@gmail.com, ibuk1@gmail.com"></div>
-        <button class="btn pri" type="button" id="rl-save" style="width:100%">Simpan Hak Akses</button>
-      </div>
     </div>
   </div>`;
 
@@ -2708,7 +2987,7 @@ async function renderSettings(){
     if(r.ok){toast('Data wajah dihapus');renderSettings()}else toast('Gagal menghapus wajah',true);
   });
 
-  // Wire Smart Home Automation Rules Editor
+  // Wire Smart Home Automation Rules + PTZ Patrol Schedule
   const renderRules=()=>{
     const box=$('au-rules-box');if(!box)return;
     box.innerHTML=autoRules.map((rl,idx)=>`
@@ -2757,21 +3036,55 @@ async function renderSettings(){
     webhook_url:el.querySelector('.rl-wh').value.trim(),
     webhook_payload:(autoRules[i]&&autoRules[i].webhook_payload)||'',
   }));
+  const collectPatrol=()=>({
+    enabled:$('pt-en').checked,
+    time_start:$('pt-start').value||'21:00',
+    time_end:$('pt-end').value||'05:00',
+    interval_min:Math.max(1,Math.min(240,+$('pt-int').value||25)),
+    mode:$('pt-mode').value||'sweep',
+    step_sec:Math.max(0.3,Math.min(4.0,+$('pt-step').value||1.2)),
+    pause_on_person:$('pt-pause').checked,
+  });
+  const saveAutomationAll=async(btn,successMsg)=>{
+    haptic(15);btn.disabled=true;
+    const payload={
+      daily_report_enabled:$('au-daily').checked,
+      daily_report_time:$('au-time').value||'07:00',
+      ptz_patrol:collectPatrol(),
+      rules:collectRules(),
+    };
+    try{
+      const r=await apiFetch('/api/automation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      if(r.ok){
+        toast(successMsg);
+        loadStatus();
+        const pt=payload.ptz_patrol;
+        if($('pt-diag-box'))$('pt-diag-box').className='diag-box '+(pt.enabled?'ok':'');
+        if($('pt-diag-txt'))$('pt-diag-txt').textContent=pt.enabled?`Jadwal aktif ${pt.time_start}–${pt.time_end} · tiap ${pt.interval_min} menit`:'Patroli putar otomatis sedang dimatikan';
+      }else toast('Gagal menyimpan pengaturan otomasi/patroli',true);
+    }catch(e){if(e.message!=='auth')toast('Gagal menyimpan pengaturan otomasi/patroli',true)}
+    btn.disabled=false;
+  };
   renderRules();
   $('au-add-rule').onclick=()=>{
     autoRules=collectRules();
     autoRules.push({id:'rule_'+(autoRules.length+1),name:'Aturan Baru',enabled:true,trigger:'suspicious',time_start:'22:00',time_end:'05:00',cooldown_s:60,laptop_siren:true,webhook_url:'',webhook_payload:'',r2_backup:true});
     renderRules();
   };
-  $('au-save').onclick=async()=>{
-    haptic(15);$('au-save').disabled=true;
-    const payload={daily_report_enabled:$('au-daily').checked,daily_report_time:$('au-time').value||'07:00',rules:collectRules()};
+  $('au-save').onclick=()=>saveAutomationAll($('au-save'),'Aturan otomasi, patroli PTZ & jadwal laporan disimpan!');
+  $('pt-save').onclick=()=>saveAutomationAll($('pt-save'),`Jadwal Patroli PTZ (${$('pt-start').value}–${$('pt-end').value} tiap ${$('pt-int').value} menit) disimpan!`);
+  $('pt-test').onclick=async()=>{
+    haptic(20);const b=$('pt-test');b.disabled=true;b.textContent='Memutar Kamera...';
     try{
-      const r=await apiFetch('/api/automation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-      if(r.ok)toast('Aturan otomasi & jadwal laporan harian disimpan!');
-      else toast('Gagal menyimpan otomasi',true);
-    }catch(e){if(e.message!=='auth')toast('Gagal menyimpan otomasi',true)}
-    $('au-save').disabled=false;
+      await apiFetch('/api/automation',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+        daily_report_enabled:$('au-daily').checked,daily_report_time:$('au-time').value||'07:00',ptz_patrol:collectPatrol(),rules:collectRules(),
+      })});
+      const r=await apiFetch(`/api/automation/test-patrol?camera_id=${encodeURIComponent(activeCamId)}`,{method:'POST'});
+      const d=await r.json();
+      toast(d.message||d.detail||(d.ok?'Siklus patroli PTZ selesai!':'Kamera belum merespons ONVIF PTZ.'),!r.ok||!d.ok);
+      loadStatus();
+    }catch(e){if(e.message!=='auth')toast('Gagal menjalankan tes putar patroli PTZ',true)}
+    b.disabled=false;b.innerHTML=ICO.ptz+' Tes Putar Sekarang';
   };
   $('au-siren-test').onclick=async()=>{
     haptic(25);$('au-siren-test').disabled=true;
@@ -2865,16 +3178,30 @@ async function renderSettings(){
     b.disabled=false;b.textContent='Tes Koneksi R2';
   };
 
-  // Wire Multi-Account Roles
+  // Wire Multi-Account Roles & 1-Click Viewer Creator
   $('rl-save').onclick=async()=>{
     haptic(15);$('rl-save').disabled=true;
     try{
       const r=await apiFetch('/api/users/roles',{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({admin_emails:$('rl-adm').value.trim(),viewer_emails:$('rl-view').value.trim()})});
-      if(r.ok){toast('Hak akses Admin & Keluarga disimpan!');renderSettings()}
+      if(r.ok){toast('Daftar hak akses Admin & View-Only disimpan!');renderSettings()}
       else toast('Gagal menyimpan hak akses',true);
     }catch(e){if(e.message!=='auth')toast('Gagal menyimpan hak akses',true)}
     $('rl-save').disabled=false;
+  };
+  $('vw-create').onclick=async()=>{
+    const em=$('vw-email').value.trim(),pw=$('vw-pass').value.trim();
+    if(!em||pw.length<6){toast('Masukkan email valid & password minimal 6 karakter',true);return}
+    haptic(18);const b=$('vw-create');b.disabled=true;b.textContent='Membuat Akun...';
+    try{
+      const r=await apiFetch('/api/users/create-viewer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:em,password:pw})});
+      const d=await r.json();
+      if(r.ok&&d.ok){
+        toast(`Akun View-Only '${em}' siap dipakai! (Menu Atur otomatis dikunci untuk akun ini)`);
+        renderSettings();
+      }else toast(d.detail||'Gagal membuat akun View-Only',true);
+    }catch(e){if(e.message!=='auth')toast('Gagal membuat akun View-Only',true)}
+    b.disabled=false;b.textContent='+ Buat Akun View-Only Sekarang';
   };
 
   // Wire Third-Party Integrations save & test
@@ -3081,7 +3408,10 @@ $('ai-form').onsubmit=e=>{
 };
 
 /* ---------- LIGHTBOX, FILTER BADGE & DELETE ---------- */
-function askDelete(item){pendingDel=item;$('cm-name').textContent=item.label||item.name;$('cm').classList.add('open')}
+function askDelete(item){
+  if(userRole==='viewer'){toast('Akses khusus Admin',true);return}
+  pendingDel=item;$('cm-name').textContent=item.label||item.name;$('cm').classList.add('open');
+}
 $('cm-cancel').onclick=()=>{$('cm').classList.remove('open');pendingDel=null};
 $('cm').onclick=e=>{if(e.target===$('cm'))$('cm-cancel').click()};
 $('cm-ok').onclick=async()=>{
@@ -3160,6 +3490,7 @@ function show(){
 window.openTab=function(k){
   if(k==='ai'){openAiDrawer();return}
   if(k==='plates'){anSub='plates';k='analytics'}
+  if(k==='settings'&&userRole==='viewer'){toast('Menu Atur khusus Admin (Mode View-Only aktif)',true);return}
   const btn=document.querySelector(`.nav-tabs button[data-k="${k}"]`);
   if(!btn)return;
   document.querySelectorAll('.nav-tabs button').forEach(x=>x.classList.remove('on'));
@@ -3208,19 +3539,21 @@ document.querySelectorAll('.nav-tabs button').forEach(b=>b.onclick=()=>{
   },{passive:true});
 })();
 
-// Cek otomatis jika user memakai APK versi lama (< v5.0)
+// Cek otomatis jika user memakai APK versi lama (< v6.0 Standalone)
 if($('upd-dismiss'))$('upd-dismiss').onclick=()=>{$('upd-banner').classList.remove('show');sessionStorage.setItem('cctv_upd_hide','1')};
 (function(){
   if(!isApk||sessionStorage.getItem('cctv_upd_hide')==='1')return;
   let curCode=4;
   try{if(window.AndroidBridge&&AndroidBridge.getAppVersionCode)curCode=+AndroidBridge.getAppVersionCode()||4}catch{}
-  fetch('/api/app-version').then(r=>r.json()).then(v=>{
+  fetch(apiUrl('/api/app-version')).then(r=>r.json()).then(v=>{
     if(v&&v.version_code&&curCode<v.version_code){
-      $('upd-txt').innerHTML=`Pembaruan Aplikasi Android <b>v${esc(v.version)} Pro</b> tersedia (PiP melayang, Kunci Sidik Jari, Zoom 2.5×, Upload Foto Wajah &amp; Share)!`;
+      $('upd-txt').innerHTML=`Pembaruan Aplikasi Android <b>v${esc(v.version)} Standalone</b> tersedia (Buka instan offline, Patroli Putar PTZ 21:00–05:00 &amp; Mode View-Only)!`;
+      $('upd-dl').href=apiUrl(v.download_url||'/CCTV-Satpam.apk');
       $('upd-banner').classList.add('show');
     }
   }).catch(()=>{});
 })();
 
+applyRoleLocks();
 loadStatus();setInterval(loadStatus,10000);show();
 </script></body></html>"""
