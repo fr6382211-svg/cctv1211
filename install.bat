@@ -144,8 +144,29 @@ if not exist ".env" if exist ".env.example" (
     copy /Y ".env.example" ".env" >nul
 )
 
+set "SKIP_AUTOSTART=0"
+if /I "%~1"=="--no-autostart" set "SKIP_AUTOSTART=1"
+if /I "%~2"=="--no-autostart" set "SKIP_AUTOSTART=1"
+if "!SKIP_AUTOSTART!"=="0" if exist "%BASE%\autostart.bat" (
+    echo [5/6] Menyiapkan Auto-Start Windows agar CCTV menyala otomatis setelah restart...
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Startup')+'\CCTV Satpam.lnk'); $s.TargetPath='%BASE%\run_all.bat'; $s.WorkingDirectory='%BASE%'; $s.WindowStyle=7; $s.Save()" >> "%LOG%" 2>&1
+    if errorlevel 1 (
+        echo       - Auto-Start shortcut dilewati ^(bisa dijalankan manual lewat autostart.bat^).
+    ) else (
+        echo       - Auto-Start Windows aktif di folder Startup.
+    )
+)
+
 echo.
-echo [5/5] INSTALASI SELESAI!
+echo ===================================================
+echo [6/6] INSTALASI CCTV SATPAM v7.0 SELESAI!
+echo   - Python Venv : OK
+echo   - FFmpeg      : OK
+echo   - AI + YOLO   : OK
+if exist "%BASE%\go2rtc.exe" (echo   - WebRTC      : go2rtc.exe OK) else (echo   - WebRTC      : cadangan MJPEG)
+if exist "%BASE%\cloudflared.exe" (echo   - Tunnel      : cloudflared.exe OK) else (echo   - Tunnel      : belum terpasang)
+echo   - Data Lama   : AMAN ^(tidak dihapus^)
+echo ===================================================
 if /I "%~1"=="--no-run" exit /b 0
 echo       Menjalankan sistem CCTV dalam 3 detik...
 echo       ^(Jika belum diisi, halaman setup akan terbuka di browser^)

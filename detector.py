@@ -839,6 +839,7 @@ def main():
 
     threading.Thread(target=automation.daily_report_loop, args=(supa,), daemon=True).start()
     threading.Thread(target=automation.ptz_patrol_loop, args=(_is_person_active,), daemon=True).start()
+    threading.Thread(target=gdrive_backup.gdrive_sync_loop, daemon=True).start()
     threading.Thread(target=tg_bot.poll_forever, args=(_current_full_frame,), daemon=True).start()
     threading.Thread(target=watchdog, daemon=True).start()
 

@@ -2562,18 +2562,20 @@ async function renderSettings(){
     if($('ab-srv'))$('ab-srv').onclick=()=>{try{AndroidBridge.openServerSettings()}catch{}};
   };
 
-  let cfg,camCfg,intCfg,camListRes,faceRes,r2Res,gdRes,autoRes,rolesRes;
+  let cfg,camCfg,intCfg,camListRes,faceRes,r2Res,gdRes,autoRes,rolesRes,gdQuota,aiCfg;
   try{
-    [cfg,camCfg,intCfg,camListRes,faceRes,r2Res,gdRes,autoRes,rolesRes]=await Promise.all([
+    [cfg,camCfg,intCfg,camListRes,faceRes,r2Res,gdRes,autoRes,rolesRes,gdQuota,aiCfg]=await Promise.all([
       apiFetch('/api/settings').then(r=>{if(r.status===403)throw new Error('forbidden');return r.json()}),
       apiFetch('/api/camera/config').then(r=>r.json()).catch(()=>({tunnel_active:false,diag:{}})),
       apiFetch('/api/integrations').then(r=>r.json()).catch(()=>({telegram:{},discord:{},ntfy:{},whatsapp:{},webhook:{}})),
       apiFetch('/api/cameras').then(r=>r.json()).catch(()=>({cameras:[],tunnel_active:false})),
       apiFetch('/api/faces').then(r=>r.json()).catch(()=>({enabled:true,members:[],tunnel_active:false})),
       apiFetch('/api/backup/r2').then(r=>r.json()).catch(()=>({configured:false,mode:'suspicious'})),
-      apiFetch('/api/backup/gdrive').then(r=>r.json()).catch(()=>({configured:false,mode:'suspicious',apps_script_code:''})),
+      apiFetch('/api/backup/gdrive').then(r=>r.json()).catch(()=>({configured:false,mode:'all_with_24h',apps_script_code:''})),
       apiFetch('/api/automation').then(r=>r.json()).catch(()=>({daily_report_enabled:false,daily_report_time:'07:00',ptz_patrol:{},rules:[]})),
       apiFetch('/api/users/roles').then(r=>r.json()).catch(()=>({admin_emails:'',viewer_emails:'',users:[]})),
+      apiFetch('/api/gdrive/quota').then(r=>r.json()).catch(()=>({ok:false,used_gb:0,limit_gb:100,pct:0})),
+      apiFetch('/api/ai/config').then(r=>r.json()).catch(()=>({ai_provider:'auto',deepseek_base_url:'https://tokenai.lingkarmaya.id/v1',deepseek_model:'deepseek-hemat:fast',gemini_model:'gemini-3.5-flash-lite'})),
     ]);
   }catch(err){
     if(err&&err.message==='forbidden'){
@@ -2840,10 +2842,49 @@ async function renderSettings(){
             <div class="fld"><label>Refresh Token ${gdRes.has_oauth_secrets?'(tersimpan)':''}</label><input id="gd-rtok" type="password" placeholder="Kosongkan jika tidak diubah"></div>
           </div>
         </details>
-        <div class="actions">
-          <button class="btn ok" type="button" id="gd-save" style="flex:1">Simpan Google One</button>
-          <button class="btn" type="button" id="gd-test">Tes Upload Google One</button>
+        <div class="row2" style="margin-top:8px">
+          <div class="fld"><label>Target Kuota Google One (GB)</label><input id="gd-quota-gb" type="number" min="5" max="5000" value="${Number(gdRes.quota_gb||100)}"></div>
+          <div class="fld"><label>Auto-Bersihkan Drive Saat Penuh (%)</label><input id="gd-keep-pct" type="number" min="50" max="98" value="${Number(gdRes.quota_keep_pct||85)}"></div>
         </div>
+        <label class="chk" style="margin:6px 0 10px;display:flex;align-items:center;gap:8px;font-size:13px">
+          <input id="gd-del-local" type="checkbox" ${gdRes.delete_local_after_upload!==false?'checked':''}>
+          <span><b>Auto-Hapus File Lokal Setelah Aman di Google Drive</b> (hemat SSD laptop, rekaman tetap bisa diputar dari Drive)</span>
+        </label>
+        ${gdQuota&&gdQuota.ok?`
+        <div style="margin:8px 0 12px;padding:10px 12px;border-radius:12px;background:var(--surf);border:1px solid var(--line)">
+          <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:6px">
+            <b>Kuota Google One (${esc(gdQuota.user_email||'Terhubung')})</b>
+            <span>${gdQuota.used_gb} GB / ${gdQuota.limit_gb} GB (${gdQuota.pct}%)</span>
+          </div>
+          <div style="height:8px;border-radius:99px;background:rgba(255,255,255,.08);overflow:hidden">
+            <div style="height:100%;width:${Math.min(100,gdQuota.pct)}%;background:${gdQuota.pct>=85?'var(--bad)':'var(--ok)'}"></div>
+          </div>
+        </div>`:''}
+        <div class="actions" style="flex-wrap:wrap;gap:8px">
+          <button class="btn ok" type="button" id="gd-save" style="flex:1">Simpan Google One</button>
+          <button class="btn pri" type="button" id="gd-sync-now">Sync ke Drive Sekarang</button>
+          <button class="btn" type="button" id="gd-cleanup">Bersihkan Kuota</button>
+          <button class="btn" type="button" id="gd-test">Tes Upload</button>
+        </div>
+        <details style="margin-top:12px;background:var(--surf);border:1px solid var(--line);border-radius:12px;padding:10px 12px">
+          <summary style="font-size:13px;font-weight:700;cursor:pointer;color:var(--txt)">Galeri &amp; Pemutar Video Langsung dari Google Drive</summary>
+          <div class="actions" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+            <select id="gd-gal-folder" style="flex:1;min-width:140px">
+              <option value="rekaman">Rekaman 24 Jam</option>
+              <option value="clips">Klip Event</option>
+              <option value="photos">Foto Deteksi</option>
+              <option value="database">Backup Database</option>
+            </select>
+            <button class="btn pri" type="button" id="gd-load-files">Muat dari Google Drive</button>
+          </div>
+          <div id="gd-player-wrap" style="margin-top:10px;display:none">
+            <video id="gd-video" controls playsinline style="width:100%;max-height:320px;border-radius:10px;background:#000"></video>
+            <div id="gd-video-title" style="font-size:12px;color:var(--mut);margin-top:4px"></div>
+          </div>
+          <div id="gd-files-list" style="margin-top:10px;display:flex;flex-direction:column;gap:6px;max-height:260px;overflow:auto">
+            <div class="hint">Klik "Muat dari Google Drive" untuk melihat &amp; memutar arsip langsung dari Google One.</div>
+          </div>
+        </details>
       </div>
 
       <div class="panel">
@@ -2851,7 +2892,7 @@ async function renderSettings(){
         <p class="hint">Simpan otomatis foto &amp; klip mencurigakan ke Cloudflare R2 (10 GB/bulan gratis, egress Rp 0) agar bukti aman meski laptop mati/hilang.</p>
         <div class="diag-box ${r2Res.configured?'ok':''}">
           <i class="sdot ${r2Res.configured?'ok':''}"></i>
-          <span>${r2Res.configured?`Backup R2 aktif (${esc(r2Res.bucket)} · mode ${esc(r2Res.mode)})`:'Cloudflare R2 belum aktif — isi data bucket di bawah untuk mengaktifkan'}</span>
+          <span>${r2Res.configured?`Backup R2 aktif (${esc(r2Res.bucket)} · mode ${esc(r2Res.mode)} · kuota ${Number(r2Res.quota_gb||10)} GB)`:'Cloudflare R2 belum aktif — isi data bucket di bawah untuk mengaktifkan'}</span>
         </div>
         <div class="row2">
           <div class="fld"><label>Mode Backup Otomatis</label>
@@ -2873,6 +2914,33 @@ async function renderSettings(){
           <button class="btn ok" type="button" id="r2-save" style="flex:1">Simpan R2</button>
           <button class="btn" type="button" id="r2-test">Tes Koneksi R2</button>
         </div>
+      </div>
+
+      <div class="panel">
+        <h2>${ICO.spark} AI Vision &amp; Revisi API Key (Gemini + DeepSeek)</h2>
+        <p class="hint">Mode <b>Otomatis (Disarankan)</b>: Foto CCTV &amp; pembaca plat nomor (Vision) diproses oleh <b>Gemini</b> agar tidak error HTTP 400, sedangkan Asisten Chat &amp; Laporan Teks memakai <b>DeepSeek</b> dengan cadangan otomatis.</p>
+        <div class="row2">
+          <div class="fld"><label>Mode Provider AI</label>
+            <select id="ai-prov">
+              <option value="auto" ${(aiCfg.ai_provider||'auto')==='auto'?'selected':''}>Otomatis (Gemini Vision + DeepSeek Chat)</option>
+              <option value="gemini" ${aiCfg.ai_provider==='gemini'?'selected':''}>Hanya Gemini</option>
+              <option value="deepseek" ${aiCfg.ai_provider==='deepseek'?'selected':''}>Hanya DeepSeek</option>
+              <option value="off" ${aiCfg.ai_provider==='off'?'selected':''}>Nonaktif</option>
+            </select>
+          </div>
+          <div class="fld"><label>Model Gemini Vision</label><input id="ai-gem-model" type="text" value="${esc(aiCfg.gemini_model||'gemini-3.5-flash-lite')}"></div>
+        </div>
+        <div class="fld"><label>Revisi Gemini API Key ${aiCfg.has_gemini_key?'(tersimpan)':''}</label><input id="ai-gem-key" type="password" placeholder="Kosongkan jika tidak ingin mengubah API Key Gemini"></div>
+        <div class="row2">
+          <div class="fld"><label>DeepSeek Base URL</label><input id="ai-ds-url" type="url" value="${esc(aiCfg.deepseek_base_url||'https://tokenai.lingkarmaya.id/v1')}"></div>
+          <div class="fld"><label>Model DeepSeek</label><input id="ai-ds-model" type="text" value="${esc(aiCfg.deepseek_model||'deepseek-hemat:fast')}"></div>
+        </div>
+        <div class="fld"><label>Revisi DeepSeek API Key ${aiCfg.has_deepseek_key?'(tersimpan)':''}</label><input id="ai-ds-key" type="password" placeholder="Tempel API Key DeepSeek baru di sini (kosongkan jika tidak diubah)"></div>
+        <div class="actions">
+          <button class="btn ok" type="button" id="ai-save" style="flex:1">Simpan API Key AI</button>
+          <button class="btn pri" type="button" id="ai-test">Tes Koneksi AI</button>
+        </div>
+        <div id="ai-test-out" class="hint" style="margin-top:8px"></div>
       </div>
 
       <div class="panel">
@@ -3136,13 +3204,72 @@ async function renderSettings(){
       client_id:$('gd-cid').value.trim(),
       client_secret:$('gd-csec').value.trim(),
       refresh_token:$('gd-rtok').value.trim(),
+      delete_local_after_upload:!!($('gd-del-local')&&$('gd-del-local').checked),
+      quota_gb:Number(($('gd-quota-gb')&&$('gd-quota-gb').value)||100),
+      quota_keep_pct:Number(($('gd-keep-pct')&&$('gd-keep-pct').value)||85),
     };
     try{
       const r=await apiFetch('/api/backup/gdrive',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-      if(r.ok){toast('Pengaturan Backup Google Drive / Google One disimpan!');renderSettings()}
+      if(r.ok){toast('Pengaturan Google Drive Cloud-First disimpan!');renderSettings()}
       else{const d=await r.json().catch(()=>({}));toast(d.detail||'Gagal menyimpan Google Drive',true)}
     }catch(e){if(e.message!=='auth')toast('Gagal menyimpan Google Drive',true)}
     $('gd-save').disabled=false;
+  };
+  $('gd-sync-now').onclick=async()=>{
+    haptic(15);const b=$('gd-sync-now');b.disabled=true;b.textContent='Menyinkronkan...';
+    try{
+      const r=await apiFetch('/api/gdrive/sync-now',{method:'POST'});
+      const d=await r.json();
+      if(d.ok)toast(`Sync selesai: +${d.uploaded||0} ke Drive, -${d.deleted||0} lokal dihapus (${d.freed_mb||0} MB bebas)`);
+      else toast(d.error||'Sync Google Drive gagal',true);
+    }catch(e){if(e.message!=='auth')toast('Gagal menjalankan sync Drive',true)}
+    b.disabled=false;b.textContent='Sync ke Drive Sekarang';
+  };
+  $('gd-cleanup').onclick=async()=>{
+    haptic(15);const b=$('gd-cleanup');b.disabled=true;b.textContent='Membersihkan...';
+    try{
+      const r=await apiFetch('/api/gdrive/cleanup',{method:'POST'});
+      const d=await r.json();
+      if(d.ok)toast(`Pembersihan kuota selesai: ${d.deleted||0} file lama dihapus (${d.freed_mb||0} MB)`);
+      else toast(d.error||'Pembersihan kuota gagal',true);
+    }catch(e){if(e.message!=='auth')toast('Gagal membersihkan kuota Drive',true)}
+    b.disabled=false;b.textContent='Bersihkan Kuota';
+  };
+  $('gd-load-files').onclick=async()=>{
+    haptic(15);const b=$('gd-load-files');const box=$('gd-files-list');
+    const folder=$('gd-gal-folder').value;
+    b.disabled=true;b.textContent='Memuat...';box.innerHTML='<div class="hint">Mengambil daftar dari Google Drive...</div>';
+    try{
+      const r=await apiFetch('/api/gdrive/files?folder='+encodeURIComponent(folder)+'&limit=40');
+      const d=await r.json();
+      const files=(d&&d.files)||[];
+      if(!d.ok){box.innerHTML=`<div class="hint">${esc(d.error||'Gagal memuat Google Drive')}</div>`;}
+      else if(!files.length){box.innerHTML='<div class="hint">Belum ada file di folder ini pada Google Drive.</div>';}
+      else{
+        box.innerHTML=files.map(f=>`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line)">
+          <div style="min-width:0;flex:1">
+            <div style="font-size:12.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(f.name)}</div>
+            <div style="font-size:11px;color:var(--mut)">${f.size_mb} MB · ${esc((f.created_time||'').replace('T',' ').slice(0,16))}</div>
+          </div>
+          <div style="display:flex;gap:6px">
+            ${(f.mime_type||'').startsWith('video/')?`<button class="mini pri" type="button" data-gdplay="${esc(f.id)}" data-gdname="${esc(f.name)}">Putar</button>`:''}
+            ${f.web_url?`<a class="mini" href="${esc(f.web_url)}" target="_blank" rel="noopener">Drive</a>`:''}
+          </div>
+        </div>`).join('');
+        box.querySelectorAll('[data-gdplay]').forEach(btn=>{
+          btn.onclick=()=>{
+            const fid=btn.getAttribute('data-gdplay');
+            const nm=btn.getAttribute('data-gdname')||'';
+            const wrap=$('gd-player-wrap');const vid=$('gd-video');
+            wrap.style.display='block';
+            $('gd-video-title').textContent='Memutar langsung dari Google Drive: '+nm;
+            vid.src=mediaUrl('/api/gdrive/stream/'+encodeURIComponent(fid));
+            vid.play().catch(()=>{});
+          };
+        });
+      }
+    }catch(e){if(e.message!=='auth')box.innerHTML='<div class="hint">Gagal menghubungi server Google Drive.</div>'}
+    b.disabled=false;b.textContent='Muat dari Google Drive';
   };
   $('gd-test').onclick=async()=>{
     haptic(15);const b=$('gd-test');b.disabled=true;b.textContent='Menguji...';
@@ -3151,7 +3278,38 @@ async function renderSettings(){
       const d=await r.json();
       toast(d.message||(d.ok?'Upload tes Google One berhasil!':'Upload tes Google One gagal'),!d.ok);
     }catch(e){if(e.message!=='auth')toast('Gagal menguji upload Google One',true)}
-    b.disabled=false;b.textContent='Tes Upload Google One';
+    b.disabled=false;b.textContent='Tes Upload';
+  };
+
+  // Wire AI Vision & DeepSeek/Gemini API Key Revision
+  $('ai-save').onclick=async()=>{
+    haptic(15);const b=$('ai-save');b.disabled=true;
+    const payload={
+      ai_provider:$('ai-prov').value,
+      deepseek_api_key:$('ai-ds-key').value.trim(),
+      deepseek_base_url:$('ai-ds-url').value.trim(),
+      deepseek_model:$('ai-ds-model').value.trim(),
+      gemini_api_key:$('ai-gem-key').value.trim(),
+      gemini_model:$('ai-gem-model').value.trim(),
+    };
+    try{
+      const r=await apiFetch('/api/ai/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      if(r.ok){toast('Konfigurasi & API Key AI disimpan!');renderSettings()}
+      else{const d=await r.json().catch(()=>({}));toast(d.detail||'Gagal menyimpan AI',true)}
+    }catch(e){if(e.message!=='auth')toast('Gagal menyimpan AI',true)}
+    b.disabled=false;
+  };
+  $('ai-test').onclick=async()=>{
+    haptic(15);const b=$('ai-test');const out=$('ai-test-out');
+    b.disabled=true;b.textContent='Menguji AI...';out.textContent='Menguji koneksi DeepSeek & Gemini...';
+    try{
+      const r=await apiFetch('/api/ai/test',{method:'POST'});
+      const d=await r.json();
+      const ds=d.deepseek||{};const gm=d.gemini||{};
+      out.innerHTML=`<b>Gemini:</b> ${esc(gm.message||'-')}<br><b>DeepSeek:</b> ${esc(ds.message||'-')}`;
+      toast((gm.ok||ds.ok)?'Tes koneksi AI selesai!':'Kedua provider AI belum merespons',!(gm.ok||ds.ok));
+    }catch(e){if(e.message!=='auth'){out.textContent='Gagal menguji koneksi AI.';toast('Gagal menguji AI',true)}}
+    b.disabled=false;b.textContent='Tes Koneksi AI';
   };
 
   // Wire Cloudflare R2 Backup

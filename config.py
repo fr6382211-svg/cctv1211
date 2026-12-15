@@ -197,7 +197,7 @@ def reload_settings():
     ENABLE_WEBRTC = os.getenv("ENABLE_WEBRTC", "1").strip().lower() not in ("0", "false", "off")
     GO2RTC_PORT = max(1024, min(65535, _i("GO2RTC_PORT", 1984)))
 
-    global R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_PUBLIC_URL, R2_BACKUP_MODE
+    global R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_PUBLIC_URL, R2_BACKUP_MODE, R2_QUOTA_GB
     R2_ENDPOINT = os.getenv("R2_ENDPOINT", "").strip().rstrip("/")
     R2_BUCKET = os.getenv("R2_BUCKET", "").strip()
     R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID", "").strip()
@@ -205,6 +205,7 @@ def reload_settings():
     R2_PUBLIC_URL = os.getenv("R2_PUBLIC_URL", "").strip().rstrip("/")
     r2m = os.getenv("R2_BACKUP_MODE", "suspicious").strip().lower()
     R2_BACKUP_MODE = r2m if r2m in ("off", "suspicious", "all_clips") else "suspicious"
+    R2_QUOTA_GB = max(1.0, _f("R2_QUOTA_GB", 10.0))
 
     global DAILY_REPORT_ENABLED, DAILY_REPORT_TIME, VIEWER_EMAILS, FACE_WHITELIST_ENABLED
     DAILY_REPORT_ENABLED = os.getenv("DAILY_REPORT_ENABLED", "0").strip().lower() in ("1", "true", "on")
@@ -214,8 +215,9 @@ def reload_settings():
 
     global GDRIVE_BACKUP_MODE, GDRIVE_WEBHOOK_URL, GDRIVE_WEBHOOK_SECRET, GDRIVE_FOLDER_NAME, GDRIVE_FOLDER_ID
     global GDRIVE_CLIENT_ID, GDRIVE_CLIENT_SECRET, GDRIVE_REFRESH_TOKEN
-    gdm = os.getenv("GDRIVE_BACKUP_MODE", "suspicious").strip().lower()
-    GDRIVE_BACKUP_MODE = gdm if gdm in ("off", "suspicious", "all_clips", "all_with_24h") else "suspicious"
+    global GDRIVE_DELETE_LOCAL_AFTER_UPLOAD, GDRIVE_QUOTA_GB, GDRIVE_QUOTA_KEEP_PCT
+    gdm = os.getenv("GDRIVE_BACKUP_MODE", "all_with_24h").strip().lower()
+    GDRIVE_BACKUP_MODE = gdm if gdm in ("off", "suspicious", "all_clips", "all_with_24h") else "all_with_24h"
     GDRIVE_WEBHOOK_URL = os.getenv("GDRIVE_WEBHOOK_URL", "").strip()
     GDRIVE_WEBHOOK_SECRET = os.getenv("GDRIVE_WEBHOOK_SECRET", "").strip()
     GDRIVE_FOLDER_NAME = os.getenv("GDRIVE_FOLDER_NAME", "CCTV-Satpam").strip() or "CCTV-Satpam"
@@ -223,6 +225,9 @@ def reload_settings():
     GDRIVE_CLIENT_ID = os.getenv("GDRIVE_CLIENT_ID", "").strip()
     GDRIVE_CLIENT_SECRET = os.getenv("GDRIVE_CLIENT_SECRET", "").strip()
     GDRIVE_REFRESH_TOKEN = os.getenv("GDRIVE_REFRESH_TOKEN", "").strip()
+    GDRIVE_DELETE_LOCAL_AFTER_UPLOAD = os.getenv("GDRIVE_DELETE_LOCAL_AFTER_UPLOAD", "1").strip().lower() not in ("0", "false", "off")
+    GDRIVE_QUOTA_GB = max(5.0, _f("GDRIVE_QUOTA_GB", 100.0))
+    GDRIVE_QUOTA_KEEP_PCT = max(50, min(98, _i("GDRIVE_QUOTA_KEEP_PCT", 85)))
 
     global PLATE_AI_ENABLED, PLATE_COOLDOWN
     PLATE_AI_ENABLED = os.getenv("PLATE_AI_ENABLED", "1").strip().lower() not in ("0", "false", "off")

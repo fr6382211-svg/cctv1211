@@ -122,4 +122,5 @@ def r2_summary() -> dict:
         "bucket": C.R2_BUCKET,
         "public_url": C.R2_PUBLIC_URL,
         "has_keys": bool(C.R2_ACCESS_KEY_ID and C.R2_SECRET_ACCESS_KEY),
+        "quota_gb": float(getattr(C, "R2_QUOTA_GB", 10.0)),
     }

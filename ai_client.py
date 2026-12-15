@@ -3,11 +3,13 @@ mendukung DeepSeek Vision/Chat (OpenAI-compatible) dan Gemini API dengan fallbac
 import base64
 import json
 import re
+import time
 import urllib.error
 import urllib.request
 import config as C
 
 _genai_client = {"key": "", "client": None}
+_deepseek_vision_blocked_until = 0.0
 
 VISION_SCHEMA = {
     "type": "object",
@@ -80,14 +82,17 @@ def parse_json_reply(raw: str) -> dict | None:
     return None
 
 
-def _deepseek_post(payload: dict, timeout: float = 30.0) -> dict | None:
+def _deepseek_post(payload: dict, timeout: float = 30.0, is_vision: bool = False) -> dict | None:
+    global _deepseek_vision_blocked_until
+    if is_vision and time.time() < _deepseek_vision_blocked_until:
+        return None
     req = urllib.request.Request(
         f"{C.DEEPSEEK_BASE_URL}/chat/completions",
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {C.DEEPSEEK_API_KEY}",
             "Content-Type": "application/json",
-            "User-Agent": "CCTVSatpam/4.0",
+            "User-Agent": "CCTVSatpam/7.0",
         },
         method="POST",
     )
@@ -95,7 +100,12 @@ def _deepseek_post(payload: dict, timeout: float = 30.0) -> dict | None:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8", "ignore"))
     except urllib.error.HTTPError as e:
-        print(f"[ai] deepseek HTTP {e.code}: {e.read().decode('utf-8', 'ignore')[:160]}", flush=True)
+        err_txt = e.read().decode("utf-8", "ignore")[:180]
+        if is_vision and e.code in (400, 402, 404, 422):
+            _deepseek_vision_blocked_until = time.time() + 3600.0
+            print(f"[ai] deepseek vision nonaktif 1 jam (HTTP {e.code}, model tidak mendukung gambar/kredit habis): {err_txt}", flush=True)
+        else:
+            print(f"[ai] deepseek HTTP {e.code}: {err_txt}", flush=True)
         return None
     except Exception as e:
         print("[ai] deepseek request gagal:", e, flush=True)
@@ -131,7 +141,7 @@ def analyze_with_deepseek(jpg_bytes: bytes, context_note: str) -> dict | None:
     }
     if is_fast:
         payload["thinking"] = {"type": "disabled"}
-    body = _deepseek_post(payload, timeout=30.0)
+    body = _deepseek_post(payload, timeout=30.0, is_vision=True)
     if not body:
         return None
     msg = (body.get("choices") or [{}])[0].get("message") or {}
@@ -182,19 +192,19 @@ def analyze_with_gemini(jpg_bytes: bytes, context_note: str) -> dict | None:
 
 
 def analyze_event_photo(jpg_bytes: bytes, context_note: str) -> dict | None:
-    """Router AI Vision otomatis: pakai DeepSeek (prioritas bila aktif) atau Gemini dengan fallback otomatis."""
+    """Router AI Vision otomatis: Gemini Vision diprioritaskan pada mode auto agar stabil, DeepSeek sebagai cadangan."""
     if not jpg_bytes or C.AI_PROVIDER == "off":
         return None
     if C.AI_PROVIDER == "deepseek":
         return analyze_with_deepseek(jpg_bytes, context_note)
     if C.AI_PROVIDER == "gemini":
         return analyze_with_gemini(jpg_bytes, context_note)
-    if C.has_deepseek():
-        res = analyze_with_deepseek(jpg_bytes, context_note)
+    if C.has_gemini():
+        res = analyze_with_gemini(jpg_bytes, context_note)
         if res:
             return res
-    if C.has_gemini():
-        return analyze_with_gemini(jpg_bytes, context_note)
+    if C.has_deepseek():
+        return analyze_with_deepseek(jpg_bytes, context_note)
     return None
 
 
@@ -259,30 +269,6 @@ def analyze_vehicle_plate(jpg_bytes: bytes, context_note: str = "") -> dict | No
         '"vehicle_brand", "vehicle_model", "vehicle_color", "confidence" ("tinggi"|"sedang"|"rendah"), "notes".'
     )
 
-    if C.AI_PROVIDER != "gemini" and C.has_deepseek():
-        b64 = base64.b64encode(jpg_bytes).decode("utf-8")
-        is_fast = C.DEEPSEEK_MODEL.endswith(":fast")
-        payload = {
-            "model": C.DEEPSEEK_MODEL,
-            "max_tokens": 350 if is_fast else 700,
-            "response_format": {"type": "json_object"},
-            "messages": [{
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "high"}},
-                ],
-            }],
-        }
-        if is_fast:
-            payload["thinking"] = {"type": "disabled"}
-        body = _deepseek_post(payload, timeout=30.0)
-        if body:
-            msg = (body.get("choices") or [{}])[0].get("message") or {}
-            parsed = _clean_vehicle_result(parse_json_reply(msg.get("content") or ""), f"DeepSeek ({C.DEEPSEEK_MODEL})")
-            if parsed:
-                return parsed
-
     if C.AI_PROVIDER != "deepseek" and C.has_gemini():
         try:
             from google import genai
@@ -303,7 +289,74 @@ def analyze_vehicle_plate(jpg_bytes: bytes, context_note: str = "") -> dict | No
                 return parsed
         except Exception as e:
             print("[ai] gemini plate vision gagal:", e, flush=True)
+
+    if C.AI_PROVIDER != "gemini" and C.has_deepseek():
+        b64 = base64.b64encode(jpg_bytes).decode("utf-8")
+        is_fast = C.DEEPSEEK_MODEL.endswith(":fast")
+        payload = {
+            "model": C.DEEPSEEK_MODEL,
+            "max_tokens": 350 if is_fast else 700,
+            "response_format": {"type": "json_object"},
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "high"}},
+                ],
+            }],
+        }
+        if is_fast:
+            payload["thinking"] = {"type": "disabled"}
+        body = _deepseek_post(payload, timeout=30.0, is_vision=True)
+        if body:
+            msg = (body.get("choices") or [{}])[0].get("message") or {}
+            parsed = _clean_vehicle_result(parse_json_reply(msg.get("content") or ""), f"DeepSeek ({C.DEEPSEEK_MODEL})")
+            if parsed:
+                return parsed
     return None
+
+
+def reset_vision_circuit_breaker():
+    global _deepseek_vision_blocked_until
+    _deepseek_vision_blocked_until = 0.0
+
+
+def test_ai_providers() -> dict:
+    """Uji koneksi DeepSeek (Chat/Teks) & Gemini (Vision/Teks) secara terpisah untuk diagnostik di menu Atur."""
+    res = {
+        "provider_mode": C.AI_PROVIDER,
+        "deepseek": {"configured": C.has_deepseek(), "ok": False, "model": C.DEEPSEEK_MODEL, "base_url": C.DEEPSEEK_BASE_URL, "message": "Belum diisi"},
+        "gemini": {"configured": C.has_gemini(), "ok": False, "model": C.GEMINI_MODEL, "message": "Belum diisi"},
+    }
+    if C.has_deepseek():
+        payload = {
+            "model": C.DEEPSEEK_MODEL,
+            "max_tokens": 20,
+            "messages": [{"role": "user", "content": "Balas OK saja."}],
+        }
+        body = _deepseek_post(payload, timeout=15.0, is_vision=False)
+        if body and (body.get("choices") or []):
+            res["deepseek"]["ok"] = True
+            res["deepseek"]["message"] = f"OK ({C.DEEPSEEK_MODEL} aktif untuk Asisten Chat & Laporan; Vision diarahkan ke Gemini pada mode Auto)"
+        else:
+            res["deepseek"]["message"] = "Gagal terhubung ke DeepSeek (cek API Key / Base URL / kuota kredit)"
+    if C.has_gemini():
+        try:
+            from google import genai
+            if _genai_client["key"] != C.GEMINI_API_KEY or _genai_client["client"] is None:
+                _genai_client["key"] = C.GEMINI_API_KEY
+                _genai_client["client"] = genai.Client(api_key=C.GEMINI_API_KEY)
+            inter = _genai_client["client"].interactions.create(
+                model=C.GEMINI_MODEL,
+                input="Balas OK saja.",
+                store=False,
+            )
+            txt = (inter.output_text or "").strip()
+            res["gemini"]["ok"] = bool(txt)
+            res["gemini"]["message"] = f"OK ({C.GEMINI_MODEL} aktif untuk Vision foto, ANPR plat nomor & Chat)" if txt else "Respon kosong"
+        except Exception as e:
+            res["gemini"]["message"] = f"Gagal: {str(e)[:140]}"
+    return res
 
 
 def ask_security_assistant(question: str, context_summary: dict) -> dict:

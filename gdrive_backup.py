@@ -355,4 +355,343 @@ def gdrive_summary() -> dict:
         "folder_id": C.GDRIVE_FOLDER_ID,
         "client_id": C.GDRIVE_CLIENT_ID,
         "has_oauth_secrets": bool(C.GDRIVE_CLIENT_SECRET and C.GDRIVE_REFRESH_TOKEN),
+        "delete_local_after_upload": bool(C.GDRIVE_DELETE_LOCAL_AFTER_UPLOAD),
+        "quota_gb": float(C.GDRIVE_QUOTA_GB),
+        "quota_keep_pct": int(C.GDRIVE_QUOTA_KEEP_PCT),
+        "sync_stats": dict(_sync_stats),
     }
+
+
+_sync_stats: dict = {
+    "last_sync": "",
+    "uploaded_count": 0,
+    "deleted_local_count": 0,
+    "freed_mb": 0.0,
+    "last_error": "",
+    "last_quota_cleanup": "",
+    "running": False,
+}
+
+
+def _synced_index_path() -> pathlib.Path:
+    return C.DATA / "gdrive_synced.json"
+
+
+def _load_synced_index() -> dict:
+    try:
+        p = _synced_index_path()
+        if p.is_file():
+            d = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                return d
+    except Exception:
+        pass
+    return {}
+
+
+def _save_synced_index(idx: dict):
+    try:
+        if len(idx) > 4000:
+            items = sorted(idx.items(), key=lambda kv: float(kv[1].get("ts", 0)))[-2500:]
+            idx = dict(items)
+        C.atomic_write(_synced_index_path(), json.dumps(idx, ensure_ascii=False).encode("utf-8"))
+    except Exception:
+        pass
+
+
+def get_quota_info() -> dict:
+    """Ambil informasi kuota Google Drive / Google One (OAuth2)."""
+    base = {
+        "ok": False,
+        "configured": is_configured(),
+        "method": active_method(),
+        "used_gb": 0.0,
+        "limit_gb": float(C.GDRIVE_QUOTA_GB),
+        "pct": 0.0,
+        "user_email": "",
+        "delete_local_after_upload": bool(C.GDRIVE_DELETE_LOCAL_AFTER_UPLOAD),
+        "quota_keep_pct": int(C.GDRIVE_QUOTA_KEEP_PCT),
+        "error": "",
+    }
+    if active_method() != "oauth":
+        base["error"] = "Kuota real-time hanya tersedia pada mode OAuth2 Google Drive."
+        return base
+    tok, err = _get_oauth_access_token()
+    if not tok:
+        base["error"] = err
+        return base
+    try:
+        req = urllib.request.Request(
+            "https://www.googleapis.com/drive/v3/about?fields=storageQuota,user(emailAddress,displayName)",
+            headers={"Authorization": f"Bearer {tok}", "User-Agent": "CCTVSatpam-GDrive/7.0"},
+        )
+        with urllib.request.urlopen(req, timeout=15.0) as r:
+            d = json.loads(r.read().decode("utf-8", "ignore"))
+        sq = d.get("storageQuota") or {}
+        used_b = int(sq.get("usage") or 0)
+        limit_b = int(sq.get("limit") or 0)
+        used_gb = round(used_b / (1024 ** 3), 2)
+        limit_gb = round(limit_b / (1024 ** 3), 2) if limit_b > 0 else float(C.GDRIVE_QUOTA_GB)
+        pct = round((used_gb / limit_gb) * 100.0, 1) if limit_gb > 0 else 0.0
+        base.update({
+            "ok": True,
+            "used_gb": used_gb,
+            "limit_gb": limit_gb,
+            "pct": pct,
+            "user_email": str((d.get("user") or {}).get("emailAddress") or ""),
+            "error": "",
+        })
+        return base
+    except Exception as e:
+        base["error"] = str(e)
+        return base
+
+
+def list_files(subfolder: str = "rekaman", limit: int = 60) -> dict:
+    """Daftar file rekaman/klip/foto/database langsung dari Google Drive (OAuth2)."""
+    if active_method() != "oauth":
+        return {"ok": False, "files": [], "error": "Galeri Drive membutuhkan koneksi OAuth2 Google Drive."}
+    tok, err = _get_oauth_access_token()
+    if not tok:
+        return {"ok": False, "files": [], "error": err}
+    folder_id = _resolve_oauth_target_folder(tok, subfolder)
+    if not folder_id:
+        return {"ok": True, "files": [], "folder": subfolder}
+    q = urllib.parse.quote(f"'{folder_id}' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'")
+    fields = urllib.parse.quote("files(id,name,mimeType,size,createdTime,webViewLink,thumbnailLink)")
+    url = (
+        f"https://www.googleapis.com/drive/v3/files?q={q}"
+        f"&orderBy=createdTime%20desc&pageSize={max(1, min(100, int(limit)))}&fields={fields}"
+    )
+    try:
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}", "User-Agent": "CCTVSatpam-GDrive/7.0"})
+        with urllib.request.urlopen(req, timeout=20.0) as r:
+            raw_files = json.loads(r.read().decode("utf-8", "ignore")).get("files") or []
+        out = []
+        for f in raw_files:
+            sz = int(f.get("size") or 0)
+            out.append({
+                "id": str(f.get("id") or ""),
+                "name": str(f.get("name") or ""),
+                "mime_type": str(f.get("mimeType") or "application/octet-stream"),
+                "size": sz,
+                "size_mb": round(sz / (1024 * 1024), 2),
+                "created_time": str(f.get("createdTime") or ""),
+                "web_url": str(f.get("webViewLink") or ""),
+                "thumbnail": str(f.get("thumbnailLink") or ""),
+                "folder": subfolder,
+            })
+        return {"ok": True, "files": out, "folder": subfolder}
+    except Exception as e:
+        return {"ok": False, "files": [], "error": str(e)}
+
+
+def open_drive_stream(file_id: str, range_header: str = ""):
+    """Buka HTTP stream ke file di Google Drive dengan dukungan Range (untuk video player)."""
+    if active_method() != "oauth":
+        raise RuntimeError("Mode OAuth2 Google Drive belum aktif.")
+    tok, err = _get_oauth_access_token()
+    if not tok:
+        raise RuntimeError(err or "Token Google Drive tidak tersedia.")
+    fid = urllib.parse.quote(file_id.strip(), safe="")
+    hdrs = {"Authorization": f"Bearer {tok}", "User-Agent": "CCTVSatpam-GDrive/7.0"}
+    if range_header:
+        hdrs["Range"] = range_header
+    req = urllib.request.Request(f"https://www.googleapis.com/drive/v3/files/{fid}?alt=media", headers=hdrs)
+    return urllib.request.urlopen(req, timeout=40.0)
+
+
+def delete_drive_file(file_id: str) -> tuple[bool, str]:
+    if active_method() != "oauth" or not file_id:
+        return False, "Tidak didukung."
+    tok, err = _get_oauth_access_token()
+    if not tok:
+        return False, err
+    fid = urllib.parse.quote(file_id.strip(), safe="")
+    req = urllib.request.Request(
+        f"https://www.googleapis.com/drive/v3/files/{fid}",
+        headers={"Authorization": f"Bearer {tok}", "User-Agent": "CCTVSatpam-GDrive/7.0"},
+        method="DELETE",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20.0) as r:
+            return r.status in (200, 204), "Terhapus"
+    except Exception as e:
+        return False, str(e)
+
+
+def cleanup_drive_quota(force: bool = False) -> dict:
+    """Hapus file tertua di Google Drive (rekaman lalu clips) jika pemakaian kuota melebihi ambang batas."""
+    q = get_quota_info()
+    if not q.get("ok"):
+        return {"ok": False, "deleted": 0, "error": q.get("error", "")}
+    keep_pct = int(C.GDRIVE_QUOTA_KEEP_PCT)
+    if not force and q["pct"] < keep_pct:
+        return {"ok": True, "deleted": 0, "pct": q["pct"], "message": "Kuota masih aman."}
+    tok, err = _get_oauth_access_token()
+    if not tok:
+        return {"ok": False, "deleted": 0, "error": err}
+    deleted = 0
+    freed_b = 0
+    for sub in ("rekaman", "clips"):
+        folder_id = _resolve_oauth_target_folder(tok, sub)
+        if not folder_id:
+            continue
+        query = urllib.parse.quote(f"'{folder_id}' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'")
+        url = f"https://www.googleapis.com/drive/v3/files?q={query}&orderBy=createdTime%20asc&pageSize=30&fields=files(id,name,size)"
+        try:
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}", "User-Agent": "CCTVSatpam-GDrive/7.0"})
+            with urllib.request.urlopen(req, timeout=20.0) as r:
+                oldest = json.loads(r.read().decode("utf-8", "ignore")).get("files") or []
+        except Exception:
+            oldest = []
+        for f in oldest:
+            ok, _ = delete_drive_file(str(f.get("id") or ""))
+            if ok:
+                deleted += 1
+                freed_b += int(f.get("size") or 0)
+            if deleted >= 20:
+                break
+        if deleted >= 20:
+            break
+    _sync_stats["last_quota_cleanup"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return {"ok": True, "deleted": deleted, "freed_mb": round(freed_b / (1024 * 1024), 2)}
+
+
+def backup_database_snapshot() -> dict:
+    """Backup database SQLite (events/plat) & konfigurasi wajah/kamera ke subfolder database/ di Google Drive."""
+    if not is_configured() or C.IS_VERCEL:
+        return {"ok": False, "uploaded": 0}
+    uploaded = 0
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d_%H")
+    candidates = [
+        (C.DATA / "events.db", f"events_{stamp}.db", "application/x-sqlite3"),
+        (C.DATA / "faces.json", f"faces_{stamp}.json", "application/json"),
+        (C.DATA / "cameras.json", f"cameras_{stamp}.json", "application/json"),
+    ]
+    for fp, remote_name, mime in candidates:
+        if not fp.is_file():
+            continue
+        try:
+            ok, _ = upload_bytes(fp.read_bytes(), remote_name, mime, subfolder="database")
+            if ok:
+                uploaded += 1
+        except Exception:
+            pass
+    return {"ok": uploaded > 0, "uploaded": uploaded}
+
+
+def sync_all_local_to_drive(delete_local: bool | None = None) -> dict:
+    """Sinkronkan seluruh file lokal (rekaman 24 jam, klip, foto) ke Google Drive (+ mirror R2 jika aktif)
+    dan hapus file lokal setelah aman di Drive agar SSD tidak penuh."""
+    if C.IS_VERCEL or not is_configured():
+        return {"ok": False, "uploaded": 0, "deleted": 0, "error": "Google Drive belum aktif atau berjalan di Vercel."}
+    if _sync_stats.get("running"):
+        return {"ok": True, "uploaded": 0, "deleted": 0, "message": "Sync sedang berjalan."}
+    _sync_stats["running"] = True
+    do_del = C.GDRIVE_DELETE_LOCAL_AFTER_UPLOAD if delete_local is None else bool(delete_local)
+    idx = _load_synced_index()
+    now = time.time()
+    uploaded = 0
+    deleted = 0
+    freed_b = 0
+    last_err = ""
+    try:
+        import r2_backup as _r2
+    except Exception:
+        _r2 = None
+
+    try:
+        folder_map = [
+            (C.DATA / "rekaman", "rekaman", "video/mp4", True),
+            (C.DATA / "klip", "clips", "video/mp4", False),
+            (C.DATA / "foto", "photos", "image/jpeg", False),
+        ]
+        for local_dir, gdrive_sub, mime, keep_newest in folder_map:
+            if not local_dir.is_dir():
+                continue
+            files = sorted(
+                [p for p in local_dir.iterdir() if p.is_file() and not p.name.endswith("_raw.mp4")],
+                key=lambda p: p.stat().st_mtime,
+            )
+            if keep_newest and len(files) > 1:
+                files = files[:-1]
+            elif keep_newest and len(files) <= 1:
+                continue
+
+            for fp in files:
+                try:
+                    st = fp.stat()
+                except OSError:
+                    continue
+                if st.st_size <= 0 or (now - st.st_mtime) < 25.0:
+                    continue
+                key = f"{gdrive_sub}/{fp.name}"
+                already = key in idx
+                ok_up = already
+                if not already:
+                    ok_up, msg = backup_file(fp, subfolder=gdrive_sub, content_type=mime)
+                    if ok_up:
+                        idx[key] = {"ts": now, "size": st.st_size, "ref": msg}
+                        uploaded += 1
+                        if _r2 and _r2.is_configured() and gdrive_sub in ("clips", "photos") and C.R2_BACKUP_MODE == "all_clips":
+                            try:
+                                _r2.backup_file(fp, f"{gdrive_sub}/{fp.name}", mime)
+                            except Exception:
+                                pass
+                    else:
+                        last_err = msg
+                if ok_up and do_del:
+                    try:
+                        fp.unlink()
+                        deleted += 1
+                        freed_b += st.st_size
+                    except OSError:
+                        pass
+                if uploaded >= 12:
+                    break
+        _save_synced_index(idx)
+        _sync_stats["last_sync"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        _sync_stats["uploaded_count"] = int(_sync_stats.get("uploaded_count", 0)) + uploaded
+        _sync_stats["deleted_local_count"] = int(_sync_stats.get("deleted_local_count", 0)) + deleted
+        _sync_stats["freed_mb"] = round(float(_sync_stats.get("freed_mb", 0.0)) + (freed_b / (1024 * 1024)), 2)
+        _sync_stats["last_error"] = last_err
+        return {
+            "ok": True,
+            "uploaded": uploaded,
+            "deleted": deleted,
+            "freed_mb": round(freed_b / (1024 * 1024), 2),
+            "last_error": last_err,
+        }
+    finally:
+        _sync_stats["running"] = False
+
+
+def gdrive_sync_loop():
+    """Thread background Cloud-First: sync rekaman/klip/foto ke Google Drive setiap 90 detik,
+    backup database tiap 6 jam, dan bersihkan kuota Drive otomatis."""
+    last_db_ts = 0.0
+    last_quota_ts = 0.0
+    time.sleep(20)
+    while True:
+        try:
+            if is_configured() and C.GDRIVE_BACKUP_MODE == "all_with_24h":
+                res = sync_all_local_to_drive()
+                if res.get("uploaded") or res.get("deleted"):
+                    print(
+                        f"[gdrive] Cloud-First sync: +{res['uploaded']} upload, "
+                        f"-{res['deleted']} lokal dihapus ({res['freed_mb']} MB bebas)",
+                        flush=True,
+                    )
+                now = time.time()
+                if now - last_db_ts > 6 * 3600:
+                    last_db_ts = now
+                    backup_database_snapshot()
+                if now - last_quota_ts > 3600:
+                    last_quota_ts = now
+                    cleanup_drive_quota(force=False)
+        except Exception as e:
+            _sync_stats["last_error"] = str(e)
+            print("[gdrive] sync loop error:", e, flush=True)
+        time.sleep(90)
+

@@ -254,7 +254,7 @@ class PlateUpsertReq(BaseModel):
 
 
 class GDriveConfigReq(BaseModel):
-    mode: str = "suspicious"
+    mode: str = "all_with_24h"
     webhook_url: str = ""
     webhook_secret: str = ""
     folder_name: str = "CCTV-Satpam"
@@ -262,6 +262,18 @@ class GDriveConfigReq(BaseModel):
     client_id: str = ""
     client_secret: str = ""
     refresh_token: str = ""
+    delete_local_after_upload: bool = True
+    quota_gb: float = 100.0
+    quota_keep_pct: int = 85
+
+
+class AIConfigReq(BaseModel):
+    ai_provider: str = "auto"
+    deepseek_api_key: str = ""
+    deepseek_base_url: str = "https://tokenai.lingkarmaya.id/v1"
+    deepseek_model: str = "deepseek-hemat:fast"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.5-flash-lite"
 
 
 def _local_token(user: str) -> str:
@@ -401,18 +413,17 @@ def download_apk():
 def app_version():
     p = C.BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "6.0",
-        "version_code": 7,
+        "version": "7.0",
+        "version_code": 8,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(p.stat().st_size / 1024, 1) if p.is_file() else 0,
         "highlights": [
-            "Mesin Standalone Native v6.0: UI terbundel di dalam APK, buka instan <0.2 detik & cache offline",
-            "Patroli Putar Kamera Otomatis (PTZ) 21:00-05:00 tiap 20-30 menit (bisa diatur penuh di Atur)",
-            "Mode Hak Akses Ketat: Menu Atur & kontrol khusus Admin, akun lain otomatis Mode View-Only",
-            "Pembuat Akun Keluarga View-Only 1-Klik langsung dari menu Atur",
-            "Peralihan Server Cepat (Cloud Vercel / Direct LAN Wi-Fi Rumah / Tailscale)",
-            "Mode Picture-in-Picture (PiP), Kunci Biometrik, Zoom 2.5x & Push Notifikasi 3 Mode",
+            "Google Drive Cloud-First v7.0: Upload SEMUA (rekaman 24 jam, klip, foto, database) + auto-hapus lokal",
+            "Galeri & Pemutar Video langsung dari Google Drive + auto-bersihkan kuota Google One (100-200 GB)",
+            "Backup Mirror Cloudflare R2 (10 GB Gratis) + Revisi & Tes Koneksi AI DeepSeek/Gemini langsung di Atur",
+            "Installer 1-Klik Otomatis (Python, FFmpeg, go2rtc WebRTC, Cloudflared, AI, & Auto-Start Windows)",
+            "Patroli Putar Kamera Otomatis (PTZ) 21:00-05:00 & Mode Hak Akses Ketat Admin/View-Only",
         ],
     }
 
@@ -2300,13 +2311,16 @@ def get_gdrive_ep(request: Request, user: dict = Depends(require_admin)):
 
 @app.post("/api/backup/gdrive")
 def save_gdrive_ep(req: GDriveConfigReq, request: Request, user: dict = Depends(require_admin)):
-    mode = req.mode if req.mode in ("off", "suspicious", "all_clips", "all_with_24h") else "suspicious"
+    mode = req.mode if req.mode in ("off", "suspicious", "all_clips", "all_with_24h") else "all_with_24h"
     updates = {
         "GDRIVE_BACKUP_MODE": mode,
         "GDRIVE_WEBHOOK_URL": req.webhook_url.strip(),
         "GDRIVE_FOLDER_NAME": req.folder_name.strip() or "CCTV-Satpam",
         "GDRIVE_FOLDER_ID": req.folder_id.strip(),
         "GDRIVE_CLIENT_ID": req.client_id.strip(),
+        "GDRIVE_DELETE_LOCAL_AFTER_UPLOAD": "1" if req.delete_local_after_upload else "0",
+        "GDRIVE_QUOTA_GB": str(max(5.0, min(5000.0, float(req.quota_gb or 100.0)))),
+        "GDRIVE_QUOTA_KEEP_PCT": str(max(50, min(98, int(req.quota_keep_pct or 85)))),
     }
     if req.webhook_secret.strip():
         updates["GDRIVE_WEBHOOK_SECRET"] = req.webhook_secret.strip()
@@ -2318,7 +2332,10 @@ def save_gdrive_ep(req: GDriveConfigReq, request: Request, user: dict = Depends(
     C.update_env(updates)
     cloud_cfg, _ = supa.get_cloud_settings()
     merged = dict(cloud_cfg or {})
-    for k in ("GDRIVE_BACKUP_MODE", "GDRIVE_WEBHOOK_URL", "GDRIVE_FOLDER_NAME", "GDRIVE_FOLDER_ID"):
+    for k in (
+        "GDRIVE_BACKUP_MODE", "GDRIVE_WEBHOOK_URL", "GDRIVE_FOLDER_NAME", "GDRIVE_FOLDER_ID",
+        "GDRIVE_DELETE_LOCAL_AFTER_UPLOAD", "GDRIVE_QUOTA_GB", "GDRIVE_QUOTA_KEEP_PCT",
+    ):
         merged[k] = updates[k]
     supa.sync_settings_cloud(merged)
 
@@ -2352,3 +2369,171 @@ def test_gdrive_ep(request: Request, user: dict = Depends(require_admin)):
         C.reload_settings()
     ok, msg = gdrive_backup.test_connection()
     return {"ok": ok, "message": msg}
+
+
+@app.get("/api/gdrive/quota")
+def gdrive_quota_ep(request: Request, user: dict = Depends(require_auth)):
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.get(f"{tun}/api/gdrive/quota", headers={"X-Bridge-Key": bkey}, timeout=12.0)
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:
+                _mark_tunnel_failed(tun)
+    return gdrive_backup.get_quota_info()
+
+
+@app.get("/api/gdrive/files")
+def gdrive_files_ep(request: Request, folder: str = "rekaman", limit: int = 50, user: dict = Depends(require_auth)):
+    sub = folder if folder in ("rekaman", "clips", "photos", "database", "reports") else "rekaman"
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.get(f"{tun}/api/gdrive/files", params={"folder": sub, "limit": limit}, headers={"X-Bridge-Key": bkey}, timeout=15.0)
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:
+                _mark_tunnel_failed(tun)
+    return gdrive_backup.list_files(subfolder=sub, limit=limit)
+
+
+@app.get("/api/gdrive/stream/{file_id}")
+def gdrive_stream_ep(file_id: str, request: Request, user: dict = Depends(require_auth)):
+    rng = request.headers.get("range", "")
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                hdrs = {"X-Bridge-Key": bkey}
+                if rng:
+                    hdrs["Range"] = rng
+                with httpx.Client(timeout=35.0) as cl:
+                    r = cl.get(f"{tun}/api/gdrive/stream/{file_id}", headers=hdrs)
+                    out_h = {}
+                    for hk in ("content-type", "content-range", "accept-ranges", "content-length"):
+                        if hk in r.headers:
+                            out_h[hk] = r.headers[hk]
+                    return Response(content=r.content, status_code=r.status_code, headers=out_h)
+            except Exception:
+                _mark_tunnel_failed(tun)
+    try:
+        upstream = gdrive_backup.open_drive_stream(file_id, range_header=rng)
+    except Exception as e:
+        raise HTTPException(502, f"Gagal memutar dari Google Drive: {e}")
+
+    status_code = getattr(upstream, "status", 200) or 200
+    ctype = upstream.headers.get("Content-Type") or "application/octet-stream"
+    resp_hdrs = {"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=120"}
+    for hk in ("Content-Range", "Content-Length"):
+        val = upstream.headers.get(hk)
+        if val:
+            resp_hdrs[hk] = val
+
+    def _iter():
+        try:
+            while True:
+                chunk = upstream.read(256 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            try:
+                upstream.close()
+            except Exception:
+                pass
+
+    return StreamingResponse(_iter(), status_code=status_code, media_type=ctype, headers=resp_hdrs)
+
+
+@app.post("/api/gdrive/sync-now")
+def gdrive_sync_now_ep(request: Request, user: dict = Depends(require_admin)):
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.post(f"{tun}/api/gdrive/sync-now", headers={"X-Bridge-Key": bkey}, timeout=45.0)
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:
+                _mark_tunnel_failed(tun)
+        return {"ok": False, "error": "Sync lokal hanya dapat dijalankan saat laptop server rumah aktif."}
+    return gdrive_backup.sync_all_local_to_drive()
+
+
+@app.post("/api/gdrive/cleanup")
+def gdrive_cleanup_ep(request: Request, user: dict = Depends(require_admin)):
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.post(f"{tun}/api/gdrive/cleanup", headers={"X-Bridge-Key": bkey}, timeout=35.0)
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:
+                _mark_tunnel_failed(tun)
+    return gdrive_backup.cleanup_drive_quota(force=True)
+
+
+@app.get("/api/ai/config")
+def get_ai_config_ep(request: Request, user: dict = Depends(require_admin)):
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.get(f"{tun}/api/ai/config", headers={"X-Bridge-Key": bkey}, timeout=6.0)
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:
+                _mark_tunnel_failed(tun)
+    return {
+        "ai_provider": C.AI_PROVIDER,
+        "deepseek_base_url": C.DEEPSEEK_BASE_URL,
+        "deepseek_model": C.DEEPSEEK_MODEL,
+        "has_deepseek_key": C.has_deepseek(),
+        "gemini_model": C.GEMINI_MODEL,
+        "has_gemini_key": C.has_gemini(),
+    }
+
+
+@app.post("/api/ai/config")
+def save_ai_config_ep(req: AIConfigReq, request: Request, user: dict = Depends(require_admin)):
+    prov = req.ai_provider if req.ai_provider in ("auto", "gemini", "deepseek", "off") else "auto"
+    updates = {
+        "AI_PROVIDER": prov,
+        "DEEPSEEK_BASE_URL": req.deepseek_base_url.strip().rstrip("/") or "https://tokenai.lingkarmaya.id/v1",
+        "DEEPSEEK_MODEL": req.deepseek_model.strip() or "deepseek-hemat:fast",
+        "GEMINI_MODEL": req.gemini_model.strip() or "gemini-3.5-flash-lite",
+    }
+    if req.deepseek_api_key.strip():
+        updates["DEEPSEEK_API_KEY"] = req.deepseek_api_key.strip()
+    if req.gemini_api_key.strip():
+        updates["GEMINI_API_KEY"] = req.gemini_api_key.strip()
+    C.update_env(updates)
+    ai_client.reset_vision_circuit_breaker()
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.post(f"{tun}/api/ai/config", json=req.model_dump(), headers={"X-Bridge-Key": bkey}, timeout=8.0)
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:
+                _mark_tunnel_failed(tun)
+    return {"ok": True, "ai_provider": C.AI_PROVIDER, "deepseek_model": C.DEEPSEEK_MODEL, "gemini_model": C.GEMINI_MODEL}
+
+
+@app.post("/api/ai/test")
+def test_ai_ep(request: Request, user: dict = Depends(require_admin)):
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.post(f"{tun}/api/ai/test", headers={"X-Bridge-Key": bkey}, timeout=25.0)
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:
+                _mark_tunnel_failed(tun)
+    return ai_client.test_ai_providers()
