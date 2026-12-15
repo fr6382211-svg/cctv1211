@@ -2944,6 +2944,22 @@ async function renderSettings(){
       </div>
 
       <div class="panel">
+        <h2>${ICO.shield} Enterprise Command Center &amp; Log Audit Keamanan</h2>
+        <p class="hint">Pantau kesehatan server skala besar (uptime, kamera aktif, sync Google Drive, R2 10 GB) serta riwayat audit seluruh aksi Admin.</p>
+        <div id="noc-metrics-box" class="diag-box ok" style="margin-bottom:10px">
+          <i class="sdot ok"></i>
+          <span>Memuat telemetri server Enterprise v8.0...</span>
+        </div>
+        <div class="actions" style="gap:8px;flex-wrap:wrap">
+          <button class="btn pri" type="button" id="aud-load" style="flex:1">Muat Log Audit Keamanan</button>
+          <a class="btn" id="aud-csv" href="#" target="_blank" rel="noopener">Ekspor CSV Audit</a>
+        </div>
+        <div id="aud-list" style="margin-top:10px;display:flex;flex-direction:column;gap:6px;max-height:240px;overflow:auto">
+          <div class="hint">Klik "Muat Log Audit Keamanan" untuk melihat riwayat aktivitas Admin &amp; sistem.</div>
+        </div>
+      </div>
+
+      <div class="panel">
         <h2>${ICO.plug} Integrasi Pihak Ketiga (Notifikasi &amp; Webhook)</h2>
         <p class="hint">Hubungkan CCTV ke Telegram, Discord, ntfy.sh, WhatsApp, atau Home Assistant / n8n / IFTTT. Semua kanal aktif otomatis menerima peringatan.</p>
 
@@ -3310,6 +3326,30 @@ async function renderSettings(){
       toast((gm.ok||ds.ok)?'Tes koneksi AI selesai!':'Kedua provider AI belum merespons',!(gm.ok||ds.ok));
     }catch(e){if(e.message!=='auth'){out.textContent='Gagal menguji koneksi AI.';toast('Gagal menguji AI',true)}}
     b.disabled=false;b.textContent='Tes Koneksi AI';
+  };
+
+  // Wire Enterprise NOC Metrics & Audit Trail
+  if($('aud-csv'))$('aud-csv').href=mediaUrl('/api/audit/export.csv');
+  apiFetch('/api/system/metrics').then(r=>r.json()).then(m=>{
+    const box=$('noc-metrics-box');
+    if(!box||!m||!m.ok)return;
+    const gd=m.gdrive||{};const r2=m.r2||{};
+    box.innerHTML=`<i class="sdot ok"></i><span><b>v${esc(m.version||'8.0')}</b> · Uptime: <b>${esc(m.uptime_human||'-')}</b> · Kamera: <b>${m.cameras_enabled||0}/${m.cameras_total||0}</b> · Disk Bebas: <b>${m.disk_free_gb||0} GB</b> · Drive: <b>${gd.configured?esc(gd.mode):'Off'}</b> · R2: <b>${r2.configured?'Aktif':'Off'}</b></span>`;
+  }).catch(()=>{});
+  if($('aud-load'))$('aud-load').onclick=async()=>{
+    haptic(15);const b=$('aud-load');const box=$('aud-list');
+    b.disabled=true;b.textContent='Memuat...';
+    try{
+      const r=await apiFetch('/api/audit/logs?limit=50');
+      const d=await r.json();
+      const logs=(d&&d.logs)||[];
+      if(!logs.length)box.innerHTML='<div class="hint">Belum ada catatan audit keamanan.</div>';
+      else box.innerHTML=logs.map(l=>`<div style="padding:7px 10px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line);font-size:12px">
+        <div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(l.action)}</b><span style="color:var(--mut)">${esc(l.ts)}</span></div>
+        <div style="color:var(--mut);margin-top:2px">${esc(l.actor)} (${esc(l.role)}) — ${esc(l.detail||'-')}</div>
+      </div>`).join('');
+    }catch(e){if(e.message!=='auth')box.innerHTML='<div class="hint">Gagal memuat log audit.</div>'}
+    b.disabled=false;b.textContent='Muat Log Audit Keamanan';
   };
 
   // Wire Cloudflare R2 Backup

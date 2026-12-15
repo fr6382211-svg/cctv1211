@@ -18,6 +18,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 import ai_client
+import audit_log
 import automation
 import cam_net
 import cameras_cfg
@@ -30,6 +31,7 @@ import supa
 import web_ui
 
 KINDS = {"foto": "*.jpg", "klip": "*.mp4", "rekaman": "*.mp4"}
+_BOOT_TS = time.time()
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 _cache = {
     "t": 0.0, "v": None, "rec_t": 0.0, "rec_newest": 0.0,
@@ -413,17 +415,17 @@ def download_apk():
 def app_version():
     p = C.BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "7.0",
-        "version_code": 8,
+        "version": "8.0",
+        "version_code": 9,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(p.stat().st_size / 1024, 1) if p.is_file() else 0,
         "highlights": [
-            "Google Drive Cloud-First v7.0: Upload SEMUA (rekaman 24 jam, klip, foto, database) + auto-hapus lokal",
-            "Galeri & Pemutar Video langsung dari Google Drive + auto-bersihkan kuota Google One (100-200 GB)",
-            "Backup Mirror Cloudflare R2 (10 GB Gratis) + Revisi & Tes Koneksi AI DeepSeek/Gemini langsung di Atur",
-            "Installer 1-Klik Otomatis (Python, FFmpeg, go2rtc WebRTC, Cloudflared, AI, & Auto-Start Windows)",
-            "Patroli Putar Kamera Otomatis (PTZ) 21:00-05:00 & Mode Hak Akses Ketat Admin/View-Only",
+            "Command Center Enterprise v8.0: Multi-Kamera Wall Grid (1x1 / 2x2) & Telemetri Server Real-Time",
+            "Enterprise Security Audit Trail (Log Audit SQLite + Ekspor CSV untuk seluruh aksi Admin)",
+            "Google Drive Cloud-First: Upload SEMUA (rekaman 24 jam, klip, foto, database) + auto-hapus lokal + pemutar Drive",
+            "Backup Mirror Cloudflare R2 (10 GB Gratis) + Revisi & Tes Koneksi AI DeepSeek/Gemini di Atur",
+            "Patroli Putar Kamera Otomatis (PTZ) 21:00-05:00 & Hak Akses Ketat Admin/View-Only",
         ],
     }
 
@@ -2513,6 +2515,7 @@ def save_ai_config_ep(req: AIConfigReq, request: Request, user: dict = Depends(r
         updates["GEMINI_API_KEY"] = req.gemini_api_key.strip()
     C.update_env(updates)
     ai_client.reset_vision_circuit_breaker()
+    audit_log.record(user.get("email", "admin"), user.get("role", "admin"), "ai_config", f"provider={prov}, ds={updates['DEEPSEEK_MODEL']}, gem={updates['GEMINI_MODEL']}")
     if C.IS_VERCEL:
         tun, bkey = _tunnel_bridge_ready(request)
         if tun:
@@ -2527,6 +2530,7 @@ def save_ai_config_ep(req: AIConfigReq, request: Request, user: dict = Depends(r
 
 @app.post("/api/ai/test")
 def test_ai_ep(request: Request, user: dict = Depends(require_admin)):
+    audit_log.record(user.get("email", "admin"), user.get("role", "admin"), "ai_test", "Tes koneksi Gemini & DeepSeek")
     if C.IS_VERCEL:
         tun, bkey = _tunnel_bridge_ready(request)
         if tun:
@@ -2537,3 +2541,81 @@ def test_ai_ep(request: Request, user: dict = Depends(require_admin)):
             except Exception:
                 _mark_tunnel_failed(tun)
     return ai_client.test_ai_providers()
+
+
+@app.get("/api/system/metrics")
+def system_metrics_ep(request: Request, user: dict = Depends(require_auth)):
+    """Telemetri Enterprise NOC: uptime, disk, kamera aktif, status Google Drive, R2, AI & patroli."""
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.get(f"{tun}/api/system/metrics", headers={"X-Bridge-Key": bkey}, timeout=8.0)
+                if r.status_code == 200:
+                    d = r.json()
+                    d["via_tunnel"] = True
+                    return d
+            except Exception:
+                _mark_tunnel_failed(tun)
+    uptime_s = max(0, int(time.time() - _BOOT_TS))
+    disk_free_gb = disk_total_gb = disk_used_pct = 0.0
+    try:
+        du = shutil.disk_usage(str(C.DATA if C.DATA.exists() else C.BASE_DIR))
+        disk_total_gb = round(du.total / (1024 ** 3), 1)
+        disk_free_gb = round(du.free / (1024 ** 3), 1)
+        disk_used_pct = round(((du.total - du.free) / du.total) * 100.0, 1) if du.total else 0.0
+    except Exception:
+        pass
+    cams = cameras_cfg.list_cameras(include_secrets=False)
+    gd = gdrive_backup.gdrive_summary()
+    r2 = r2_backup.r2_summary()
+    return {
+        "ok": True,
+        "version": "8.0",
+        "uptime_seconds": uptime_s,
+        "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",
+        "cameras_total": len(cams),
+        "cameras_enabled": sum(1 for c in cams if c.get("enabled", True)),
+        "disk_free_gb": disk_free_gb,
+        "disk_total_gb": disk_total_gb,
+        "disk_used_pct": disk_used_pct,
+        "gdrive": {
+            "configured": gd["configured"],
+            "mode": gd["mode"],
+            "delete_local": gd["delete_local_after_upload"],
+            "quota_gb": gd["quota_gb"],
+            "sync_stats": gd["sync_stats"],
+        },
+        "r2": {"configured": r2["configured"], "mode": r2["mode"], "quota_gb": r2["quota_gb"]},
+        "ai_provider": C.AI_PROVIDER,
+        "patrol": automation.patrol_status(),
+    }
+
+
+@app.get("/api/audit/logs")
+def audit_logs_ep(request: Request, limit: int = 80, action: str = "", user: dict = Depends(require_admin)):
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.get(f"{tun}/api/audit/logs", params={"limit": limit, "action": action}, headers={"X-Bridge-Key": bkey}, timeout=8.0)
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:
+                _mark_tunnel_failed(tun)
+    return {"ok": True, "logs": audit_log.list_logs(limit=limit, action=action)}
+
+
+@app.get("/api/audit/export.csv")
+def audit_export_csv_ep(request: Request, user: dict = Depends(require_admin)):
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.get(f"{tun}/api/audit/export.csv", headers={"X-Bridge-Key": bkey}, timeout=12.0)
+                if r.status_code == 200:
+                    return Response(content=r.content, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": 'attachment; filename="cctv_audit_logs.csv"'})
+            except Exception:
+                _mark_tunnel_failed(tun)
+    data = audit_log.export_csv(limit=500)
+    return Response(content=data, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": 'attachment; filename="cctv_audit_logs.csv"'})
