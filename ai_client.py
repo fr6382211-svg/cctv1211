@@ -10,6 +10,8 @@ import config as C
 
 _genai_client = {"key": "", "client": None}
 _deepseek_vision_blocked_until = 0.0
+_deepseek_rr_idx = 0
+_deepseek_key_cooldown: dict[str, float] = {}
 
 VISION_SCHEMA = {
     "type": "object",
@@ -82,34 +84,59 @@ def parse_json_reply(raw: str) -> dict | None:
     return None
 
 
-def _deepseek_post(payload: dict, timeout: float = 30.0, is_vision: bool = False) -> dict | None:
-    global _deepseek_vision_blocked_until
+def _deepseek_keys() -> list[str]:
+    keys = list(getattr(C, "DEEPSEEK_API_KEYS", ()) or ())
+    if not keys and getattr(C, "DEEPSEEK_API_KEY", ""):
+        keys = [C.DEEPSEEK_API_KEY]
+    return keys
+
+
+def _deepseek_post(payload: dict, timeout: float = 30.0, is_vision: bool = False, api_key_override: str = "") -> dict | None:
+    global _deepseek_vision_blocked_until, _deepseek_rr_idx
     if is_vision and time.time() < _deepseek_vision_blocked_until:
         return None
-    req = urllib.request.Request(
-        f"{C.DEEPSEEK_BASE_URL}/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {C.DEEPSEEK_API_KEY}",
-            "Content-Type": "application/json",
-            "User-Agent": "CCTVSatpam/7.0",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", "ignore"))
-    except urllib.error.HTTPError as e:
-        err_txt = e.read().decode("utf-8", "ignore")[:180]
-        if is_vision and e.code in (400, 402, 404, 422):
-            _deepseek_vision_blocked_until = time.time() + 3600.0
-            print(f"[ai] deepseek vision nonaktif 1 jam (HTTP {e.code}, model tidak mendukung gambar/kredit habis): {err_txt}", flush=True)
-        else:
+    keys = [api_key_override] if api_key_override else _deepseek_keys()
+    if not keys:
+        return None
+    if len(keys) > 1 and not api_key_override:
+        start = _deepseek_rr_idx % len(keys)
+        _deepseek_rr_idx = (start + 1) % len(keys)
+        ordered = keys[start:] + keys[:start]
+    else:
+        ordered = keys
+
+    now = time.time()
+    active = [k for k in ordered if now >= _deepseek_key_cooldown.get(k, 0.0)] or ordered
+    for idx_k, key in enumerate(active):
+        req = urllib.request.Request(
+            f"{C.DEEPSEEK_BASE_URL}/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+                "User-Agent": "CCTVSatpam/8.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8", "ignore"))
+        except urllib.error.HTTPError as e:
+            err_txt = e.read().decode("utf-8", "ignore")[:180]
+            if is_vision and e.code in (400, 404, 422):
+                _deepseek_vision_blocked_until = time.time() + 3600.0
+                print(f"[ai] deepseek vision nonaktif 1 jam (HTTP {e.code}): {err_txt}", flush=True)
+                return None
+            if e.code in (401, 402, 429, 500, 502, 503):
+                _deepseek_key_cooldown[key] = time.time() + (120.0 if e.code == 429 else 300.0)
+                print(f"[ai] deepseek key #{idx_k + 1} gagal (HTTP {e.code}), failover ke key berikutnya: {err_txt}", flush=True)
+                continue
             print(f"[ai] deepseek HTTP {e.code}: {err_txt}", flush=True)
-        return None
-    except Exception as e:
-        print("[ai] deepseek request gagal:", e, flush=True)
-        return None
+            return None
+        except Exception as e:
+            print(f"[ai] deepseek key #{idx_k + 1} error, failover: {e}", flush=True)
+            continue
+    return None
 
 
 def analyze_context_with_deepseek(context_note: str) -> dict | None:
@@ -363,18 +390,30 @@ def test_ai_providers() -> dict:
         "deepseek": {"configured": C.has_deepseek(), "ok": False, "model": C.DEEPSEEK_MODEL, "base_url": C.DEEPSEEK_BASE_URL, "message": "Belum diisi"},
         "gemini": {"configured": C.has_gemini(), "ok": False, "model": C.GEMINI_MODEL, "message": "Belum diisi"},
     }
-    if C.has_deepseek():
-        payload = {
-            "model": C.DEEPSEEK_MODEL,
-            "max_tokens": 20,
-            "messages": [{"role": "user", "content": "Balas OK saja."}],
-        }
-        body = _deepseek_post(payload, timeout=15.0, is_vision=False)
-        if body and (body.get("choices") or []):
-            res["deepseek"]["ok"] = True
-            res["deepseek"]["message"] = f"OK ({C.DEEPSEEK_MODEL} aktif untuk Asisten Chat & Laporan; Vision diarahkan ke Gemini pada mode Auto)"
-        else:
-            res["deepseek"]["message"] = "Gagal terhubung ke DeepSeek (cek API Key / Base URL / kuota kredit)"
+    ds_keys = _deepseek_keys()
+    if ds_keys:
+        ok_cnt = 0
+        details = []
+        for idx_k, k in enumerate(ds_keys, 1):
+            payload = {
+                "model": C.DEEPSEEK_MODEL,
+                "max_tokens": 20,
+                "messages": [{"role": "user", "content": "Balas OK saja."}],
+            }
+            body = _deepseek_post(payload, timeout=15.0, is_vision=False, api_key_override=k)
+            if body and (body.get("choices") or []):
+                ok_cnt += 1
+                details.append(f"Key #{idx_k}: OK")
+            else:
+                details.append(f"Key #{idx_k}: Gagal")
+        res["deepseek"]["ok"] = ok_cnt > 0
+        res["deepseek"]["keys_active"] = ok_cnt
+        res["deepseek"]["keys_total"] = len(ds_keys)
+        res["deepseek"]["message"] = (
+            f"{ok_cnt}/{len(ds_keys)} API Key aktif ({C.DEEPSEEK_MODEL} · Load Balance & Failover) [{', '.join(details)}]"
+            if ok_cnt > 0
+            else f"0/{len(ds_keys)} API Key DeepSeek aktif [{', '.join(details)}]"
+        )
     if C.has_gemini():
         try:
             from google import genai

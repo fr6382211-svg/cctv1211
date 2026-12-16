@@ -168,12 +168,19 @@ def reload_settings():
     GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
     GEMINI_COOLDOWN = max(5.0, _f("GEMINI_COOLDOWN", 45))
 
-    global AI_PROVIDER, DEEPSEEK_API_KEY, DEEPSEEK_BASE_URL, DEEPSEEK_MODEL
+    global AI_PROVIDER, DEEPSEEK_API_KEY, DEEPSEEK_API_KEY_2, DEEPSEEK_API_KEYS, DEEPSEEK_BASE_URL, DEEPSEEK_MODEL
     DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip()
+    DEEPSEEK_API_KEY_2 = os.getenv("DEEPSEEK_API_KEY_2", "").strip()
+    _ds_pool = []
+    for _raw in [DEEPSEEK_API_KEY, DEEPSEEK_API_KEY_2] + os.getenv("DEEPSEEK_API_KEYS", "").replace("\n", ",").split(","):
+        _k = _raw.strip()
+        if _k and _k not in _ds_pool:
+            _ds_pool.append(_k)
+    DEEPSEEK_API_KEYS = tuple(_ds_pool)
     DEEPSEEK_BASE_URL = (os.getenv("DEEPSEEK_BASE_URL", "https://tokenai.lingkarmaya.id/v1").strip().rstrip("/")
                          or "https://tokenai.lingkarmaya.id/v1")
     DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-hemat:v4-flash").strip() or "deepseek-hemat:v4-flash"
-    prov = os.getenv("AI_PROVIDER", "deepseek" if DEEPSEEK_API_KEY else "auto").strip().lower()
+    prov = os.getenv("AI_PROVIDER", "deepseek" if DEEPSEEK_API_KEYS else "auto").strip().lower()
     AI_PROVIDER = prov if prov in ("auto", "deepseek", "gemini", "off") else "deepseek"
 
     global ENABLE_TUNNEL, CLOUDFLARE_TUNNEL_TOKEN, PUBLIC_TUNNEL_URL, INSTANT_ALARM, RTSP_TRANSPORT

@@ -270,8 +270,9 @@ class GDriveConfigReq(BaseModel):
 
 
 class AIConfigReq(BaseModel):
-    ai_provider: str = "auto"
+    ai_provider: str = "deepseek"
     deepseek_api_key: str = ""
+    deepseek_api_key_2: str = ""
     deepseek_base_url: str = "https://tokenai.lingkarmaya.id/v1"
     deepseek_model: str = "deepseek-hemat:v4-flash"
     gemini_api_key: str = ""
@@ -2494,7 +2495,9 @@ def get_ai_config_ep(request: Request, user: dict = Depends(require_admin)):
         "ai_provider": C.AI_PROVIDER,
         "deepseek_base_url": C.DEEPSEEK_BASE_URL,
         "deepseek_model": C.DEEPSEEK_MODEL,
-        "has_deepseek_key": C.has_deepseek(),
+        "has_deepseek_key": bool(C.DEEPSEEK_API_KEY),
+        "has_deepseek_key_2": bool(getattr(C, "DEEPSEEK_API_KEY_2", "")),
+        "deepseek_key_count": len(getattr(C, "DEEPSEEK_API_KEYS", ()) or ()),
         "gemini_model": C.GEMINI_MODEL,
         "has_gemini_key": C.has_gemini(),
     }
@@ -2502,15 +2505,17 @@ def get_ai_config_ep(request: Request, user: dict = Depends(require_admin)):
 
 @app.post("/api/ai/config")
 def save_ai_config_ep(req: AIConfigReq, request: Request, user: dict = Depends(require_admin)):
-    prov = req.ai_provider if req.ai_provider in ("auto", "gemini", "deepseek", "off") else "auto"
+    prov = req.ai_provider if req.ai_provider in ("auto", "gemini", "deepseek", "off") else "deepseek"
     updates = {
         "AI_PROVIDER": prov,
         "DEEPSEEK_BASE_URL": req.deepseek_base_url.strip().rstrip("/") or "https://tokenai.lingkarmaya.id/v1",
-        "DEEPSEEK_MODEL": req.deepseek_model.strip() or "deepseek-hemat:fast",
+        "DEEPSEEK_MODEL": req.deepseek_model.strip() or "deepseek-hemat:v4-flash",
         "GEMINI_MODEL": req.gemini_model.strip() or "gemini-3.5-flash-lite",
     }
     if req.deepseek_api_key.strip():
         updates["DEEPSEEK_API_KEY"] = req.deepseek_api_key.strip()
+    if req.deepseek_api_key_2.strip():
+        updates["DEEPSEEK_API_KEY_2"] = req.deepseek_api_key_2.strip()
     if req.gemini_api_key.strip():
         updates["GEMINI_API_KEY"] = req.gemini_api_key.strip()
     C.update_env(updates)

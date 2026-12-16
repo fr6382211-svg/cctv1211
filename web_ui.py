@@ -2935,7 +2935,10 @@ async function renderSettings(){
           <div class="fld"><label>DeepSeek Base URL</label><input id="ai-ds-url" type="url" value="${esc(aiCfg.deepseek_base_url||'https://tokenai.lingkarmaya.id/v1')}"></div>
           <div class="fld"><label>Model DeepSeek</label><input id="ai-ds-model" type="text" value="${esc(aiCfg.deepseek_model||'deepseek-hemat:fast')}"></div>
         </div>
-        <div class="fld"><label>Revisi DeepSeek API Key ${aiCfg.has_deepseek_key?'(tersimpan)':''}</label><input id="ai-ds-key" type="password" placeholder="Tempel API Key DeepSeek baru di sini (kosongkan jika tidak diubah)"></div>
+        <div class="row2">
+          <div class="fld"><label>Revisi DeepSeek API Key #1 ${aiCfg.has_deepseek_key?'(tersimpan)':''}</label><input id="ai-ds-key" type="password" placeholder="API Key #1 (kosongkan jika tetap)"></div>
+          <div class="fld"><label>DeepSeek API Key #2 (Load Balance / Failover) ${aiCfg.has_deepseek_key_2?'(tersimpan)':''}</label><input id="ai-ds-key2" type="password" placeholder="API Key #2 cadangan (kosongkan jika tetap)"></div>
+        </div>
         <div class="actions">
           <button class="btn ok" type="button" id="ai-save" style="flex:1">Simpan API Key AI</button>
           <button class="btn pri" type="button" id="ai-test">Tes Koneksi AI</button>
@@ -3303,6 +3306,7 @@ async function renderSettings(){
     const payload={
       ai_provider:$('ai-prov').value,
       deepseek_api_key:$('ai-ds-key').value.trim(),
+      deepseek_api_key_2:($('ai-ds-key2')&&$('ai-ds-key2').value.trim())||'',
       deepseek_base_url:$('ai-ds-url').value.trim(),
       deepseek_model:$('ai-ds-model').value.trim(),
       gemini_api_key:$('ai-gem-key').value.trim(),
