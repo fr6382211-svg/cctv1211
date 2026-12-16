@@ -1,0 +1,186 @@
+"""Detektor YOLO Lokal v10 (mengambil video dari go2rtc lokal -> 0 koneksi tambahan ke EZVIZ).
+- Deteksi orang/hewan/kendaraan lokal (tanpa internet)
+- Pembacaan plat nomor lewat OCR lokal (plate_ocr.py)
+- Notifikasi langsung dikirim tanpa menunggu AI
+- Ringkasan DeepSeek dimasukkan ke ai_queue (background non-blocking)"""
+from __future__ import annotations
+
+import datetime
+import os
+import pathlib
+import threading
+import time
+import uuid
+from .. import db
+from ..ai import plate_ocr
+from ..settings import cfg
+from .hub import hub
+
+_COCO_MAP = {
+    0: ("Orang", "person"),
+    1: ("Sepeda", "vehicle"),
+    2: ("Mobil", "vehicle"),
+    3: ("Motor", "vehicle"),
+    5: ("Bus", "vehicle"),
+    7: ("Truk", "vehicle"),
+    15: ("Kucing", "animal"),
+    16: ("Anjing", "animal"),
+}
+
+
+class DetectorEngine:
+    def __init__(self, source_fn=None, notifier_fn=None):
+        self._source_fn = source_fn or (lambda: hub.local_rtsp_url() if hub.is_api_up(0.6) else cfg.RTSP_URL)
+        self._notifier_fn = notifier_fn
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.last_frame_ts = 0.0
+        self.last_person_ts = 0.0
+        self.fps = 0.0
+        self.online = False
+        self.last_error = ""
+
+    def is_stream_online(self) -> bool:
+        return self.online and (time.time() - self.last_frame_ts) < 15.0
+
+    def is_person_active(self) -> bool:
+        return (time.time() - self.last_person_ts) < 15.0
+
+    def _is_night_hours(self) -> bool:
+        now_hhmm = datetime.datetime.now().strftime("%H:%M")
+        s, e = cfg.SUSPICIOUS_START, cfg.SUSPICIOUS_END
+        return (now_hhmm >= s or now_hhmm <= e) if s > e else (s <= now_hhmm <= e)
+
+    def handle_detection(self, label: str, category: str, jpg_bytes: bytes | None = None, crop_img=None) -> dict:
+        uid = f"{datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}_{uuid.uuid4().hex[:6]}"
+        reasons: list[str] = []
+        suspicious = False
+        if category == "person" and self._is_night_hours():
+            suspicious = True
+            reasons.append("Jam Malam")
+        if category == "person":
+            self.last_person_ts = time.time()
+
+        plate = ""
+        if category == "vehicle" and cfg.PLATE_OCR_ENABLED and crop_img is not None:
+            plate = plate_ocr.extract_plate_from_image(crop_img, refine_with_deepseek=False)
+            if plate:
+                db.upsert_plate(plate, vehicle_type=label)
+
+        photo_rel = ""
+        if jpg_bytes:
+            photo_dir = cfg.DATA_DIR / "foto"
+            photo_dir.mkdir(parents=True, exist_ok=True)
+            fp = photo_dir / f"{uid}.jpg"
+            fp.write_bytes(jpg_bytes)
+            photo_rel = f"foto/{uid}.jpg"
+
+        ev = db.insert_event(
+            uid=uid,
+            label=label,
+            category=category,
+            suspicious=suspicious,
+            reasons=reasons,
+            photo_path=photo_rel,
+            camera_id=cfg.CAMERA_ID,
+            plate_number=plate,
+        )
+        # Kirim notifikasi langsung (tidak pernah menunggu DeepSeek!)
+        if callable(self._notifier_fn) and (suspicious or category == "person"):
+            try:
+                self._notifier_fn(ev, jpg_bytes)
+            except Exception:
+                pass
+        # Masukkan ke antrean DeepSeek non-blocking
+        db.enqueue_ai(uid, {
+            "uid": uid,
+            "ts": ev["ts"],
+            "label": label,
+            "category": category,
+            "suspicious": suspicious,
+            "reasons": reasons,
+            "plate_number": plate,
+            "camera_id": cfg.CAMERA_ID,
+        })
+        return ev
+
+    def start(self):
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="v10-detector")
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+
+    def _loop(self):
+        try:
+            import cv2
+            from ultralytics import YOLO
+        except Exception as e:
+            self.last_error = f"Dependensi detektor lokal belum terpasang: {e}"
+            return
+
+        model = YOLO("yolov8n.pt")
+        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;8000000|rw_timeout;10000000"
+        last_det = 0.0
+        last_event_ts = 0.0
+        prev_t = 0.0
+
+        while not self._stop.is_set():
+            src = self._source_fn()
+            if not src:
+                self.online = False
+                self._stop.wait(4.0)
+                continue
+            cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
+            if not cap.isOpened():
+                cap.release()
+                self.online = False
+                self._stop.wait(3.0)
+                continue
+
+            self.online = True
+            self.last_error = ""
+            while not self._stop.is_set():
+                ok, frame = cap.read()
+                if not ok or frame is None:
+                    self.online = False
+                    break
+                now = time.time()
+                self.last_frame_ts = now
+                if prev_t > 0 and 0.01 <= (now - prev_t) <= 1.0:
+                    self.fps = round(0.85 * self.fps + 0.15 * (1.0 / (now - prev_t)), 1)
+                prev_t = now
+
+                if now - last_det < cfg.DETECT_INTERVAL:
+                    continue
+                last_det = now
+                try:
+                    results = model.predict(frame, imgsz=cfg.YOLO_IMGSZ, conf=cfg.CONF, verbose=False)
+                    for r in results:
+                        for box in (r.boxes or []):
+                            cid = int(box.cls[0])
+                            if cid not in _COCO_MAP:
+                                continue
+                            lbl, cat = _COCO_MAP[cid]
+                            if cat not in cfg.DETECT_CLASSES:
+                                continue
+                            if now - last_event_ts < 8.0:
+                                continue
+                            last_event_ts = now
+                            ok_jpg, enc = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                            crop = None
+                            if cat == "vehicle":
+                                x1, y1, x2, y2 = [max(0, int(v)) for v in box.xyxy[0].tolist()]
+                                crop = frame[y1:y2, x1:x2]
+                            self.handle_detection(lbl, cat, enc.tobytes() if ok_jpg else None, crop_img=crop)
+                            break
+                except Exception as e:
+                    self.last_error = str(e)
+            cap.release()
+            self._stop.wait(2.5)
+
+
+detector = DetectorEngine()

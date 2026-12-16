@@ -27,3 +27,4 @@ mobile_app/.flutter-plugins*
 mobile_app/pubspec.lock
 
 *.idsig
+v10/frontend/node_modules/

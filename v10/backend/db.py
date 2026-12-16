@@ -1,0 +1,299 @@
+"""Satu SQLite terpadu untuk CCTV Satpam v10:
+- events        : kejadian deteksi (YOLO lokal + ringkasan DeepSeek)
+- plates        : database plat nomor dari OCR lokal + perapian DeepSeek
+- audit_logs    : jejak audit keamanan setiap aksi Admin/sistem
+- camera_health : metrik koneksi & riwayat putus/pulih kamera
+- ai_queue      : antrean analisis DeepSeek (tidak pernah menahan deteksi/notifikasi)"""
+from __future__ import annotations
+
+import contextlib
+import csv
+import datetime
+import io
+import json
+import pathlib
+import sqlite3
+import threading
+from .settings import IS_VERCEL, cfg
+
+_lock = threading.Lock()
+_initialized_path: pathlib.Path | None = None
+
+SCHEMA_SQL = """
+PRAGMA journal_mode=WAL;
+PRAGMA synchronous=NORMAL;
+
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid TEXT UNIQUE NOT NULL,
+    ts TEXT NOT NULL,
+    camera_id TEXT NOT NULL DEFAULT 'kamera-utama',
+    label TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'person',
+    suspicious INTEGER NOT NULL DEFAULT 0,
+    reasons TEXT NOT NULL DEFAULT '[]',
+    photo_path TEXT NOT NULL DEFAULT '',
+    clip_path TEXT NOT NULL DEFAULT '',
+    ai_summary TEXT NOT NULL DEFAULT '',
+    ai_risk TEXT NOT NULL DEFAULT 'normal',
+    ai_provider TEXT NOT NULL DEFAULT '',
+    ai_status TEXT NOT NULL DEFAULT 'pending',
+    plate_number TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts DESC);
+CREATE INDEX IF NOT EXISTS idx_events_sus ON events(suspicious, ts DESC);
+
+CREATE TABLE IF NOT EXISTS plates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    plate TEXT UNIQUE NOT NULL,
+    vehicle_type TEXT NOT NULL DEFAULT 'Kendaraan',
+    owner_label TEXT NOT NULL DEFAULT '',
+    is_known INTEGER NOT NULL DEFAULT 0,
+    seen_count INTEGER NOT NULL DEFAULT 1,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    last_photo TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_plates_count ON plates(seen_count DESC, last_seen DESC);
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    role TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    ip TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_logs(ts DESC);
+
+CREATE TABLE IF NOT EXISTS camera_health (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    state TEXT NOT NULL,
+    camera_ip TEXT NOT NULL DEFAULT '',
+    fps REAL NOT NULL DEFAULT 0.0,
+    latency_ms REAL NOT NULL DEFAULT 0.0,
+    message TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_cam_health_ts ON camera_health(ts DESC);
+
+CREATE TABLE IF NOT EXISTS ai_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_ts TEXT NOT NULL,
+    event_uid TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'event_summary',
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_ai_queue_status ON ai_queue(status, id ASC);
+"""
+
+
+@contextlib.contextmanager
+def _connect(db_path: pathlib.Path | None = None):
+    p = db_path or cfg.DB_PATH
+    p.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(p), timeout=10.0, check_same_thread=False)
+    con.row_factory = sqlite3.Row
+    try:
+        yield con
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
+def init_db(db_path: pathlib.Path | None = None):
+    global _initialized_path
+    if IS_VERCEL and db_path is None:
+        return
+    p = db_path or cfg.DB_PATH
+    with _lock:
+        if _initialized_path == p and p.is_file():
+            return
+        with _connect(p) as con:
+            con.executescript(SCHEMA_SQL)
+        _initialized_path = p
+
+
+def now_str() -> str:
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def insert_event(
+    uid: str,
+    label: str,
+    category: str = "person",
+    suspicious: bool = False,
+    reasons: list[str] | None = None,
+    photo_path: str = "",
+    clip_path: str = "",
+    camera_id: str = "kamera-utama",
+    plate_number: str = "",
+    db_path: pathlib.Path | None = None,
+) -> dict:
+    init_db(db_path)
+    ts = now_str()
+    rs_json = json.dumps(reasons or [], ensure_ascii=False)
+    with _lock:
+        with _connect(db_path) as con:
+            con.execute(
+                """INSERT OR REPLACE INTO events
+                (uid, ts, camera_id, label, category, suspicious, reasons, photo_path, clip_path, plate_number, ai_status)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                (uid, ts, camera_id, label, category, int(suspicious), rs_json, photo_path, clip_path, plate_number, "pending"),
+            )
+    return {"uid": uid, "ts": ts, "label": label, "suspicious": suspicious}
+
+
+def update_event_ai(uid: str, summary: str, risk: str, provider: str, status: str = "done", db_path: pathlib.Path | None = None):
+    init_db(db_path)
+    with _lock:
+        with _connect(db_path) as con:
+            con.execute(
+                "UPDATE events SET ai_summary=?, ai_risk=?, ai_provider=?, ai_status=? WHERE uid=?",
+                (summary[:600], risk[:32], provider[:80], status[:24], uid),
+            )
+
+
+def list_events(limit: int = 50, suspicious_only: bool = False, q: str = "", db_path: pathlib.Path | None = None) -> list[dict]:
+    init_db(db_path)
+    lim = max(1, min(300, int(limit or 50)))
+    clauses = []
+    params: list = []
+    if suspicious_only:
+        clauses.append("suspicious=1")
+    if q.strip():
+        like = f"%{q.strip()}%"
+        clauses.append("(label LIKE ? OR ai_summary LIKE ? OR plate_number LIKE ? OR reasons LIKE ?)")
+        params.extend([like, like, like, like])
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    params.append(lim)
+    with _lock:
+        with _connect(db_path) as con:
+            rows = con.execute(f"SELECT * FROM events {where} ORDER BY id DESC LIMIT ?", params).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["reasons"] = json.loads(d.get("reasons") or "[]")
+        except Exception:
+            d["reasons"] = []
+        d["suspicious"] = bool(d.get("suspicious"))
+        out.append(d)
+    return out
+
+
+def upsert_plate(plate: str, vehicle_type: str = "Kendaraan", photo_path: str = "", db_path: pathlib.Path | None = None):
+    if not plate:
+        return
+    init_db(db_path)
+    ts = now_str()
+    with _lock:
+        with _connect(db_path) as con:
+            row = con.execute("SELECT id, seen_count FROM plates WHERE plate=?", (plate,)).fetchone()
+            if row:
+                con.execute(
+                    "UPDATE plates SET seen_count=seen_count+1, last_seen=?, vehicle_type=COALESCE(NULLIF(?,''), vehicle_type), last_photo=COALESCE(NULLIF(?,''), last_photo) WHERE id=?",
+                    (ts, vehicle_type, photo_path, row["id"]),
+                )
+            else:
+                con.execute(
+                    "INSERT INTO plates (plate, vehicle_type, seen_count, first_seen, last_seen, last_photo) VALUES (?,?,1,?,?,?)",
+                    (plate, vehicle_type or "Kendaraan", ts, ts, photo_path),
+                )
+
+
+def list_plates(limit: int = 100, db_path: pathlib.Path | None = None) -> list[dict]:
+    init_db(db_path)
+    with _lock:
+        with _connect(db_path) as con:
+            rows = con.execute("SELECT * FROM plates ORDER BY seen_count DESC, last_seen DESC LIMIT ?", (max(1, min(300, limit)),)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def record_audit(actor: str, role: str, action: str, detail: str = "", ip: str = "", db_path: pathlib.Path | None = None):
+    if IS_VERCEL and db_path is None:
+        return
+    try:
+        init_db(db_path)
+        with _lock:
+            with _connect(db_path) as con:
+                con.execute(
+                    "INSERT INTO audit_logs (ts, actor, role, action, detail, ip) VALUES (?,?,?,?,?,?)",
+                    (now_str(), actor[:120], role[:32], action[:64], detail[:400], ip[:64]),
+                )
+    except Exception:
+        pass
+
+
+def list_audit(limit: int = 80, db_path: pathlib.Path | None = None) -> list[dict]:
+    init_db(db_path)
+    with _lock:
+        with _connect(db_path) as con:
+            rows = con.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", (max(1, min(500, limit)),)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def export_audit_csv(limit: int = 500, db_path: pathlib.Path | None = None) -> bytes:
+    rows = list_audit(limit=limit, db_path=db_path)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["ID", "Waktu", "Akun", "Role", "Aksi", "Detail", "IP"])
+    for r in rows:
+        w.writerow([r["id"], r["ts"], r["actor"], r["role"], r["action"], r["detail"], r["ip"]])
+    return ("\ufeff" + buf.getvalue()).encode("utf-8")
+
+
+def record_camera_health(state: str, camera_ip: str = "", fps: float = 0.0, latency_ms: float = 0.0, message: str = "", db_path: pathlib.Path | None = None):
+    if IS_VERCEL and db_path is None:
+        return
+    try:
+        init_db(db_path)
+        with _lock:
+            with _connect(db_path) as con:
+                con.execute(
+                    "INSERT INTO camera_health (ts, state, camera_ip, fps, latency_ms, message) VALUES (?,?,?,?,?,?)",
+                    (now_str(), state[:32], camera_ip[:64], float(fps), float(latency_ms), message[:300]),
+                )
+                con.execute("DELETE FROM camera_health WHERE id NOT IN (SELECT id FROM camera_health ORDER BY id DESC LIMIT 2000)")
+    except Exception:
+        pass
+
+
+def enqueue_ai(event_uid: str, payload: dict, kind: str = "event_summary", db_path: pathlib.Path | None = None):
+    init_db(db_path)
+    with _lock:
+        with _connect(db_path) as con:
+            con.execute(
+                "INSERT INTO ai_queue (created_ts, event_uid, kind, payload_json, status) VALUES (?,?,?,?,'queued')",
+                (now_str(), event_uid, kind, json.dumps(payload, ensure_ascii=False)),
+            )
+
+
+def pop_ai_job(db_path: pathlib.Path | None = None) -> dict | None:
+    init_db(db_path)
+    with _lock:
+        with _connect(db_path) as con:
+            row = con.execute("SELECT * FROM ai_queue WHERE status='queued' ORDER BY id ASC LIMIT 1").fetchone()
+            if not row:
+                return None
+            con.execute("UPDATE ai_queue SET status='running', attempts=attempts+1 WHERE id=?", (row["id"],))
+            d = dict(row)
+            d["payload"] = json.loads(d["payload_json"])
+            return d
+
+
+def finish_ai_job(job_id: int, ok: bool, error: str = "", db_path: pathlib.Path | None = None):
+    init_db(db_path)
+    with _lock:
+        with _connect(db_path) as con:
+            con.execute(
+                "UPDATE ai_queue SET status=?, last_error=? WHERE id=?",
+                ("done" if ok else "failed", error[:300], job_id),
+            )

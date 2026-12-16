@@ -1,0 +1,229 @@
+"""Konfigurasi terpusat CCTV Satpam v10.
+Membaca .env yang sama dengan sistem lama agar migrasi ke v10 mulus tanpa kehilangan pengaturan."""
+from __future__ import annotations
+
+import ipaddress
+import os
+import pathlib
+import socket
+import tempfile
+import threading
+
+BASE_DIR = pathlib.Path(__file__).resolve().parents[2]  # root repo (c:\Users\ASUS\Documents\cctvv)
+V10_DIR = pathlib.Path(__file__).resolve().parents[1]   # v10/
+ENV_FILE = BASE_DIR / ".env"
+IS_VERCEL = bool(os.getenv("VERCEL") or os.getenv("VERCEL_ENV"))
+
+_env_lock = threading.Lock()
+
+
+def _load_env_file():
+    if not ENV_FILE.is_file():
+        return
+    try:
+        for raw in ENV_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
+            ln = raw.strip()
+            if not ln or ln.startswith("#") or "=" not in ln:
+                continue
+            k, v = ln.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k and k not in os.environ:
+                os.environ[k] = v
+    except OSError:
+        pass
+
+
+def _f(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)).strip())
+    except ValueError:
+        return default
+
+
+def _i(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)).strip())
+    except ValueError:
+        return default
+
+
+def _b(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def atomic_write(path: pathlib.Path, data: bytes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp_")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+class Settings:
+    def __init__(self):
+        self.reload()
+
+    def reload(self):
+        _load_env_file()
+        self.RTSP_URL = os.getenv("RTSP_URL", "").strip()
+        self.DETECT_RTSP_URL = os.getenv("DETECT_RTSP_URL", "").strip()
+        self.RTSP_TRANSPORT = os.getenv("RTSP_TRANSPORT", "tcp").strip().lower()
+        if self.RTSP_TRANSPORT not in ("tcp", "udp", "auto"):
+            self.RTSP_TRANSPORT = "tcp"
+        self.CAMERA_ID = os.getenv("CAMERA_ID", "kamera-utama").strip() or "kamera-utama"
+
+        # go2rtc Single-Connection Video Hub
+        self.GO2RTC_API_PORT = max(1024, min(65535, _i("GO2RTC_PORT", 1984)))
+        self.GO2RTC_RTSP_PORT = max(1024, min(65535, _i("GO2RTC_RTSP_PORT", 8554)))
+        self.GO2RTC_WEBRTC_PORT = max(1024, min(65535, _i("GO2RTC_WEBRTC_PORT", 8555)))
+        self.WEB_PORT = max(1, min(65535, _i("WEB_PORT", 8000)))
+        self.V10_PORT = max(1, min(65535, _i("V10_PORT", 8000)))
+
+        # Data & Recording
+        raw_data = os.getenv("V10_DATA_DIR") or os.getenv("DATA_DIR", "./data")
+        p = pathlib.Path(raw_data)
+        self.DATA_DIR = p if p.is_absolute() else (BASE_DIR / p).resolve()
+        self.DB_PATH = self.DATA_DIR / "v10.db"
+        self.SEGMENT_SECONDS = max(60, _i("SEGMENT_SECONDS", 300))
+        self.MIN_FREE_GB = max(1.0, _f("MIN_FREE_GB", 5.0))
+        self.RETENTION_DAYS = max(1, _i("RETENTION_DAYS", 7))
+
+        # Detection
+        raw_cls = os.getenv("DETECT_CLASSES", "person,animal,vehicle")
+        self.DETECT_CLASSES = tuple(c.strip().lower() for c in raw_cls.split(",") if c.strip()) or ("person",)
+        self.DETECT_INTERVAL = max(0.25, _f("DETECT_INTERVAL", 0.8))
+        self.YOLO_IMGSZ = max(256, _i("YOLO_IMGSZ", 320))
+        self.CONF = max(0.2, min(0.95, _f("CONF", 0.5)))
+        self.SUSPICIOUS_START = os.getenv("SUSPICIOUS_START", "22:00").strip() or "22:00"
+        self.SUSPICIOUS_END = os.getenv("SUSPICIOUS_END", "05:00").strip() or "05:00"
+        self.PLATE_OCR_ENABLED = _b("PLATE_OCR_ENABLED", True)
+
+        # Auth & RBAC (Supabase + local fallback)
+        self.WEB_USER = os.getenv("WEB_USER", "admin").strip() or "admin"
+        self.WEB_PASS = os.getenv("WEB_PASS", "").strip()
+        self.ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "cctv@fathur.id").strip().lower()
+        self.VIEWER_EMAILS = tuple(
+            e.strip().lower() for e in os.getenv("VIEWER_EMAILS", "").split(",") if e.strip()
+        )
+        self.SUPABASE_URL = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+        self.SUPABASE_PUBLISHABLE_KEY = os.getenv("SUPABASE_PUBLISHABLE_KEY", "").strip()
+        self.SUPABASE_SECRET_KEY = os.getenv("SUPABASE_SECRET_KEY", "").strip()
+        self.SUPABASE_JWKS_URL = os.getenv("SUPABASE_JWKS_URL", "").strip() or (
+            f"{self.SUPABASE_URL}/auth/v1/.well-known/jwks.json" if self.SUPABASE_URL else ""
+        )
+
+        # DeepSeek AI Pool (2 API Keys x 5 Models — Gemini removed per user decision)
+        self.DEEPSEEK_BASE_URL = (
+            os.getenv("DEEPSEEK_BASE_URL", "https://tokenai.lingkarmaya.id/v1").strip().rstrip("/")
+            or "https://tokenai.lingkarmaya.id/v1"
+        )
+        self.DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-hemat:v4-flash").strip() or "deepseek-hemat:v4-flash"
+        self.DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip()
+        self.DEEPSEEK_API_KEY_2 = os.getenv("DEEPSEEK_API_KEY_2", "").strip()
+        pool: list[str] = []
+        for raw_k in [self.DEEPSEEK_API_KEY, self.DEEPSEEK_API_KEY_2] + os.getenv("DEEPSEEK_API_KEYS", "").replace("\n", ",").split(","):
+            k = raw_k.strip()
+            if k and k not in pool:
+                pool.append(k)
+        self.DEEPSEEK_API_KEYS = tuple(pool)
+        self.AI_TIMEOUT_SECONDS = max(4.0, _f("AI_TIMEOUT_SECONDS", 12.0))
+
+        # Google Drive Cloud-First + Cloudflare R2 10GB
+        self.GDRIVE_BACKUP_MODE = os.getenv("GDRIVE_BACKUP_MODE", "all_with_24h").strip().lower()
+        self.GDRIVE_DELETE_LOCAL_AFTER_UPLOAD = _b("GDRIVE_DELETE_LOCAL_AFTER_UPLOAD", True)
+        self.GDRIVE_QUOTA_GB = max(5.0, _f("GDRIVE_QUOTA_GB", 100.0))
+        self.GDRIVE_QUOTA_KEEP_PCT = max(50, min(98, _i("GDRIVE_QUOTA_KEEP_PCT", 85)))
+        self.GDRIVE_FOLDER_NAME = os.getenv("GDRIVE_FOLDER_NAME", "CCTV-Satpam").strip() or "CCTV-Satpam"
+        self.GDRIVE_FOLDER_ID = os.getenv("GDRIVE_FOLDER_ID", "").strip()
+        self.GDRIVE_CLIENT_ID = os.getenv("GDRIVE_CLIENT_ID", "").strip()
+        self.GDRIVE_CLIENT_SECRET = os.getenv("GDRIVE_CLIENT_SECRET", "").strip()
+        self.GDRIVE_REFRESH_TOKEN = os.getenv("GDRIVE_REFRESH_TOKEN", "").strip()
+
+        self.R2_BACKUP_MODE = os.getenv("R2_BACKUP_MODE", "suspicious").strip().lower()
+        self.R2_ENDPOINT = os.getenv("R2_ENDPOINT", "").strip().rstrip("/")
+        self.R2_BUCKET = os.getenv("R2_BUCKET", "").strip()
+        self.R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID", "").strip()
+        self.R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "").strip()
+        self.R2_PUBLIC_URL = os.getenv("R2_PUBLIC_URL", "").strip().rstrip("/")
+        self.R2_QUOTA_GB = max(1.0, _f("R2_QUOTA_GB", 10.0))
+
+        # PTZ Patrol 21:00-05:00
+        self.PTZ_PATROL_ENABLED = _b("PTZ_PATROL_ENABLED", True)
+        self.PTZ_PATROL_START = os.getenv("PTZ_PATROL_START", "21:00").strip()[:5] or "21:00"
+        self.PTZ_PATROL_END = os.getenv("PTZ_PATROL_END", "05:00").strip()[:5] or "05:00"
+        self.PTZ_PATROL_INTERVAL_MIN = max(5, min(180, _i("PTZ_PATROL_INTERVAL_MIN", 25)))
+        self.PTZ_PATROL_MODE = os.getenv("PTZ_PATROL_MODE", "sweep").strip().lower()
+        self.PTZ_PATROL_STEP_SEC = max(0.3, min(5.0, _f("PTZ_PATROL_STEP_SEC", 1.2)))
+
+        # Notifications
+        self.TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
+        self.TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+        self.DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
+        self.FONNTE_TOKEN = os.getenv("FONNTE_TOKEN", "").strip()
+        self.WA_TARGET = os.getenv("WA_TARGET", "").strip()
+        self.NOTIFY_COOLDOWN = max(5.0, _f("NOTIFY_COOLDOWN", 60.0))
+
+        # Tunnel
+        self.ENABLE_TUNNEL = _b("ENABLE_TUNNEL", True)
+        self.CLOUDFLARE_TUNNEL_TOKEN = os.getenv("CLOUDFLARE_TUNNEL_TOKEN", "").strip()
+        self.PUBLIC_TUNNEL_URL = os.getenv("PUBLIC_TUNNEL_URL", "").strip().rstrip("/")
+
+    def update_env(self, updates: dict[str, str]):
+        if IS_VERCEL:
+            for k, v in updates.items():
+                os.environ[k] = str(v)
+            self.reload()
+            return
+        with _env_lock:
+            lines = ENV_FILE.read_text(encoding="utf-8", errors="ignore").splitlines() if ENV_FILE.is_file() else []
+            seen: set[str] = set()
+            out: list[str] = []
+            for ln in lines:
+                if "=" in ln and not ln.lstrip().startswith("#"):
+                    k = ln.split("=", 1)[0].strip()
+                    if k in updates:
+                        out.append(f"{k}={updates[k]}")
+                        seen.add(k)
+                        continue
+                out.append(ln)
+            for k, v in updates.items():
+                if k not in seen:
+                    out.append(f"{k}={v}")
+                os.environ[k] = str(v)
+            atomic_write(ENV_FILE, ("\n".join(out) + "\n").encode("utf-8"))
+        self.reload()
+
+    def lan_ips(self) -> list[str]:
+        ips: list[str] = []
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            s.close()
+            if ip and ip not in ips:
+                ips.append(ip)
+        except OSError:
+            pass
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ip = info[4][0]
+                addr = ipaddress.IPv4Address(ip)
+                if addr.is_private and not addr.is_loopback and ip not in ips:
+                    ips.append(ip)
+        except Exception:
+            pass
+        return ips
+
+
+cfg = Settings()

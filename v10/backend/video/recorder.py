@@ -1,0 +1,110 @@
+"""Perekam 24 Jam v10 (FFmpeg -c copy langsung dari go2rtc lokal).
+Tidak pernah membuka koneksi RTSP langsung ke kamera fisik jika go2rtc aktif,
+sehingga kamera EZVIZ hanya melayani 1 sesi saja dan tidak putus-sambung."""
+from __future__ import annotations
+
+import pathlib
+import shutil
+import subprocess
+import threading
+import time
+from ..settings import cfg
+from .hub import hub
+
+
+class Recorder24h:
+    def __init__(self, source_fn=None):
+        self._source_fn = source_fn or (lambda: hub.local_rtsp_url() if hub.is_api_up(0.6) else cfg.RTSP_URL)
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._proc: subprocess.Popen | None = None
+        self.running = False
+        self.last_error = ""
+
+    def _out_dir(self) -> pathlib.Path:
+        d = cfg.DATA_DIR / "rekaman"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _enforce_min_free(self):
+        try:
+            out_dir = self._out_dir()
+            du = shutil.disk_usage(str(out_dir))
+            free_gb = du.free / (1024 ** 3)
+            if free_gb >= cfg.MIN_FREE_GB:
+                return
+            files = sorted(out_dir.glob("*.mp4"), key=lambda p: p.stat().st_mtime)
+            # Sisakan minimal 2 file terbaru
+            for fp in files[:-2]:
+                try:
+                    fp.unlink()
+                except OSError:
+                    pass
+                if shutil.disk_usage(str(out_dir)).free / (1024 ** 3) >= cfg.MIN_FREE_GB + 0.5:
+                    break
+        except Exception:
+            pass
+
+    def build_cmd(self, src_url: str) -> list[str]:
+        out_pat = str(self._out_dir() / "%Y-%m-%d_%H-%M-%S.mp4")
+        return [
+            "ffmpeg", "-hide_banner", "-loglevel", "warning",
+            "-rtsp_transport", "tcp",
+            "-i", src_url,
+            "-c", "copy",
+            "-f", "segment",
+            "-segment_time", str(cfg.SEGMENT_SECONDS),
+            "-strftime", "1",
+            "-reset_timestamps", "1",
+            out_pat,
+        ]
+
+    def start(self):
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="v10-recorder")
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        if self._proc and self._proc.poll() is None:
+            self._proc.terminate()
+            try:
+                self._proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+        self.running = False
+
+    def _loop(self):
+        backoff = 3.0
+        while not self._stop.is_set():
+            self._enforce_min_free()
+            src = self._source_fn()
+            if not src or not shutil.which("ffmpeg"):
+                self.running = False
+                self.last_error = "FFmpeg atau sumber RTSP belum tersedia"
+                self._stop.wait(5.0)
+                continue
+            try:
+                cmd = self.build_cmd(src)
+                self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="ignore")
+                self.running = True
+                self.last_error = ""
+                t_start = time.time()
+                while not self._stop.is_set():
+                    if self._proc.poll() is not None:
+                        break
+                    self._enforce_min_free()
+                    self._stop.wait(5.0)
+                self.running = False
+                ran = time.time() - t_start
+                backoff = 3.0 if ran > 30.0 else min(30.0, backoff * 1.8)
+            except Exception as e:
+                self.running = False
+                self.last_error = str(e)
+                backoff = min(30.0, backoff * 1.8)
+            self._stop.wait(backoff)
+
+
+recorder = Recorder24h()
