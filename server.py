@@ -421,12 +421,53 @@ def download_apk_v10():
     return FileResponse(p, filename="CCTV-Satpam-v10.apk", media_type="application/vnd.android.package-archive")
 
 
+_UPDATE_V10_BAT = (
+    "@echo off\r\n"
+    "setlocal EnableDelayedExpansion\r\n"
+    "title UPDATE OTOMATIS KE CCTV SATPAM v10 (TANPA KEYBOARD)\r\n"
+    "echo ==============================================================\r\n"
+    "echo   UPDATE OTOMATIS KE CCTV SATPAM v10 (CUKUP KLIK GANDA!)\r\n"
+    "echo   Tidak perlu mengetik apa pun. Tunggu sampai selesai...\r\n"
+    "echo ==============================================================\r\n"
+    "set \"PROJ=\"\r\n"
+    "for %%D in (\"%~dp0\" \"%USERPROFILE%\\Documents\\cctvv\" \"%USERPROFILE%\\Desktop\\cctvv\" \"C:\\cctvv\" \"D:\\cctvv\") do (\r\n"
+    "    if not defined PROJ if exist \"%%~D\\run_all.bat\" set \"PROJ=%%~D\"\r\n"
+    ")\r\n"
+    "if not defined PROJ (\r\n"
+    "    for /f \"delims=\" %%F in ('where /r \"%USERPROFILE%\" run_all.bat 2^>nul') do (\r\n"
+    "        if not defined PROJ set \"PROJ=%%~dpF\"\r\n"
+    "    )\r\n"
+    ")\r\n"
+    "if not defined PROJ (\r\n"
+    "    echo [GAGAL] Folder proyek CCTV tidak ditemukan. Pindahkan file ini ke folder cctvv lalu klik ganda lagi.\r\n"
+    "    timeout /t 12 /nobreak >nul\r\n"
+    "    exit /b 1\r\n"
+    ")\r\n"
+    "if \"%PROJ:~-1%\"==\"\\\" set \"PROJ=%PROJ:~0,-1%\"\r\n"
+    "echo [1/4] Folder CCTV ditemukan: \"%PROJ%\"\r\n"
+    "cd /d \"%PROJ%\"\r\n"
+    "echo [2/4] Mengambil kode terbaru CCTV Satpam v10 dari GitHub...\r\n"
+    "git fetch origin\r\n"
+    "git checkout v10\r\n"
+    "if errorlevel 1 git checkout -b v10 origin/v10\r\n"
+    "git pull origin v10\r\n"
+    "echo [3/4] Memperbarui Auto-Start Windows ke v10...\r\n"
+    "powershell -NoProfile -ExecutionPolicy Bypass -Command \"$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Startup')+'\\CCTV Satpam.lnk'); $s.TargetPath='%PROJ%\\v10\\scripts\\run_v10.bat'; $s.WorkingDirectory='%PROJ%'; $s.WindowStyle=7; $s.Save()\" >nul 2>&1\r\n"
+    "echo [4/4] Menjalankan perpindahan aman ke v10 (auto-rollback 2 menit)...\r\n"
+    "call \"%PROJ%\\v10\\scripts\\switch_to_v10.bat\"\r\n"
+    "exit /b %errorlevel%\r\n"
+)
+
+
 @app.get("/update-v10.bat")
 def download_update_v10_bat():
     p = C.BASE_DIR / "UPDATE_KE_V10_KLIK_GANDA.bat"
-    if not p.is_file():
-        raise HTTPException(404, "File updater v10 belum tersedia.")
-    return FileResponse(p, filename="UPDATE_KE_V10_KLIK_GANDA.bat", media_type="application/octet-stream")
+    data = p.read_bytes() if p.is_file() else _UPDATE_V10_BAT.encode("utf-8")
+    return Response(
+        content=data,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": 'attachment; filename="UPDATE_KE_V10_KLIK_GANDA.bat"'},
+    )
 
 
 @app.get("/api/app-version")
