@@ -1,14 +1,14 @@
 @echo off
 setlocal EnableDelayedExpansion
-title UPDATE OTOMATIS KE CCTV SATPAM v10 (TANPA KEYBOARD)
+title UPDATE OTOMATIS KE CCTV SATPAM v10 (TANPA GIT & TANPA KEYBOARD)
 
 echo ==============================================================
-echo   UPDATE OTOMATIS KE CCTV SATPAM v10 (CUKUP KLIK GANDA!)
+echo   UPDATE OTOMATIS KE CCTV SATPAM v10 (TANPA GIT, CUKUP KLIK!)
 echo   Tidak perlu mengetik apa pun. Tunggu sampai selesai...
 echo ==============================================================
 echo.
 
-rem Cari folder proyek CCTV Satpam secara otomatis
+rem 1. Cari folder proyek CCTV Satpam secara otomatis
 set "PROJ="
 for %%D in (
     "%~dp0"
@@ -19,30 +19,36 @@ for %%D in (
 ) do (
     if not defined PROJ if exist "%%~D\run_all.bat" set "PROJ=%%~D"
 )
-
 if not defined PROJ (
-    echo [INFO] Mencari folder cctvv di profil Windows...
     for /f "delims=" %%F in ('where /r "%USERPROFILE%" run_all.bat 2^>nul') do (
         if not defined PROJ set "PROJ=%%~dpF"
     )
 )
-
 if not defined PROJ (
-    echo [GAGAL] Folder proyek CCTV ^(run_all.bat^) tidak ditemukan otomatis.
-    echo Pindahkan file ini ke dalam folder cctvv lalu klik ganda lagi.
+    echo [GAGAL] Folder proyek CCTV ^(run_all.bat^) tidak ditemukan.
     timeout /t 12 /nobreak >nul
     exit /b 1
 )
-
 if "%PROJ:~-1%"=="\" set "PROJ=%PROJ:~0,-1%"
 echo [1/4] Folder CCTV ditemukan: "%PROJ%"
 cd /d "%PROJ%"
 
-echo [2/4] Mengambil kode terbaru CCTV Satpam v10 dari GitHub...
-git fetch origin
-git checkout v10
-if errorlevel 1 git checkout -b v10 origin/v10
-git pull origin v10
+echo [2/4] Mengunduh kode terbaru CCTV Satpam v10 dari GitHub ^(tanpa git^)...
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; " ^
+  "$zip=Join-Path $env:TEMP 'cctv_v10_repo.zip'; $ext=Join-Path $env:TEMP 'cctv_v10_repo_ext'; " ^
+  "Invoke-WebRequest -Uri 'https://github.com/fr6382211-svg/cctv1211/archive/refs/heads/v10.zip' -OutFile $zip -UseBasicParsing; " ^
+  "if(Test-Path $ext){Remove-Item $ext -Recurse -Force}; Expand-Archive -Path $zip -DestinationPath $ext -Force; " ^
+  "$src=Get-ChildItem -Path $ext -Directory | Select-Object -First 1; " ^
+  "$v10src=Join-Path $src.FullName 'v10'; if(-not (Test-Path $v10src)){throw 'Folder v10 tidak ditemukan di ZIP'}; " ^
+  "$v10dst=Join-Path '%PROJ%' 'v10'; Copy-Item -Path $v10src -Destination '%PROJ%' -Recurse -Force; " ^
+  "Remove-Item $zip -Force -ErrorAction SilentlyContinue; Remove-Item $ext -Recurse -Force -ErrorAction SilentlyContinue; " ^
+  "Write-Host '      Kode v10 berhasil diperbarui! (.env, data, dan venv aman)'"
+if errorlevel 1 (
+    echo [GAGAL] Unduhan v10 dari GitHub gagal. Cek koneksi internet laptop lama.
+    timeout /t 12 /nobreak >nul
+    exit /b 1
+)
 
 echo [3/4] Memperbarui Auto-Start Windows ke v10...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Startup')+'\CCTV Satpam.lnk'); $s.TargetPath='%PROJ%\v10\scripts\run_v10.bat'; $s.WorkingDirectory='%PROJ%'; $s.WindowStyle=7; $s.Save()" >nul 2>&1

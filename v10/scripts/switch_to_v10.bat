@@ -17,7 +17,7 @@ if not exist "venv\Scripts\python.exe" (
 
 if not exist "go2rtc.exe" (
     echo [INFO] Mengunduh go2rtc.exe terlebih dahulu sebelum memutus sistem lama...
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "$zip=Join-Path $env:TEMP 'go2rtc_v10.zip'; $ext=Join-Path $env:TEMP 'go2rtc_v10_ext'; Invoke-WebRequest -Uri 'https://github.com/AlexxIT/go2rtc/releases/latest/download/go2rtc_win64.zip' -OutFile $zip -UseBasicParsing; if(Test-Path $ext){Remove-Item $ext -Recurse -Force}; Expand-Archive -Path $zip -DestinationPath $ext -Force; $exe=Get-ChildItem -Path $ext -Filter 'go2rtc.exe' -Recurse | Select-Object -First 1; Copy-Item $exe.FullName 'go2rtc.exe' -Force"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; try { $zip=Join-Path $env:TEMP 'go2rtc_v10.zip'; $ext=Join-Path $env:TEMP 'go2rtc_v10_ext'; Invoke-WebRequest -Uri 'https://github.com/AlexxIT/go2rtc/releases/latest/download/go2rtc_win64.zip' -OutFile $zip -UseBasicParsing; if(Test-Path $ext){Remove-Item $ext -Recurse -Force}; Expand-Archive -Path $zip -DestinationPath $ext -Force; $exe=Get-ChildItem -Path $ext -Filter 'go2rtc.exe' -Recurse | Select-Object -First 1; if($exe){ Copy-Item $exe.FullName 'go2rtc.exe' -Force; Write-Host '      go2rtc.exe OK!' } } catch { Write-Host '[PERINGATAN] go2rtc.exe gagal diunduh, v10 tetap berjalan pakai RTSP langsung.' }"
 )
 
 echo [1/3] Menghentikan proses sistem lama secara bersih...
