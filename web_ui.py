@@ -2933,7 +2933,15 @@ async function renderSettings(){
         <div class="fld"><label>Revisi Gemini API Key ${aiCfg.has_gemini_key?'(tersimpan)':''}</label><input id="ai-gem-key" type="password" placeholder="Kosongkan jika tidak ingin mengubah API Key Gemini"></div>
         <div class="row2">
           <div class="fld"><label>DeepSeek Base URL</label><input id="ai-ds-url" type="url" value="${esc(aiCfg.deepseek_base_url||'https://tokenai.lingkarmaya.id/v1')}"></div>
-          <div class="fld"><label>Model DeepSeek</label><input id="ai-ds-model" type="text" value="${esc(aiCfg.deepseek_model||'deepseek-hemat:fast')}"></div>
+          <div class="fld"><label>Model DeepSeek (5 Model Aktif + Auto-Failover)</label>
+            <select id="ai-ds-model">
+              <option value="deepseek-hemat:v4-flash" ${(aiCfg.deepseek_model||'deepseek-hemat:v4-flash')==='deepseek-hemat:v4-flash'?'selected':''}>deepseek-hemat:v4-flash (Terbaik · V4)</option>
+              <option value="deepseek-hemat:flash" ${aiCfg.deepseek_model==='deepseek-hemat:flash'?'selected':''}>deepseek-hemat:flash (Tercepat)</option>
+              <option value="deepseek-hemat" ${aiCfg.deepseek_model==='deepseek-hemat'?'selected':''}>deepseek-hemat (Standar)</option>
+              <option value="deepseek-hemat:fast" ${aiCfg.deepseek_model==='deepseek-hemat:fast'?'selected':''}>deepseek-hemat:fast (Ringan)</option>
+              <option value="deepseek-hemat:night" ${aiCfg.deepseek_model==='deepseek-hemat:night'?'selected':''}>deepseek-hemat:night (Mode Malam)</option>
+            </select>
+          </div>
         </div>
         <div class="row2">
           <div class="fld"><label>Revisi DeepSeek API Key #1 ${aiCfg.has_deepseek_key?'(tersimpan)':''}</label><input id="ai-ds-key" type="password" placeholder="API Key #1 (kosongkan jika tetap)"></div>

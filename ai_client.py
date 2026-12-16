@@ -12,6 +12,13 @@ _genai_client = {"key": "", "client": None}
 _deepseek_vision_blocked_until = 0.0
 _deepseek_rr_idx = 0
 _deepseek_key_cooldown: dict[str, float] = {}
+DEEPSEEK_MODEL_POOL = (
+    "deepseek-hemat:v4-flash",
+    "deepseek-hemat:flash",
+    "deepseek-hemat",
+    "deepseek-hemat:fast",
+    "deepseek-hemat:night",
+)
 
 VISION_SCHEMA = {
     "type": "object",
@@ -107,35 +114,48 @@ def _deepseek_post(payload: dict, timeout: float = 30.0, is_vision: bool = False
 
     now = time.time()
     active = [k for k in ordered if now >= _deepseek_key_cooldown.get(k, 0.0)] or ordered
-    for idx_k, key in enumerate(active):
-        req = urllib.request.Request(
-            f"{C.DEEPSEEK_BASE_URL}/chat/completions",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {key}",
-                "Content-Type": "application/json",
-                "User-Agent": "CCTVSatpam/8.0",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8", "ignore"))
-        except urllib.error.HTTPError as e:
-            err_txt = e.read().decode("utf-8", "ignore")[:180]
-            if is_vision and e.code in (400, 404, 422):
-                _deepseek_vision_blocked_until = time.time() + 3600.0
-                print(f"[ai] deepseek vision nonaktif 1 jam (HTTP {e.code}): {err_txt}", flush=True)
+    primary_model = str(payload.get("model") or C.DEEPSEEK_MODEL or "deepseek-hemat:v4-flash")
+    models_to_try = [primary_model]
+    if not api_key_override and not is_vision:
+        for m in DEEPSEEK_MODEL_POOL:
+            if m not in models_to_try:
+                models_to_try.append(m)
+
+    for model_name in models_to_try:
+        req_payload = dict(payload)
+        req_payload["model"] = model_name
+        if not model_name.endswith(":fast"):
+            req_payload.pop("thinking", None)
+        for idx_k, key in enumerate(active):
+            req = urllib.request.Request(
+                f"{C.DEEPSEEK_BASE_URL}/chat/completions",
+                data=json.dumps(req_payload).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {key}",
+                    "Content-Type": "application/json",
+                    "User-Agent": "CCTVSatpam/8.0",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return json.loads(resp.read().decode("utf-8", "ignore"))
+            except urllib.error.HTTPError as e:
+                err_txt = e.read().decode("utf-8", "ignore")[:180]
+                if is_vision and e.code in (400, 404, 422):
+                    _deepseek_vision_blocked_until = time.time() + 3600.0
+                    print(f"[ai] deepseek vision nonaktif 1 jam (HTTP {e.code}): {err_txt}", flush=True)
+                    return None
+                if e.code in (401, 402, 429, 500, 502, 503):
+                    if e.code in (401, 402, 429):
+                        _deepseek_key_cooldown[key] = time.time() + (120.0 if e.code == 429 else 300.0)
+                    print(f"[ai] deepseek {model_name} key #{idx_k + 1} gagal (HTTP {e.code}), failover: {err_txt}", flush=True)
+                    continue
+                print(f"[ai] deepseek HTTP {e.code}: {err_txt}", flush=True)
                 return None
-            if e.code in (401, 402, 429, 500, 502, 503):
-                _deepseek_key_cooldown[key] = time.time() + (120.0 if e.code == 429 else 300.0)
-                print(f"[ai] deepseek key #{idx_k + 1} gagal (HTTP {e.code}), failover ke key berikutnya: {err_txt}", flush=True)
+            except Exception as e:
+                print(f"[ai] deepseek {model_name} key #{idx_k + 1} error, failover: {e}", flush=True)
                 continue
-            print(f"[ai] deepseek HTTP {e.code}: {err_txt}", flush=True)
-            return None
-        except Exception as e:
-            print(f"[ai] deepseek key #{idx_k + 1} error, failover: {e}", flush=True)
-            continue
     return None
 
 
