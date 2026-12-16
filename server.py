@@ -20,6 +20,7 @@ from pydantic import BaseModel
 import ai_client
 import audit_log
 import automation
+import cam_healer
 import cam_net
 import cameras_cfg
 import config as C
@@ -416,17 +417,17 @@ def download_apk():
 def app_version():
     p = C.BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "8.0",
-        "version_code": 9,
+        "version": "9.0",
+        "version_code": 10,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(p.stat().st_size / 1024, 1) if p.is_file() else 0,
         "highlights": [
-            "Command Center Enterprise v8.0: Multi-Kamera Wall Grid (1x1 / 2x2) & Telemetri Server Real-Time",
-            "Enterprise Security Audit Trail (Log Audit SQLite + Ekspor CSV untuk seluruh aksi Admin)",
+            "AI Self-Healing CCTV v9.0: Otomatis berburu & memulihkan kamera offline bersama Wi-Fi LAN + DeepSeek AI",
+            "Multi-Key DeepSeek Load Balancer (2 API Key x 5 Model Auto-Failover, tanpa error Gemini 403)",
             "Google Drive Cloud-First: Upload SEMUA (rekaman 24 jam, klip, foto, database) + auto-hapus lokal + pemutar Drive",
-            "Backup Mirror Cloudflare R2 (10 GB Gratis) + Revisi & Tes Koneksi AI DeepSeek/Gemini di Atur",
-            "Patroli Putar Kamera Otomatis (PTZ) 21:00-05:00 & Hak Akses Ketat Admin/View-Only",
+            "Enterprise Command Center: NOC Telemetry, Audit Trail SQLite+CSV, Cloudflare R2 10 GB & Patroli PTZ 21:00-05:00",
+            "Hak Akses Ketat Admin/View-Only & Installer 1-Klik Otomatis",
         ],
     }
 
@@ -2624,3 +2625,33 @@ def audit_export_csv_ep(request: Request, user: dict = Depends(require_admin)):
                 _mark_tunnel_failed(tun)
     data = audit_log.export_csv(limit=500)
     return Response(content=data, media_type="text/csv; charset=utf-8", headers={"Content-Disposition": 'attachment; filename="cctv_audit_logs.csv"'})
+
+
+@app.get("/api/camera/healer")
+def camera_healer_status_ep(request: Request, user: dict = Depends(require_auth)):
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.get(f"{tun}/api/camera/healer", headers={"X-Bridge-Key": bkey}, timeout=8.0)
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:
+                _mark_tunnel_failed(tun)
+    return cam_healer.get_state()
+
+
+@app.post("/api/camera/heal-now")
+def camera_heal_now_ep(request: Request, user: dict = Depends(require_admin)):
+    audit_log.record(user.get("email", "admin"), user.get("role", "admin"), "camera_heal_now", "Pemicu pemburuan & pemulihan Wi-Fi + DeepSeek AI")
+    if C.IS_VERCEL:
+        tun, bkey = _tunnel_bridge_ready(request)
+        if tun:
+            try:
+                r = httpx.post(f"{tun}/api/camera/heal-now", headers={"X-Bridge-Key": bkey}, timeout=40.0)
+                if r.status_code == 200:
+                    return r.json()
+            except Exception:
+                _mark_tunnel_failed(tun)
+        return {"ok": False, "message": "Pemulihan Wi-Fi membutuhkan PC server rumah yang sedang aktif."}
+    return cam_healer.heal_camera_now(reason="manual_admin")

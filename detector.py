@@ -15,6 +15,7 @@ import cv2
 import ai_client
 import ai_vision as ai
 import automation
+import cam_healer
 import cam_net
 import cameras_cfg
 import config as C
@@ -837,9 +838,14 @@ def main():
         with _lock:
             return (time.time() - float(S.get("person_time") or 0.0)) < 15.0
 
+    def _is_stream_online() -> bool:
+        with _lock:
+            return (time.time() - float(S.get("last_frame") or 0.0)) < 20.0
+
     threading.Thread(target=automation.daily_report_loop, args=(supa,), daemon=True).start()
     threading.Thread(target=automation.ptz_patrol_loop, args=(_is_person_active,), daemon=True).start()
     threading.Thread(target=gdrive_backup.gdrive_sync_loop, daemon=True).start()
+    threading.Thread(target=cam_healer.healer_loop, args=(_is_stream_online,), daemon=True).start()
     threading.Thread(target=tg_bot.poll_forever, args=(_current_full_frame,), daemon=True).start()
     threading.Thread(target=watchdog, daemon=True).start()
 

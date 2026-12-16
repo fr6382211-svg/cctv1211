@@ -2959,7 +2959,12 @@ async function renderSettings(){
         <p class="hint">Pantau kesehatan server skala besar (uptime, kamera aktif, sync Google Drive, R2 10 GB) serta riwayat audit seluruh aksi Admin.</p>
         <div id="noc-metrics-box" class="diag-box ok" style="margin-bottom:10px">
           <i class="sdot ok"></i>
-          <span>Memuat telemetri server Enterprise v8.0...</span>
+          <span>Memuat telemetri server Enterprise v9.0...</span>
+        </div>
+        <div style="margin-bottom:10px;padding:10px 12px;border-radius:12px;background:var(--surf);border:1px solid var(--line)">
+          <div style="font-size:13px;font-weight:700;margin-bottom:4px">AI Self-Healing CCTV &amp; Wi-Fi Hunter (DeepSeek)</div>
+          <div id="heal-status-txt" class="hint" style="margin-bottom:8px">Otomatis memindai perangkat Wi-Fi (ARP + LAN) dan berkonsultasi dengan DeepSeek AI jika kamera tidak merespons.</div>
+          <button class="btn ok" type="button" id="btn-heal-now" style="width:100%">Cari &amp; Pulihkan Kamera Sekarang (Wi-Fi + DeepSeek AI)</button>
         </div>
         <div class="actions" style="gap:8px;flex-wrap:wrap">
           <button class="btn pri" type="button" id="aud-load" style="flex:1">Muat Log Audit Keamanan</button>
@@ -3340,8 +3345,27 @@ async function renderSettings(){
     b.disabled=false;b.textContent='Tes Koneksi AI';
   };
 
-  // Wire Enterprise NOC Metrics & Audit Trail
+  // Wire Enterprise NOC Metrics, AI Self-Healing Wi-Fi Hunter & Audit Trail
   if($('aud-csv'))$('aud-csv').href=mediaUrl('/api/audit/export.csv');
+  apiFetch('/api/camera/healer').then(r=>r.json()).then(h=>{
+    const el=$('heal-status-txt');
+    if(!el||!h)return;
+    const diag=h.deepseek_diagnosis?` · DeepSeek: ${h.deepseek_diagnosis}`:'';
+    el.textContent=`Status: ${h.status||'idle'} · Percobaan: ${h.attempts||0} · Dipulihkan: ${h.recovered_count||0} · Perangkat Wi-Fi: ${h.wifi_neighbors||0}${diag}`;
+  }).catch(()=>{});
+  if($('btn-heal-now'))$('btn-heal-now').onclick=async()=>{
+    haptic(15);const b=$('btn-heal-now');const el=$('heal-status-txt');
+    b.disabled=true;b.textContent='Memindai Wi-Fi & Berkonsultasi DeepSeek AI...';
+    if(el)el.textContent='Sedang memindai jaringan Wi-Fi (ARP + LAN /24) dan meminta analisis DeepSeek AI...';
+    try{
+      const r=await apiFetch('/api/camera/heal-now',{method:'POST'});
+      const d=await r.json();
+      const steps=(d.action_steps||[]).length?' | Saran: '+d.action_steps.join('; '):'';
+      if(el)el.textContent=(d.message||'Selesai')+steps;
+      toast(d.message||(d.ok?'Kamera berhasil dipulihkan!':'Kamera belum merespons — lihat saran DeepSeek AI'),!d.ok);
+    }catch(e){if(e.message!=='auth')toast('Gagal menjalankan pemulihan kamera',true)}
+    b.disabled=false;b.textContent='Cari & Pulihkan Kamera Sekarang (Wi-Fi + DeepSeek AI)';
+  };
   apiFetch('/api/system/metrics').then(r=>r.json()).then(m=>{
     const box=$('noc-metrics-box');
     if(!box||!m||!m.ok)return;
