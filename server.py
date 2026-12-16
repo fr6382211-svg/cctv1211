@@ -273,7 +273,7 @@ class AIConfigReq(BaseModel):
     ai_provider: str = "auto"
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://tokenai.lingkarmaya.id/v1"
-    deepseek_model: str = "deepseek-hemat:fast"
+    deepseek_model: str = "deepseek-hemat:v4-flash"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
 

@@ -172,7 +172,7 @@ def reload_settings():
     DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip()
     DEEPSEEK_BASE_URL = (os.getenv("DEEPSEEK_BASE_URL", "https://tokenai.lingkarmaya.id/v1").strip().rstrip("/")
                          or "https://tokenai.lingkarmaya.id/v1")
-    DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-hemat:fast").strip() or "deepseek-hemat:fast"
+    DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-hemat:v4-flash").strip() or "deepseek-hemat:v4-flash"
     prov = os.getenv("AI_PROVIDER", "deepseek" if DEEPSEEK_API_KEY else "auto").strip().lower()
     AI_PROVIDER = prov if prov in ("auto", "deepseek", "gemini", "off") else "deepseek"
 
