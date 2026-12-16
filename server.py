@@ -413,6 +413,22 @@ def download_apk():
     )
 
 
+@app.get("/CCTV-Satpam-v10.apk")
+def download_apk_v10():
+    p = C.BASE_DIR / "CCTV-Satpam-v10.apk"
+    if not p.is_file():
+        raise HTTPException(404, "File APK v10 belum tersedia.")
+    return FileResponse(p, filename="CCTV-Satpam-v10.apk", media_type="application/vnd.android.package-archive")
+
+
+@app.get("/update-v10.bat")
+def download_update_v10_bat():
+    p = C.BASE_DIR / "UPDATE_KE_V10_KLIK_GANDA.bat"
+    if not p.is_file():
+        raise HTTPException(404, "File updater v10 belum tersedia.")
+    return FileResponse(p, filename="UPDATE_KE_V10_KLIK_GANDA.bat", media_type="application/octet-stream")
+
+
 @app.get("/api/app-version")
 def app_version():
     p = C.BASE_DIR / "CCTV-Satpam.apk"
