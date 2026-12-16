@@ -112,36 +112,30 @@ def _deepseek_post(payload: dict, timeout: float = 30.0, is_vision: bool = False
         return None
 
 
-def analyze_with_deepseek(jpg_bytes: bytes, context_note: str) -> dict | None:
-    """Analisis foto kejadian CCTV menggunakan DeepSeek Vision (endpoint OpenAI-compatible)."""
-    if not (C.has_deepseek() and jpg_bytes):
+def analyze_context_with_deepseek(context_note: str) -> dict | None:
+    """Analisis kejadian CCTV 100% via DeepSeek Teks berbasis telemetri YOLO/detektor lokal
+    (dipakai otomatis saat model DeepSeek adalah text-only seperti deepseek-hemat:fast)."""
+    if not C.has_deepseek():
         return None
-    b64 = base64.b64encode(jpg_bytes).decode("utf-8")
     prompt = (
-        "Anda adalah asisten keamanan CCTV rumah di Indonesia. Analisis gambar CCTV ini secara singkat dan objektif dalam bahasa Indonesia. "
-        f"Konteks detektor lokal: {context_note}. "
-        "Jika ada motor/mobil, sebutkan merek & modelnya (mis. Honda Vario, Toyota Avanza) pada vehicle_desc, dan tulis plat nomor persis di plate_number (atau '-' jika buram/tidak terlihat, JANGAN mengarang). "
-        "Jika wajah tidak jelas/buram/mode malam IR, tulis 'Tidak jelas' pada age_range. "
-        'Balas HANYA JSON valid dengan kunci: "summary" (1-2 kalimat), "clothing_desc" (warna/jenis pakaian atau "-"), '
-        '"vehicle_desc" (jenis/merek/model/warna kendaraan atau "-"), "plate_number" (plat nomor atau "-"), '
-        '"age_range" (perkiraan usia atau "Tidak jelas"), "risk_level" ("normal" / "waspada" / "mencurigakan").'
+        "Anda adalah asisten keamanan CCTV rumah di Indonesia. Berdasarkan data deteksi lokal berikut, "
+        "buat ringkasan keamanan singkat, objektif, dan jelas dalam bahasa Indonesia.\n"
+        f"Data detektor lokal: {context_note or 'Aktivitas terdeteksi di kamera CCTV'}.\n"
+        'Balas HANYA JSON valid dengan kunci: "summary" (1-2 kalimat ringkasan kejadian & saran singkat), '
+        '"clothing_desc" ("-" jika tidak ada data visual), "vehicle_desc" (jenis kendaraan jika disebut di data atau "-"), '
+        '"plate_number" ("-"), "age_range" ("Tidak jelas"), '
+        '"risk_level" ("mencurigakan" jika ada kata mencurigakan/zona terlarang/malam, "waspada" jika orang/kendaraan tak dikenal, atau "normal").'
     )
     is_fast = C.DEEPSEEK_MODEL.endswith(":fast")
     payload = {
         "model": C.DEEPSEEK_MODEL,
-        "max_tokens": 380 if is_fast else 750,
+        "max_tokens": 280 if is_fast else 500,
         "response_format": {"type": "json_object"},
-        "messages": [{
-            "role": "user",
-            "content": [
-                {"type": "text", "text": prompt},
-                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "high"}},
-            ],
-        }],
+        "messages": [{"role": "user", "content": prompt}],
     }
     if is_fast:
         payload["thinking"] = {"type": "disabled"}
-    body = _deepseek_post(payload, timeout=30.0, is_vision=True)
+    body = _deepseek_post(payload, timeout=20.0, is_vision=False)
     if not body:
         return None
     msg = (body.get("choices") or [{}])[0].get("message") or {}
@@ -150,6 +144,47 @@ def analyze_with_deepseek(jpg_bytes: bytes, context_note: str) -> dict | None:
         res["plate_number"] = normalize_plate(res.get("plate_number", "")) or "-"
         res["provider"] = f"DeepSeek ({C.DEEPSEEK_MODEL})"
     return res
+
+
+def analyze_with_deepseek(jpg_bytes: bytes, context_note: str) -> dict | None:
+    """Analisis foto kejadian CCTV menggunakan DeepSeek (Vision bila didukung, otomatis fallback ke DeepSeek Teks)."""
+    if not C.has_deepseek():
+        return None
+    if jpg_bytes and time.time() >= _deepseek_vision_blocked_until:
+        b64 = base64.b64encode(jpg_bytes).decode("utf-8")
+        prompt = (
+            "Anda adalah asisten keamanan CCTV rumah di Indonesia. Analisis gambar CCTV ini secara singkat dan objektif dalam bahasa Indonesia. "
+            f"Konteks detektor lokal: {context_note}. "
+            "Jika ada motor/mobil, sebutkan merek & modelnya (mis. Honda Vario, Toyota Avanza) pada vehicle_desc, dan tulis plat nomor persis di plate_number (atau '-' jika buram/tidak terlihat, JANGAN mengarang). "
+            "Jika wajah tidak jelas/buram/mode malam IR, tulis 'Tidak jelas' pada age_range. "
+            'Balas HANYA JSON valid dengan kunci: "summary" (1-2 kalimat), "clothing_desc" (warna/jenis pakaian atau "-"), '
+            '"vehicle_desc" (jenis/merek/model/warna kendaraan atau "-"), "plate_number" (plat nomor atau "-"), '
+            '"age_range" (perkiraan usia atau "Tidak jelas"), "risk_level" ("normal" / "waspada" / "mencurigakan").'
+        )
+        is_fast = C.DEEPSEEK_MODEL.endswith(":fast")
+        payload = {
+            "model": C.DEEPSEEK_MODEL,
+            "max_tokens": 380 if is_fast else 750,
+            "response_format": {"type": "json_object"},
+            "messages": [{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}", "detail": "high"}},
+                ],
+            }],
+        }
+        if is_fast:
+            payload["thinking"] = {"type": "disabled"}
+        body = _deepseek_post(payload, timeout=30.0, is_vision=True)
+        if body:
+            msg = (body.get("choices") or [{}])[0].get("message") or {}
+            res = parse_json_reply(msg.get("content") or "")
+            if res:
+                res["plate_number"] = normalize_plate(res.get("plate_number", "")) or "-"
+                res["provider"] = f"DeepSeek ({C.DEEPSEEK_MODEL})"
+                return res
+    return analyze_context_with_deepseek(context_note)
 
 
 def analyze_with_gemini(jpg_bytes: bytes, context_note: str) -> dict | None:

@@ -169,12 +169,12 @@ def reload_settings():
     GEMINI_COOLDOWN = max(5.0, _f("GEMINI_COOLDOWN", 45))
 
     global AI_PROVIDER, DEEPSEEK_API_KEY, DEEPSEEK_BASE_URL, DEEPSEEK_MODEL
-    prov = os.getenv("AI_PROVIDER", "auto").strip().lower()
-    AI_PROVIDER = prov if prov in ("auto", "deepseek", "gemini", "off") else "auto"
     DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip()
     DEEPSEEK_BASE_URL = (os.getenv("DEEPSEEK_BASE_URL", "https://tokenai.lingkarmaya.id/v1").strip().rstrip("/")
                          or "https://tokenai.lingkarmaya.id/v1")
     DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-hemat:fast").strip() or "deepseek-hemat:fast"
+    prov = os.getenv("AI_PROVIDER", "deepseek" if DEEPSEEK_API_KEY else "auto").strip().lower()
+    AI_PROVIDER = prov if prov in ("auto", "deepseek", "gemini", "off") else "deepseek"
 
     global ENABLE_TUNNEL, CLOUDFLARE_TUNNEL_TOKEN, PUBLIC_TUNNEL_URL, INSTANT_ALARM, RTSP_TRANSPORT
     ENABLE_TUNNEL = os.getenv("ENABLE_TUNNEL", "1").strip().lower() not in ("0", "false", "off")
