@@ -5,7 +5,8 @@
     RefreshCw, Sparkles, Wifi, Play, Download, Server, AlertTriangle
   } from 'lucide-svelte';
   import {
-    apiFetch, clearSession, getApiBase, getToken, mediaUrl, saveSession, setApiBase
+    apiFetch, clearSession, getApiBase, getLanUrl, getRemoteUrl, getToken,
+    mediaUrl, saveDualUrls, saveSession, setActiveApiBase
   } from './lib/api';
 
   type Tab = 'live' | 'events' | 'drive' | 'plates' | 'settings';
@@ -16,12 +17,15 @@
   let tab = $state<Tab>('live');
   let toastMsg = $state('');
   let toastErr = $state(false);
+  let offlineMode = $state(false);
 
-  // Login form
+  // Login form (100% Bebas Vercel: Direct LAN + Direct Tunnel/Tailscale)
   let loginEmail = $state('cctv@fathur.id');
   let loginPass = $state('');
-  let serverUrl = $state(getApiBase() || 'https://cctv1211.vercel.app');
+  let lanUrl = $state(getLanUrl());
+  let remoteUrl = $state(getRemoteUrl());
   let loginBusy = $state(false);
+  let scanBusy = $state(false);
 
   // Live & telemetry
   let status = $state<any>(null);
@@ -58,20 +62,47 @@
     setTimeout(() => { if (toastMsg === msg) toastMsg = ''; }, 3500);
   }
 
+  async function scanLan() {
+    scanBusy = true;
+    try {
+      const raw = window.AndroidBridge?.scanLanServers?.();
+      if (raw) {
+        const list = JSON.parse(raw) as string[];
+        if (list.length > 0) {
+          lanUrl = list[0];
+          saveDualUrls(lanUrl, remoteUrl);
+          toast(`Server CCTV ditemukan di Wi-Fi: ${lanUrl}`);
+          scanBusy = false;
+          return;
+        }
+      }
+      toast('Tidak ada server baru terdeteksi — pastikan satu Wi-Fi dengan PC server', true);
+    } catch {
+      toast('Pindai Wi-Fi otomatis tersedia di APK Android', true);
+    }
+    scanBusy = false;
+  }
+
   async function doLogin(e: Event) {
     e.preventDefault();
     loginBusy = true;
-    setApiBase(serverUrl);
-    try {
-      const r = await fetch(`${getApiBase()}/api/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: loginEmail.trim(), password: loginPass }),
-      });
-      const d = await r.json();
-      if (!r.ok) {
-        toast(d.detail || 'Email atau password salah', true);
-      } else {
+    saveDualUrls(lanUrl, remoteUrl);
+    const candidates = [lanUrl.trim().replace(/\/+$/, ''), remoteUrl.trim().replace(/\/+$/, '')].filter(Boolean);
+    let loggedIn = false;
+    let lastErr = 'Tidak dapat terhubung ke server LAN/Tunnel';
+    for (const base of candidates) {
+      try {
+        const r = await fetch(`${base}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: loginEmail.trim(), password: loginPass }),
+        });
+        const d = await r.json();
+        if (!r.ok) {
+          lastErr = d.detail || 'Email atau password salah';
+          break;
+        }
+        setActiveApiBase(base);
         saveSession({
           access_token: d.access_token,
           refresh_token: d.refresh_token || '',
@@ -81,13 +112,17 @@
         email = d.email;
         role = d.role === 'admin' ? 'admin' : 'viewer';
         authed = true;
+        offlineMode = false;
         loginPass = '';
+        loggedIn = true;
         await refreshAll();
         startWebRTC();
+        break;
+      } catch {
+        continue;
       }
-    } catch {
-      toast('Tidak dapat terhubung ke server', true);
     }
+    if (!loggedIn) toast(lastErr, true);
     loginBusy = false;
   }
 
@@ -271,23 +306,28 @@
 
       <div class="space-y-4">
         <div>
-          <label class="block text-xs font-semibold text-slate-300 mb-1">Server (Cloud Vercel / LAN Rumah)</label>
-          <input bind:value={serverUrl} type="url" class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2.5 text-sm focus:border-emerald-500 outline-none" placeholder="https://cctv1211.vercel.app" />
-          <div class="flex gap-2 mt-1.5">
-            <button type="button" onclick={() => serverUrl = 'https://cctv1211.vercel.app'} class="text-[11px] px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-slate-300">Cloud Vercel</button>
-            <button type="button" onclick={() => serverUrl = 'http://192.168.1.11:8000'} class="text-[11px] px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-slate-300">LAN 192.168.1.11</button>
+          <label for="inp-lan" class="block text-xs font-semibold text-slate-300 mb-1">Server Wi-Fi Rumah (Direct LAN · Tanpa Vercel)</label>
+          <div class="flex gap-2">
+            <input id="inp-lan" bind:value={lanUrl} type="url" class="flex-1 rounded-xl bg-slate-950 border border-white/10 px-3 py-2.5 text-sm focus:border-emerald-500 outline-none" placeholder="http://192.168.1.11:8000" />
+            <button type="button" disabled={scanBusy} onclick={scanLan} class="px-3 rounded-xl bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 text-xs font-bold hover:bg-emerald-500/30">
+              {scanBusy ? '...' : 'Pindai Wi-Fi'}
+            </button>
           </div>
         </div>
         <div>
-          <label class="block text-xs font-semibold text-slate-300 mb-1">Email</label>
-          <input bind:value={loginEmail} type="email" required class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2.5 text-sm focus:border-emerald-500 outline-none" />
+          <label for="inp-rem" class="block text-xs font-semibold text-slate-300 mb-1">Server Luar Rumah (Cloudflare Tunnel / Tailscale · Opsional)</label>
+          <input id="inp-rem" bind:value={remoteUrl} type="url" class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2.5 text-sm focus:border-emerald-500 outline-none" placeholder="https://xxxx.trycloudflare.com" />
         </div>
         <div>
-          <label class="block text-xs font-semibold text-slate-300 mb-1">Password</label>
-          <input bind:value={loginPass} type="password" required class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2.5 text-sm focus:border-emerald-500 outline-none" />
+          <label for="inp-em" class="block text-xs font-semibold text-slate-300 mb-1">Email</label>
+          <input id="inp-em" bind:value={loginEmail} type="email" required class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2.5 text-sm focus:border-emerald-500 outline-none" />
+        </div>
+        <div>
+          <label for="inp-pw" class="block text-xs font-semibold text-slate-300 mb-1">Password</label>
+          <input id="inp-pw" bind:value={loginPass} type="password" required class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2.5 text-sm focus:border-emerald-500 outline-none" />
         </div>
         <button disabled={loginBusy} class="w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold py-2.5 text-sm transition disabled:opacity-50">
-          {loginBusy ? 'Memverifikasi...' : 'Masuk Dashboard'}
+          {loginBusy ? 'Menyambungkan...' : 'Masuk Standalone'}
         </button>
       </div>
     </form>

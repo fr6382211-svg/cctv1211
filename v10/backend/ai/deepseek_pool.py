@@ -151,7 +151,8 @@ def chat(
                         body_dict = json.loads(resp.read().decode("utf-8", "ignore"))
 
                 if code == 200 and isinstance(body_dict, dict):
-                    txt = (((body_dict.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+                    msg_obj = ((body_dict.get("choices") or [{}])[0].get("message") or {})
+                    txt = (msg_obj.get("content") or msg_obj.get("reasoning_content") or "").strip()
                     if txt:
                         lat = round((time.time() - t0) * 1000.0, 1)
                         with _lock:
@@ -227,8 +228,8 @@ def test_all_keys(http_post_fn=None) -> dict:
     for idx, k in enumerate(keys, 1):
         ok, txt, mod = chat(
             [{"role": "user", "content": "Balas OK saja."}],
-            max_tokens=16,
-            timeout=10.0,
+            max_tokens=64,
+            timeout=12.0,
             api_key_override=k,
             model_override=cfg.DEEPSEEK_MODEL,
             http_post_fn=http_post_fn,

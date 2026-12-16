@@ -9,11 +9,18 @@ declare global {
   interface Window {
     AndroidBridge?: {
       getApiBase?: () => string;
+      getLanUrl?: () => string;
+      getRemoteUrl?: () => string;
+      setDualUrls?: (lanUrl: string, remoteUrl: string) => void;
+      scanLanServers?: () => string;
       getAuthToken?: () => string;
       getRefreshToken?: () => string;
       setAuthSession?: (token: string, refresh: string, email: string, role: string) => void;
       clearAuthSession?: () => void;
       openServerSettings?: () => void;
+      playAlarmSound?: () => void;
+      enterPiP?: () => void;
+      getAppInfo?: () => string;
     };
   }
 }
@@ -22,6 +29,35 @@ export const IS_STANDALONE =
   typeof window !== 'undefined' &&
   (location.hostname === 'app.cctvsatpam.local' || !!window.AndroidBridge);
 
+export const DEFAULT_LAN_URL = 'http://192.168.1.11:8000';
+
+export function getLanUrl(): string {
+  try {
+    const u = window.AndroidBridge?.getLanUrl?.();
+    if (u) return u.replace(/\/+$/, '');
+  } catch {}
+  return (localStorage.getItem('cctv_v10_lan_url') || DEFAULT_LAN_URL).replace(/\/+$/, '');
+}
+
+export function getRemoteUrl(): string {
+  try {
+    const u = window.AndroidBridge?.getRemoteUrl?.();
+    if (u) return u.replace(/\/+$/, '');
+  } catch {}
+  return (localStorage.getItem('cctv_v10_remote_url') || '').replace(/\/+$/, '');
+}
+
+export function saveDualUrls(lanUrl: string, remoteUrl: string) {
+  const lan = lanUrl.trim().replace(/\/+$/, '') || DEFAULT_LAN_URL;
+  const rem = remoteUrl.trim().replace(/\/+$/, '');
+  localStorage.setItem('cctv_v10_lan_url', lan);
+  localStorage.setItem('cctv_v10_remote_url', rem);
+  localStorage.setItem('cctv_v10_api_base', lan);
+  try {
+    window.AndroidBridge?.setDualUrls?.(lan, rem);
+  } catch {}
+}
+
 export function getApiBase(): string {
   try {
     const b = window.AndroidBridge?.getApiBase?.();
@@ -29,13 +65,12 @@ export function getApiBase(): string {
   } catch {}
   const saved = localStorage.getItem('cctv_v10_api_base') || '';
   if (saved) return saved.replace(/\/+$/, '');
-  return IS_STANDALONE ? 'https://cctv1211.vercel.app' : '';
+  return IS_STANDALONE ? getLanUrl() : '';
 }
 
-export function setApiBase(url: string) {
+export function setActiveApiBase(url: string) {
   const clean = url.trim().replace(/\/+$/, '');
   if (clean) localStorage.setItem('cctv_v10_api_base', clean);
-  else localStorage.removeItem('cctv_v10_api_base');
 }
 
 export function getToken(): string {
@@ -81,20 +116,46 @@ export function mediaUrl(path: string): string {
   return `${base}${path}${tok ? `${sep}access_token=${encodeURIComponent(tok)}` : ''}`;
 }
 
+async function _fetchWithTimeout(url: string, init: RequestInit, ms = 6000): Promise<Response> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/** Smart Dual-Link Fetch: coba server aktif (LAN); jika gagal & ada Direct Remote (Tunnel/Tailscale), otomatis failover! */
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
-  const base = getApiBase();
+  let base = getApiBase();
   const tok = getToken();
   const headers = new Headers(init.headers || {});
   if (tok && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${tok}`);
   }
-  let res = await fetch(`${base}${path}`, { ...init, headers, credentials: IS_STANDALONE ? 'omit' : 'include' });
+  const opts: RequestInit = { ...init, headers, credentials: IS_STANDALONE ? 'omit' : 'include' };
+
+  let res: Response;
+  try {
+    res = await _fetchWithTimeout(`${base}${path}`, opts, IS_STANDALONE ? 4500 : 10000);
+  } catch (err) {
+    const alt = base === getLanUrl() ? getRemoteUrl() : getLanUrl();
+    if (IS_STANDALONE && alt && alt !== base) {
+      res = await _fetchWithTimeout(`${alt}${path}`, opts, 8000);
+      setActiveApiBase(alt);
+      base = alt;
+    } else {
+      throw err;
+    }
+  }
+
   if (res.status === 401 && getRefreshToken()) {
-    const rr = await fetch(`${base}/api/auth/refresh`, {
+    const rr = await _fetchWithTimeout(`${base}/api/auth/refresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refresh_token: getRefreshToken() }),
-    });
+    }, 6000);
     if (rr.ok) {
       const d = await rr.json();
       saveSession({
@@ -104,7 +165,7 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
         role: d.role === 'admin' ? 'admin' : 'viewer',
       });
       headers.set('Authorization', `Bearer ${d.access_token}`);
-      res = await fetch(`${base}${path}`, { ...init, headers, credentials: IS_STANDALONE ? 'omit' : 'include' });
+      res = await _fetchWithTimeout(`${base}${path}`, { ...opts, headers }, 8000);
     }
   }
   return res;
