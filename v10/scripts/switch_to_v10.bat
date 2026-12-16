@@ -11,7 +11,7 @@ echo ============================================================
 
 if not exist "venv\Scripts\python.exe" (
     echo [BATAL] venv\Scripts\python.exe tidak ditemukan. Sistem lama tidak disentuh.
-    pause
+    timeout /t 8 /nobreak >nul
     exit /b 1
 )
 
@@ -43,7 +43,7 @@ for /L %%I in (1,1,40) do (
 if "!OK!"=="1" (
     echo.
     echo [SUKSES] CCTV Satpam v10 AKTIF dan sehat di http://127.0.0.1:8000 !
-    pause
+    timeout /t 6 /nobreak >nul
     exit /b 0
 )
 
@@ -52,5 +52,5 @@ echo [ROLLBACK] v10 gagal merespons dalam 2 menit! Menyalakan kembali sistem lam
 powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'v10\.backend|go2rtc' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 start "CCTV Satpam (Rollback)" "%cd%\run_all.bat"
 echo Sistem lama sudah dinyalakan kembali.
-pause
+timeout /t 8 /nobreak >nul
 exit /b 1
