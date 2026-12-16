@@ -5,6 +5,7 @@ Perekam 24 jam, Detektor YOLO, dan Live View WebRTC semuanya menarik video dari
 tidak pernah kehabisan slot RTSP dan tidak putus-sambung."""
 from __future__ import annotations
 
+import io
 import json
 import pathlib
 import shutil
@@ -14,6 +15,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+import zipfile
 from ..settings import BASE_DIR, cfg
 
 
@@ -31,6 +33,27 @@ class VideoHub:
         for p in (BASE_DIR / "go2rtc.exe", BASE_DIR / "go2rtc", cfg.DATA_DIR / "go2rtc.exe"):
             if p.is_file():
                 return str(p)
+        return ""
+
+    def ensure_binary(self) -> str:
+        """Unduh go2rtc.exe otomatis lewat Python (tanpa PowerShell) jika belum ada."""
+        exe = self.find_binary()
+        if exe:
+            return exe
+        try:
+            url = "https://github.com/AlexxIT/go2rtc/releases/latest/download/go2rtc_win64.zip"
+            req = urllib.request.Request(url, headers={"User-Agent": "CCTVSatpam-v10"})
+            with urllib.request.urlopen(req, timeout=30.0) as r:
+                raw = r.read()
+            with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                exe_names = [n for n in zf.namelist() if n.lower().endswith(".exe")]
+                if exe_names:
+                    dst = BASE_DIR / "go2rtc.exe"
+                    dst.write_bytes(zf.read(exe_names[0]))
+                    print("[v10] go2rtc.exe berhasil diunduh otomatis!", flush=True)
+                    return str(dst)
+        except Exception as e:
+            print(f"[v10] go2rtc auto-download dilewati: {e}", flush=True)
         return ""
 
     def local_rtsp_url(self) -> str:
@@ -76,7 +99,7 @@ class VideoHub:
 
     def start(self, source_rtsp: str = "") -> bool:
         with self._lock:
-            exe = self.find_binary()
+            exe = self.ensure_binary()
             yml = self.write_config(source_rtsp or cfg.RTSP_URL)
             if not exe:
                 return False

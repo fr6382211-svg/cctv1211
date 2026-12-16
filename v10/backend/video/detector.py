@@ -116,14 +116,21 @@ class DetectorEngine:
 
     def _loop(self):
         try:
+            os.environ["OPENCV_LOG_LEVEL"] = "SILENT"
+            import socket
+            import urllib.parse
             import cv2
+            try:
+                cv2.setLogLevel(0)
+            except Exception:
+                pass
             from ultralytics import YOLO
         except Exception as e:
             self.last_error = f"Dependensi detektor lokal belum terpasang: {e}"
             return
 
         model = YOLO("yolov8n.pt")
-        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;8000000|rw_timeout;10000000"
+        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;5000000|rw_timeout;8000000"
         last_det = 0.0
         last_event_ts = 0.0
         prev_t = 0.0
@@ -134,6 +141,15 @@ class DetectorEngine:
                 self.online = False
                 self._stop.wait(4.0)
                 continue
+            u = urllib.parse.urlsplit(src)
+            if u.hostname:
+                try:
+                    with socket.create_connection((u.hostname, u.port or 554), timeout=1.8):
+                        pass
+                except OSError:
+                    self.online = False
+                    self._stop.wait(4.0)
+                    continue
             cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
             if not cap.isOpened():
                 cap.release()

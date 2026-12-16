@@ -119,9 +119,10 @@ def chat(
     attempts = 0
 
     for model_name in active_models:
+        eff_tokens = max(max_tokens, 600) if not model_name.endswith(":fast") else max_tokens
         payload: dict = {
             "model": model_name,
-            "max_tokens": max_tokens,
+            "max_tokens": eff_tokens,
             "messages": messages,
         }
         if json_mode:

@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import pathlib
 import shutil
+import socket
 import subprocess
 import threading
 import time
+import urllib.parse
 from ..settings import cfg
 from .hub import hub
 
@@ -86,6 +88,16 @@ class Recorder24h:
                 self.last_error = "FFmpeg atau sumber RTSP belum tersedia"
                 self._stop.wait(5.0)
                 continue
+            u = urllib.parse.urlsplit(src)
+            if u.hostname:
+                try:
+                    with socket.create_connection((u.hostname, u.port or 554), timeout=1.8):
+                        pass
+                except OSError as e:
+                    self.running = False
+                    self.last_error = f"Menunggu kamera/hub RTSP ({e})"
+                    self._stop.wait(5.0)
+                    continue
             try:
                 cmd = self.build_cmd(src)
                 self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="ignore")
