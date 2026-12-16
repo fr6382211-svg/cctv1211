@@ -98,6 +98,11 @@ class Recorder24h:
                     self.last_error = f"Menunggu kamera/hub RTSP ({e})"
                     self._stop.wait(5.0)
                     continue
+                if u.hostname == "127.0.0.1" and not hub.upstream_reachable(timeout=1.5):
+                    self.running = False
+                    self.last_error = "Menunggu port RTSP kamera fisik terbuka"
+                    self._stop.wait(5.0)
+                    continue
             try:
                 cmd = self.build_cmd(src)
                 self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="ignore")

@@ -70,6 +70,20 @@ class VideoHub:
         except OSError:
             return False
 
+    def upstream_reachable(self, timeout: float = 1.5) -> bool:
+        """Cek apakah kamera RTSP upstream (fisik) benar-benar membuka port RTSP."""
+        src = (self._source_url or cfg.RTSP_URL or "").strip()
+        if not src:
+            return False
+        u = urllib.parse.urlsplit(src)
+        if (u.scheme or "").lower() != "rtsp" or not u.hostname:
+            return True
+        try:
+            with socket.create_connection((u.hostname, u.port or 554), timeout=timeout):
+                return True
+        except OSError:
+            return False
+
     def write_config(self, source_rtsp: str) -> pathlib.Path:
         cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
         yml_path = cfg.DATA_DIR / "go2rtc_v10.yaml"
@@ -86,10 +100,7 @@ class VideoHub:
             "streams:",
         ]
         if src:
-            # Gunakan #rtsp_transport=tcp bila diminta agar tidak banyak frame korup
             src_cfg = src
-            if cfg.RTSP_TRANSPORT == "tcp" and "#" not in src_cfg and src_cfg.lower().startswith("rtsp://"):
-                src_cfg = f"{src_cfg}#timeout=10"
             lines.append(f"  {self.stream_name}:")
             lines.append(f'    - "{src_cfg}"')
         else:

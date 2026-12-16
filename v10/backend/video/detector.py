@@ -148,7 +148,11 @@ class DetectorEngine:
                         pass
                 except OSError:
                     self.online = False
-                    self._stop.wait(4.0)
+                    self._stop.wait(5.0)
+                    continue
+                if u.hostname == "127.0.0.1" and not hub.upstream_reachable(timeout=1.5):
+                    self.online = False
+                    self._stop.wait(5.0)
                     continue
             cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
             if not cap.isOpened():
