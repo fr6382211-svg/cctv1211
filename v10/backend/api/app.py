@@ -38,7 +38,7 @@ app.add_middleware(
         "http://127.0.0.1:5173",
         "http://127.0.0.1:8000",
     ],
-    allow_origin_regex=r"^https?://(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_origin_regex=r"^https?://(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|localhost|127\.0\.0\.1)(:\d+)?$|^https://[a-zA-Z0-9-]+\.trycloudflare\.com$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -154,8 +154,8 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "12.1",
-        "version_code": 14,
+        "version": "12.2",
+        "version_code": 15,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(apk.stat().st_size / 1024, 1) if apk.is_file() else 0,

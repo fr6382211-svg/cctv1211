@@ -9,6 +9,7 @@ declare global {
   interface Window {
     AndroidBridge?: {
       getApiBase?: () => string;
+      setActiveApiBase?: (url: string) => void;
       getLanUrl?: () => string;
       getRemoteUrl?: () => string;
       setDualUrls?: (lanUrl: string, remoteUrl: string) => void;
@@ -52,7 +53,10 @@ export function saveDualUrls(lanUrl: string, remoteUrl: string) {
   const rem = remoteUrl.trim().replace(/\/+$/, '');
   localStorage.setItem('cctv_v10_lan_url', lan);
   localStorage.setItem('cctv_v10_remote_url', rem);
-  localStorage.setItem('cctv_v10_api_base', lan);
+  const cur = (localStorage.getItem('cctv_v10_api_base') || '').replace(/\/+$/, '');
+  if (!cur || (cur !== lan && cur !== rem)) {
+    localStorage.setItem('cctv_v10_api_base', lan);
+  }
   try {
     window.AndroidBridge?.setDualUrls?.(lan, rem);
   } catch {}
@@ -70,7 +74,20 @@ export function getApiBase(): string {
 
 export function setActiveApiBase(url: string) {
   const clean = url.trim().replace(/\/+$/, '');
-  if (clean) localStorage.setItem('cctv_v10_api_base', clean);
+  if (!clean) return;
+  const prev = getApiBase();
+  localStorage.setItem('cctv_v10_api_base', clean);
+  try {
+    window.AndroidBridge?.setActiveApiBase?.(clean);
+  } catch {}
+  if (clean !== prev && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('cctv-api-base-changed', { detail: clean }));
+  }
+}
+
+export function isUsingRemote(): boolean {
+  const rem = getRemoteUrl();
+  return Boolean(rem && getApiBase() === rem);
 }
 
 export function getToken(): string {
@@ -137,8 +154,9 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
   const opts: RequestInit = { ...init, headers, credentials: IS_STANDALONE ? 'omit' : 'include' };
 
   let res: Response;
+  const hasAlt = Boolean(IS_STANDALONE && getRemoteUrl());
   try {
-    res = await _fetchWithTimeout(`${base}${path}`, opts, IS_STANDALONE ? 4500 : 10000);
+    res = await _fetchWithTimeout(`${base}${path}`, opts, hasAlt ? 3200 : (IS_STANDALONE ? 4500 : 10000));
   } catch (err) {
     const alt = base === getLanUrl() ? getRemoteUrl() : getLanUrl();
     if (IS_STANDALONE && alt && alt !== base) {

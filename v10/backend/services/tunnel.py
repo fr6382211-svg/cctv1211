@@ -124,6 +124,14 @@ class TunnelService:
                                 except Exception:
                                     pass
                                 print(f"[v11-tunnel] Direct URL aktif (tanpa Vercel): {url}", flush=True)
+                                try:
+                                    from . import notifier
+                                    notifier.send_telegram_text(
+                                        f"🌐 Link Luar Rumah (4G/5G) CCTV Satpam Aktif:\n{url}\n\n"
+                                        "Tempel link ini ke kolom 'Server Luar Rumah' di APK jika Anda berada di luar Wi-Fi rumah."
+                                    )
+                                except Exception:
+                                    pass
                 self._proc.wait()
             except Exception as e:
                 self.last_error = str(e)

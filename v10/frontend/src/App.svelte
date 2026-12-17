@@ -9,7 +9,7 @@
   } from 'lucide-svelte';
   import {
     apiFetch, clearSession, getApiBase, getLanUrl, getRemoteUrl, getToken,
-    mediaUrl, saveDualUrls, saveSession, setActiveApiBase
+    isUsingRemote, mediaUrl, saveDualUrls, saveSession, setActiveApiBase
   } from './lib/api';
 
   type Tab = 'live' | 'events' | 'drive' | 'plates' | 'settings';
@@ -39,6 +39,8 @@
   let snapSrc = $state('');
   let mjpegSrc = $state('');
   let liveZoom = $state(1);
+  let usingRemote = $state(isUsingRemote());
+  let showConnModal = $state(false);
   let pc: RTCPeerConnection | null = null;
   let webrtcWatchdog: ReturnType<typeof setTimeout> | null = null;
   let snapTimer: ReturnType<typeof setInterval> | null = null;
@@ -169,6 +171,7 @@
           break;
         }
         setActiveApiBase(base);
+        usingRemote = isUsingRemote();
         saveSession({
           access_token: d.access_token,
           refresh_token: d.refresh_token || '',
@@ -373,7 +376,7 @@
           startLiveFallback(false);
         }
         if (status?.ai?.primary_model) dsModel = status.ai.primary_model;
-        if (status?.tunnel?.url && !remoteUrl) {
+        if (status?.tunnel?.url && status.tunnel.url !== remoteUrl) {
           remoteUrl = status.tunnel.url;
           saveDualUrls(lanUrl, remoteUrl);
         }
@@ -721,12 +724,23 @@
         }
       }).catch(() => {});
     }
+    const onBaseChanged = () => {
+      const remNow = isUsingRemote();
+      usingRemote = remNow;
+      toast(remNow ? '🌐 Beralih otomatis ke Akses Luar Rumah (Tunnel)' : '🏠 Beralih ke Wi-Fi Rumah (LAN)');
+      if (authed && tab === 'live') startWebRTC();
+    };
+    window.addEventListener('cctv-api-base-changed', onBaseChanged);
     const timer = setInterval(() => {
       if (authed) {
         refreshStatus();
       }
     }, 5000);
-    return () => { clearInterval(timer); stopLiveStreams(); };
+    return () => {
+      window.removeEventListener('cctv-api-base-changed', onBaseChanged);
+      clearInterval(timer);
+      stopLiveStreams();
+    };
   });
 </script>
 
@@ -780,16 +794,19 @@
 {:else}
   <div class="min-h-screen flex flex-col">
     <!-- Top Header -->
-    <header class="sticky top-0 z-30 border-b border-white/10 bg-[#070b14]/90 backdrop-blur px-4 py-3 flex items-center justify-between gap-3">
-      <div class="flex items-center gap-2.5">
-        <Shield class="text-emerald-400" size={22} />
-        <div>
-          <div class="font-bold text-sm leading-tight">CCTV Satpam <span class="text-emerald-400">v12</span></div>
-          <div class="text-[11px] text-slate-400">{email} · <span class="uppercase font-semibold {role === 'admin' ? 'text-emerald-400' : 'text-sky-400'}">{role === 'admin' ? 'Admin' : 'View-Only'}</span></div>
+    <header style="padding-top: max(0.75rem, env(safe-area-inset-top));" class="sticky top-0 z-30 border-b border-white/10 bg-[#070b14]/90 backdrop-blur px-4 py-3 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <Shield class="text-emerald-400 shrink-0" size={22} />
+        <div class="min-w-0">
+          <div class="font-bold text-sm leading-tight truncate">CCTV Satpam <span class="text-emerald-400">v12</span></div>
+          <div class="text-[11px] text-slate-400 truncate">{email} · <span class="uppercase font-semibold {role === 'admin' ? 'text-emerald-400' : 'text-sky-400'}">{role === 'admin' ? 'Admin' : 'View-Only'}</span></div>
         </div>
       </div>
 
-      <div class="flex items-center gap-2 text-xs">
+      <div class="flex items-center gap-1.5 text-xs shrink-0">
+        <button onclick={() => showConnModal = true} title="Atur Koneksi Wi-Fi / Luar Rumah" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-semibold transition {usingRemote ? 'border-sky-500/40 bg-sky-500/15 text-sky-300' : 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'}">
+          {usingRemote ? '🌐 Luar Rumah' : '🏠 Wi-Fi'}
+        </button>
         <span class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-white/10 bg-white/5">
           <span class="h-2 w-2 rounded-full {(status?.detector_online || status?.detektor === 'AKTIF' || (status?.fps > 0)) ? 'bg-emerald-400' : 'bg-amber-400'}"></span>
           {(status?.detector_online || status?.detektor === 'AKTIF' || (status?.fps > 0)) ? `Live ${status.fps || 0} FPS` : 'Menghubungkan...'}
@@ -803,7 +820,7 @@
       </div>
     </header>
 
-    <main class="flex-1 max-w-6xl w-full mx-auto p-4 pb-24 space-y-4">
+    <main class="flex-1 max-w-6xl w-full mx-auto p-4 pb-28 space-y-4">
       {#if tab === 'live'}
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 overflow-hidden shadow-xl">
           <div bind:this={videoWrapEl} class="relative aspect-video bg-black flex items-center justify-center overflow-hidden">
@@ -1324,8 +1341,38 @@
       {/if}
     </main>
 
+    {#if showConnModal}
+      <div class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-3">
+        <div class="w-full max-w-md rounded-2xl border border-white/15 bg-slate-900 p-4 space-y-3 shadow-2xl">
+          <div class="flex items-center justify-between">
+            <h3 class="font-bold text-sm flex items-center gap-2"><Wifi size={16} class="text-emerald-400" /> Koneksi Wi-Fi &amp; Luar Rumah (4G)</h3>
+            <button onclick={() => showConnModal = false} class="text-xs px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15">Tutup</button>
+          </div>
+          <div class="text-[11px] rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-slate-300 break-all">
+            Server aktif: <b class="text-emerald-300">{getApiBase() || '-'}</b>
+          </div>
+          <div class="space-y-2.5 text-xs">
+            <div>
+              <label for="c-lan" class="block text-slate-400 mb-1">Server Wi-Fi Rumah (LAN)</label>
+              <input id="c-lan" bind:value={lanUrl} type="url" placeholder="http://192.168.1.11:8000" class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2" />
+            </div>
+            <div>
+              <label for="c-rem" class="block text-slate-400 mb-1">Server Luar Rumah (Direct Cloudflare Tunnel)</label>
+              <input id="c-rem" bind:value={remoteUrl} type="url" placeholder="https://xxxx.trycloudflare.com" class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2" />
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-2 text-xs">
+            <button onclick={() => { saveDualUrls(lanUrl, remoteUrl); setActiveApiBase(lanUrl); usingRemote = isUsingRemote(); showConnModal = false; refreshAll(); if (tab === 'live') startWebRTC(); }} class="py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 font-bold">🏠 Pakai Wi-Fi Rumah</button>
+            <button onclick={() => { if (!remoteUrl.trim()) { toast('Isi URL Tunnel dulu atau ketik /link di Telegram', true); return; } saveDualUrls(lanUrl, remoteUrl); setActiveApiBase(remoteUrl); usingRemote = isUsingRemote(); showConnModal = false; refreshAll(); if (tab === 'live') startWebRTC(); }} class="py-2 rounded-xl bg-sky-500/20 border border-sky-500/35 text-sky-300 font-bold">🌐 Pakai Luar Rumah (4G)</button>
+          </div>
+          <button onclick={() => { saveDualUrls(lanUrl, remoteUrl); if (usingRemote && remoteUrl.trim()) setActiveApiBase(remoteUrl); else setActiveApiBase(lanUrl); usingRemote = isUsingRemote(); showConnModal = false; toast('Pengaturan koneksi disimpan!'); refreshAll(); }} class="w-full py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs">Simpan &amp; Sambung</button>
+          <p class="text-[11px] text-slate-400 leading-relaxed">Ketik <b>/link</b> di Bot Telegram kapan saja untuk mendapat link Luar Rumah terbaru (otomatis pindah ke Tunnel saat keluar rumah tanpa perlu keluar akun).</p>
+        </div>
+      </div>
+    {/if}
+
     <!-- Bottom Navigation (Atur strictly hidden for View-Only) -->
-    <nav class="fixed bottom-0 inset-x-0 z-30 border-t border-white/10 bg-[#070b14]/95 backdrop-blur px-2 py-2 flex justify-around">
+    <nav style="padding-bottom: max(0.5rem, env(safe-area-inset-bottom));" class="fixed bottom-0 inset-x-0 z-30 border-t border-white/10 bg-[#070b14]/95 backdrop-blur px-2 py-2 flex justify-around">
       <button onclick={() => switchTab('live')} class="flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-xs {tab === 'live' ? 'text-emerald-400 font-bold' : 'text-slate-400'}">
         <Video size={18} /> Live
       </button>

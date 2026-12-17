@@ -38,8 +38,8 @@ KEYSTORE = pathlib.Path(r"C:\Users\ASUS\.gemini\antigravity\brain\fe8cb24e-5d41-
 MANIFEST_XML = """<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="id.cctvsatpam.v10"
-    android:versionCode="14"
-    android:versionName="12.1-Standalone">
+    android:versionCode="15"
+    android:versionName="12.2-Standalone">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -334,11 +334,14 @@ import android.app.Activity;
 import android.app.PictureInPictureParams;
 import android.content.Intent;
 import android.content.res.AssetManager;
+import android.graphics.Insets;
 import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Rational;
 import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
@@ -363,8 +366,36 @@ public class MainActivity extends Activity {
         webView = new WebView(this);
         root.addView(webView, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets sb = insets.getInsets(
+                    WindowInsets.Type.systemBars()
+                    | WindowInsets.Type.displayCutout()
+                    | WindowInsets.Type.ime()
+                );
+                v.setPadding(sb.left, sb.top, sb.right, sb.bottom);
+                return WindowInsets.CONSUMED;
+            } else {
+                v.setPadding(
+                    insets.getSystemWindowInsetLeft(),
+                    insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(),
+                    insets.getSystemWindowInsetBottom()
+                );
+                return insets.consumeSystemWindowInsets();
+            }
+        });
         setContentView(root);
+        root.requestApplyInsets();
 
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController wic = getWindow().getInsetsController();
+            if (wic != null) {
+                wic.setSystemBarsAppearance(0,
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            }
+        }
         if (Build.VERSION.SDK_INT >= 21) {
             getWindow().setStatusBarColor(0xFF060911);
             getWindow().setNavigationBarColor(0xFF060911);
@@ -416,11 +447,17 @@ public class MainActivity extends Activity {
 
     public class Bridge {
         @JavascriptInterface public String getApiBase() { return AppPrefs.getActiveUrl(MainActivity.this); }
+        @JavascriptInterface public void setActiveApiBase(String url) { AppPrefs.setActiveUrl(MainActivity.this, url); }
         @JavascriptInterface public String getLanUrl() { return AppPrefs.getLanUrl(MainActivity.this); }
         @JavascriptInterface public String getRemoteUrl() { return AppPrefs.getRemoteUrl(MainActivity.this); }
         @JavascriptInterface public void setDualUrls(String lan, String rem) {
             AppPrefs.setDualUrls(MainActivity.this, lan, rem);
-            AppPrefs.setActiveUrl(MainActivity.this, lan);
+            String cur = AppPrefs.getActiveUrl(MainActivity.this);
+            String cleanLan = AppPrefs.getLanUrl(MainActivity.this);
+            String cleanRem = AppPrefs.getRemoteUrl(MainActivity.this);
+            if (cur == null || cur.isEmpty() || (!cur.equals(cleanLan) && !cur.equals(cleanRem))) {
+                AppPrefs.setActiveUrl(MainActivity.this, cleanLan);
+            }
         }
         @JavascriptInterface public String scanLanServers() {
             List<String> list = LanScanner.scanServers(MainActivity.this, 8000);
@@ -460,7 +497,7 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface public String getAppInfo() {
-            return "{\"version\":\"12.1-Standalone\",\"vercel\":false,\"standalone\":true}";
+            return "{\"version\":\"12.2-Standalone\",\"vercel\":false,\"standalone\":true}";
         }
     }
 }

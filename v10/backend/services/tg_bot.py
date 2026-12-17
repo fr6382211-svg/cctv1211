@@ -29,6 +29,7 @@ from . import notifier, ptz, report, storage, timelapse, tunnel
 
 _BOT_COMMANDS = [
     {"command": "foto", "description": "Ambil foto live kamera sekarang"},
+    {"command": "link", "description": "Dapatkan link akses CCTV dari luar rumah (4G/5G)"},
     {"command": "status", "description": "Status kamera, perekam, disk & link"},
     {"command": "terakhir", "description": "Kejadian terakhir yang terekam"},
     {"command": "ringkas", "description": "Ringkasan keamanan AI DeepSeek hari ini"},
@@ -100,6 +101,7 @@ class TelegramBotService:
                 "🤖 Bot CCTV Satpam v12 Aktif!\n\n"
                 "Perintah siap pakai:\n"
                 "/foto — Ambil foto live kamera saat ini\n"
+                "/link — Dapatkan link akses CCTV dari luar rumah (4G/5G)\n"
                 "/status — Cek FPS, perekam, disk, DeepSeek & link tunnel\n"
                 "/terakhir — Lihat kejadian AI terakhir\n"
                 "/ringkas atau /laporan — Ringkasan keamanan & PDF hari ini\n"
@@ -125,6 +127,26 @@ class TelegramBotService:
                 send_pic(jpg, cap)
                 return cap
             msg = "⚠️ Kamera belum mengirim gambar saat ini. Ketik /cari untuk memindai kamera di Wi-Fi."
+            send_txt(msg)
+            return msg
+
+        if cmd in ("/link", "/remote", "/luar"):
+            tun_url = tunnel.tunnel.get_url()
+            lan = cfg.lan_ips()
+            lan_str = f"http://{lan[0]}:{cfg.V10_PORT}" if lan else f"http://192.168.1.11:{cfg.V10_PORT}"
+            if tun_url:
+                msg = (
+                    f"🌐 Link Akses Luar Rumah (4G/5G):\n{tun_url}\n\n"
+                    f"🏠 Link Wi-Fi Rumah (LAN):\n{lan_str}\n\n"
+                    "Buka aplikasi CCTV -> tekan tombol Wi-Fi / Luar Rumah di pojok kanan atas -> tempel link Luar Rumah di atas."
+                )
+            else:
+                msg = (
+                    "⏳ Direct Cloudflare Tunnel belum siap atau sedang menyambung.\n"
+                    f"Status tunnel: {'berjalan' if tunnel.tunnel.running else 'menunggu'}\n"
+                    f"Error terakhir: {tunnel.tunnel.last_error or '-'}\n"
+                    f"🏠 Link Wi-Fi Rumah: {lan_str}"
+                )
             send_txt(msg)
             return msg
 

@@ -21,7 +21,7 @@ if not exist "go2rtc.exe" (
 )
 
 echo [1/3] Menghentikan proses sistem lama secara bersih...
-powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'main\.py|detector\.py|recorder\.py|server\.py|v10\.backend|go2rtc' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'main\.py|detector\.py|recorder\.py|server\.py|v10\.backend|go2rtc|cloudflared' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 timeout /t 2 /nobreak >nul
 
 echo [1b] Membuka port Firewall LAN (8000 API & 8555 WebRTC)...

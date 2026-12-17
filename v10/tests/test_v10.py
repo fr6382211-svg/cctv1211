@@ -247,7 +247,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "12.1" and ver["version_code"] == 14, ver
+    assert ver["version"] == "12.2" and ver["version_code"] == 15, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -348,6 +348,18 @@ def test_v12_1_live_stream_and_switch_bat():
     print("[OK] v12.1 Live Stream (/live.jpg, /api/live.mjpeg), WebRTC candidate & switch_to_v10.bat lulus")
 
 
+def test_v12_2_insets_and_remote_access():
+    apk_builder = (ROOT / "v10" / "android_app" / "build_standalone_apk.py").read_text(encoding="utf-8")
+    assert "setOnApplyWindowInsetsListener" in apk_builder
+    assert "displayCutout" in apk_builder
+    assert "setActiveApiBase" in apk_builder
+
+    msgs = []
+    tg_svc.tg_bot.handle_command("/link", send_text_fn=lambda t: msgs.append(t))
+    assert any("Wi-Fi Rumah" in m for m in msgs), msgs
+    print("[OK] v12.2 Android Safe-Area Insets, Dual-Link setActiveApiBase & Telegram /link lulus")
+
+
 if __name__ == "__main__":
     test_ast_all_v10_python()
     test_unified_sqlite_and_ai_worker()
@@ -358,5 +370,6 @@ if __name__ == "__main__":
     test_v11_telegram_ffmpeg_analytics_and_rbac()
     test_v12_new_features()
     test_v12_1_live_stream_and_switch_bat()
+    test_v12_2_insets_and_remote_access()
     test_live_deepseek_2_keys()
     print("\nALL V12 BACKEND VERIFICATION CHECKS PASSED!")
