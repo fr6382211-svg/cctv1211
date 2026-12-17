@@ -4,7 +4,8 @@
     Activity, Shield, Video, HardDrive, Car, Settings, LogOut,
     RefreshCw, Sparkles, Wifi, Play, Download, AlertTriangle,
     Bell, BellRing, Camera, Maximize2, PictureInPicture2,
-    ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Square, Users, Cloud, MessageSquare
+    ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Square, Users, Cloud, MessageSquare,
+    EyeOff, Film, FileText, Volume2, ZoomIn
   } from 'lucide-svelte';
   import {
     apiFetch, clearSession, getApiBase, getLanUrl, getRemoteUrl, getToken,
@@ -34,6 +35,7 @@
   let videoEl = $state<HTMLVideoElement | null>(null);
   let videoWrapEl = $state<HTMLDivElement | null>(null);
   let snapSrc = $state('');
+  let liveZoom = $state(1);
   let pc: RTCPeerConnection | null = null;
 
   // Events & Analytics
@@ -43,12 +45,15 @@
   let analytics = $state<any>(null);
   let openClipUid = $state('');
 
-  // Drive & Local Recordings
-  let driveSubTab = $state<'gdrive' | 'local'>('gdrive');
+  // Drive, Local Recordings & Timelapse
+  let driveSubTab = $state<'gdrive' | 'local' | 'timelapse'>('gdrive');
   let driveQuota = $state<any>(null);
   let driveFolder = $state('rekaman');
   let driveFiles = $state<any[]>([]);
   let localRecs = $state<any[]>([]);
+  let timelapseList = $state<any[]>([]);
+  let timelapseFramesToday = $state(0);
+  let timelapseBusy = $state(false);
   let playingSrc = $state('');
   let playingTitle = $state('');
 
@@ -98,6 +103,14 @@
   // Family View-Only creator
   let viewerEmail = $state('');
   let viewerPass = $state('');
+
+  // Danger Zone, Loitering & Privacy
+  let dangerRoi = $state('');
+  let loiterSec = $state(15);
+  let quietStart = $state('');
+  let quietEnd = $state('');
+  let roiDragStart = $state<{ x: number; y: number } | null>(null);
+  let roiBox = $state<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
 
   // Audit logs
   let auditLogs = $state<any[]>([]);
@@ -238,14 +251,29 @@
   }
 
   async function loadDrive() {
-    const [qr, fr, lr] = await Promise.all([
+    const [qr, fr, lr, tr] = await Promise.all([
       apiFetch('/api/gdrive/quota'),
       apiFetch(`/api/gdrive/files?folder=${encodeURIComponent(driveFolder)}&limit=40`),
       apiFetch('/api/recordings/local?limit=40'),
+      apiFetch('/api/timelapse/list'),
     ]);
     if (qr.ok) driveQuota = await qr.json();
     if (fr.ok) driveFiles = (await fr.json()).files || [];
     if (lr.ok) localRecs = (await lr.json()).files || [];
+    if (tr.ok) {
+      const td = await tr.json();
+      timelapseList = td.videos || [];
+      timelapseFramesToday = td.frames_today || 0;
+    }
+  }
+
+  async function buildTimelapse() {
+    timelapseBusy = true;
+    const r = await apiFetch('/api/timelapse/build', { method: 'POST' });
+    const d = await r.json();
+    toast(d.message || 'Timelapse selesai', !d.ok);
+    timelapseBusy = false;
+    loadDrive();
   }
 
   async function loadAdminConfig() {
@@ -255,6 +283,11 @@
     const d = await r.json();
     cfgAll = d;
     rtspUrl = d.rtsp_url || '';
+    dangerRoi = d.danger_roi || '';
+    loiterSec = Number(d.loiter_seconds || 15);
+    quietStart = d.quiet_start || '';
+    quietEnd = d.quiet_end || '';
+    roiBox = parseRoiBox(dangerRoi);
     if (d.gdrive) {
       gdMode = d.gdrive.mode || 'all_with_24h';
       gdDeleteLocal = d.gdrive.delete_local !== false;
@@ -297,6 +330,74 @@
       toast(next ? '🔔 Mode Siaga Penuh AKTIF!' : 'Mode Siaga Penuh dimatikan');
       refreshStatus();
     }
+  }
+
+  async function togglePrivacy() {
+    const next = !status?.privacy_mode;
+    const r = await apiFetch('/api/privacy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: next }),
+    });
+    if (r.ok) {
+      toast(next ? '🙈 Mode Privasi AKTIF (deteksi dijeda)' : '👁️ Mode Privasi dimatikan');
+      refreshStatus();
+    }
+  }
+
+  function parseRoiBox(raw: string) {
+    const p = (raw || '').split(',').map((v) => parseFloat(v.trim()));
+    if (p.length === 4 && p.every((n) => !Number.isNaN(n)) && p[2] > p[0] && p[3] > p[1]) {
+      return { x1: p[0], y1: p[1], x2: p[2], y2: p[3] };
+    }
+    return null;
+  }
+
+  function onRoiPointerDown(e: PointerEvent) {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    roiDragStart = { x, y };
+    roiBox = { x1: x, y1: y, x2: x, y2: y };
+  }
+
+  function onRoiPointerMove(e: PointerEvent) {
+    if (!roiDragStart) return;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    roiBox = {
+      x1: Math.min(roiDragStart.x, x),
+      y1: Math.min(roiDragStart.y, y),
+      x2: Math.max(roiDragStart.x, x),
+      y2: Math.max(roiDragStart.y, y),
+    };
+  }
+
+  function onRoiPointerUp() {
+    if (!roiDragStart || !roiBox) { roiDragStart = null; return; }
+    roiDragStart = null;
+    if ((roiBox.x2 - roiBox.x1) > 0.03 && (roiBox.y2 - roiBox.y1) > 0.03) {
+      dangerRoi = `${roiBox.x1.toFixed(3)},${roiBox.y1.toFixed(3)},${roiBox.x2.toFixed(3)},${roiBox.y2.toFixed(3)}`;
+    } else {
+      roiBox = parseRoiBox(dangerRoi);
+    }
+  }
+
+  async function saveDangerZone(clear = false) {
+    if (clear) { dangerRoi = ''; roiBox = null; }
+    const r = await apiFetch('/api/config/danger-zone', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        danger_roi: dangerRoi,
+        loiter_seconds: loiterSec,
+        quiet_start: quietStart,
+        quiet_end: quietEnd,
+      }),
+    });
+    toast(r.ok ? (clear ? 'Zona Terlarang dihapus' : 'Zona Terlarang & Anti Mondar-Mandir disimpan!') : 'Gagal menyimpan zona', !r.ok);
+    refreshStatus();
   }
 
   async function movePTZ(direction: string) {
@@ -499,7 +600,7 @@
           <Shield size={24} />
         </div>
         <div>
-          <h1 class="text-xl font-bold tracking-tight">CCTV Satpam v11</h1>
+          <h1 class="text-xl font-bold tracking-tight">CCTV Satpam v12</h1>
           <p class="text-xs text-slate-400">Standalone · WebRTC · DeepSeek 2×5 · Google One</p>
         </div>
       </div>
@@ -539,7 +640,7 @@
       <div class="flex items-center gap-2.5">
         <Shield class="text-emerald-400" size={22} />
         <div>
-          <div class="font-bold text-sm leading-tight">CCTV Satpam <span class="text-emerald-400">v11</span></div>
+          <div class="font-bold text-sm leading-tight">CCTV Satpam <span class="text-emerald-400">v12</span></div>
           <div class="text-[11px] text-slate-400">{email} · <span class="uppercase font-semibold {role === 'admin' ? 'text-emerald-400' : 'text-sky-400'}">{role === 'admin' ? 'Admin' : 'View-Only'}</span></div>
         </div>
       </div>
@@ -561,20 +662,28 @@
     <main class="flex-1 max-w-6xl w-full mx-auto p-4 pb-24 space-y-4">
       {#if tab === 'live'}
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 overflow-hidden shadow-xl">
-          <div bind:this={videoWrapEl} class="relative aspect-video bg-black flex items-center justify-center">
-            <video bind:this={videoEl} autoplay playsinline muted class="w-full h-full object-contain {webrtcActive ? '' : 'hidden'}">
-              <track kind="captions" />
-            </video>
-            {#if !webrtcActive}
-              {#if snapSrc}
-                <img src={snapSrc} alt="Live CCTV" class="w-full h-full object-contain" />
-              {:else}
-                <div class="text-slate-500 text-sm flex flex-col items-center gap-2">
-                  <Video size={36} />
-                  <span>Menunggu stream go2rtc...</span>
+          <div bind:this={videoWrapEl} class="relative aspect-video bg-black flex items-center justify-center overflow-hidden">
+            <div class="w-full h-full transition-transform duration-200 relative" style="transform: scale({liveZoom}); transform-origin: center;">
+              <video bind:this={videoEl} autoplay playsinline muted class="w-full h-full object-contain {webrtcActive ? '' : 'hidden'}">
+                <track kind="captions" />
+              </video>
+              {#if !webrtcActive}
+                {#if snapSrc}
+                  <img src={snapSrc} alt="Live CCTV" class="w-full h-full object-contain" />
+                {:else}
+                  <div class="text-slate-500 text-sm h-full flex flex-col items-center justify-center gap-2">
+                    <Video size={36} />
+                    <span>{status?.privacy_mode ? 'Mode Privasi Aktif (Kamera Dijeda)' : 'Menunggu stream go2rtc...'}</span>
+                  </div>
+                {/if}
+              {/if}
+              {#if parseRoiBox(status?.danger_roi || '')}
+                {@const z = parseRoiBox(status.danger_roi)!}
+                <div class="absolute border-2 border-rose-500 bg-rose-500/20 pointer-events-none" style="left:{z.x1*100}%;top:{z.y1*100}%;width:{(z.x2-z.x1)*100}%;height:{(z.y2-z.y1)*100}%">
+                  <span class="text-[10px] font-bold bg-rose-600 text-white px-1.5 py-0.5 rounded-br">ZONA TERLARANG</span>
                 </div>
               {/if}
-            {/if}
+            </div>
             <div class="absolute top-3 left-3 flex flex-wrap items-center gap-2">
               <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-black/75 border border-white/15 {webrtcActive ? 'text-emerald-400' : 'text-amber-300'}">
                 {webrtcActive ? '● WebRTC Real-Time' : '● Snapshot Cadangan'}
@@ -582,6 +691,15 @@
               {#if status?.instant_alarm}
                 <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-600/90 text-white animate-pulse">🔔 SIAGA PENUH</span>
               {/if}
+              {#if status?.privacy_mode}
+                <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-600/90 text-white">🙈 MODE PRIVASI</span>
+              {/if}
+            </div>
+            <div class="absolute bottom-3 left-3 flex items-center gap-1 bg-black/75 border border-white/15 rounded-lg p-1 text-[11px]">
+              <ZoomIn size={13} class="mx-1 text-slate-300" />
+              {#each [1, 1.5, 2, 3] as zf}
+                <button onclick={() => liveZoom = zf} class="px-1.5 py-0.5 rounded {liveZoom === zf ? 'bg-emerald-500 text-slate-950 font-bold' : 'text-slate-300'}">{zf}x</button>
+              {/each}
             </div>
             <div class="absolute bottom-3 right-3 flex items-center gap-2">
               <a href={mediaUrl('/api/live.jpg')} target="_blank" rel="noopener" title="Foto Snapshot" class="p-2 rounded-lg bg-black/75 hover:bg-black border border-white/15 text-xs"><Camera size={14} /></a>
@@ -631,20 +749,31 @@
           {/if}
         </section>
 
-        <!-- Admin Quick Controls: Alarm + PTZ 4-Direction -->
+        <!-- Admin Quick Controls: Alarm + Privacy + Sirine HP + Laporan PDF + PTZ 4-Direction -->
         {#if role === 'admin'}
           <section class="grid sm:grid-cols-2 gap-4">
             <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 flex flex-col justify-between gap-3">
               <div>
                 <h2 class="text-sm font-bold flex items-center gap-2">
                   {#if status?.instant_alarm}<BellRing size={16} class="text-rose-400" />{:else}<Bell size={16} class="text-emerald-400" />{/if}
-                  Mode Siaga Penuh (Alarm 24 Jam)
+                  Kontrol Keamanan Cepat
                 </h2>
-                <p class="text-xs text-slate-400 mt-1">Jika aktif, setiap orang terdeteksi langsung dianggap mencurigakan &amp; dikirim ke Telegram/WA.</p>
+                <p class="text-xs text-slate-400 mt-1">Siaga Penuh menandai semua orang mencurigakan; Mode Privasi menjeda deteksi &amp; Timelapse.</p>
               </div>
-              <button onclick={toggleAlarm} class="w-full py-2.5 rounded-xl font-bold text-sm {status?.instant_alarm ? 'bg-rose-500 text-white' : 'bg-white/10 hover:bg-white/15 text-slate-100'}">
-                {status?.instant_alarm ? 'Matikan Siaga Penuh' : 'Aktifkan Siaga Penuh'}
-              </button>
+              <div class="grid grid-cols-2 gap-2">
+                <button onclick={toggleAlarm} class="py-2 rounded-xl font-bold text-xs {status?.instant_alarm ? 'bg-rose-500 text-white' : 'bg-white/10 hover:bg-white/15 text-slate-100'}">
+                  {status?.instant_alarm ? 'Matikan Siaga' : 'Siaga Penuh'}
+                </button>
+                <button onclick={togglePrivacy} class="py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 {status?.privacy_mode ? 'bg-amber-500 text-slate-950' : 'bg-white/10 hover:bg-white/15 text-slate-100'}">
+                  <EyeOff size={13} /> {status?.privacy_mode ? 'Matikan Privasi' : 'Mode Privasi'}
+                </button>
+                <button onclick={() => { try { window.AndroidBridge?.playAlarmSound?.(); toast('Sirine HP berbunyi!'); } catch { toast('Khusus APK Android'); } }} class="py-2 rounded-xl bg-white/10 hover:bg-rose-500/20 font-semibold text-xs flex items-center justify-center gap-1">
+                  <Volume2 size={13} /> Tes Sirine HP
+                </button>
+                <a href={mediaUrl('/api/report/daily.html')} target="_blank" rel="noopener" class="py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 font-semibold text-xs flex items-center justify-center gap-1">
+                  <FileText size={13} /> Laporan PDF
+                </a>
+              </div>
             </div>
 
             <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-2">
@@ -740,9 +869,10 @@
       {:else if tab === 'drive'}
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex gap-2">
+            <div class="flex flex-wrap gap-2">
               <button onclick={() => driveSubTab = 'gdrive'} class="px-3 py-1.5 rounded-xl text-xs font-bold {driveSubTab === 'gdrive' ? 'bg-emerald-500 text-slate-950' : 'bg-white/10 text-slate-300'}">Google One Drive</button>
               <button onclick={() => driveSubTab = 'local'} class="px-3 py-1.5 rounded-xl text-xs font-bold {driveSubTab === 'local' ? 'bg-emerald-500 text-slate-950' : 'bg-white/10 text-slate-300'}">Rekaman Lokal ({localRecs.length})</button>
+              <button onclick={() => driveSubTab = 'timelapse'} class="px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 {driveSubTab === 'timelapse' ? 'bg-emerald-500 text-slate-950' : 'bg-white/10 text-slate-300'}"><Film size={12} /> Timelapse ({timelapseFramesToday} frame)</button>
             </div>
             {#if role === 'admin'}
               <button onclick={syncDriveNow} class="px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 font-bold text-xs">Sync ke Drive Sekarang</button>
@@ -792,7 +922,7 @@
                 </div>
               {/each}
             </div>
-          {:else}
+          {:else if driveSubTab === 'local'}
             <div class="space-y-2 max-h-96 overflow-auto">
               {#if !localRecs.length}
                 <p class="text-xs text-slate-400 py-6 text-center">Belum ada segmen rekaman lokal (atau sudah terupload &amp; dibersihkan otomatis ke Google Drive).</p>
@@ -807,6 +937,32 @@
                   </div>
                 {/each}
               {/if}
+            </div>
+          {:else}
+            <div class="space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-950/80 border border-white/10 p-3 text-xs">
+                <span>Frame terkumpul hari ini (1 foto/menit): <b>{timelapseFramesToday}</b></span>
+                {#if role === 'admin'}
+                  <button disabled={timelapseBusy} onclick={buildTimelapse} class="px-3 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-bold disabled:opacity-50">
+                    {timelapseBusy ? 'Merangkai MP4...' : 'Buat Timelapse Hari Ini'}
+                  </button>
+                {/if}
+              </div>
+              <div class="space-y-2 max-h-80 overflow-auto">
+                {#if !timelapseList.length}
+                  <p class="text-xs text-slate-400 py-6 text-center">Belum ada video Timelapse harian.</p>
+                {:else}
+                  {#each timelapseList as tv}
+                    <div class="rounded-xl bg-slate-950/80 border border-white/10 px-3 py-2.5 flex items-center justify-between gap-2">
+                      <div>
+                        <div class="text-xs font-semibold">{tv.name}</div>
+                        <div class="text-[11px] text-slate-400">{tv.size_mb} MB · {tv.mtime}</div>
+                      </div>
+                      <button onclick={() => { playingSrc = mediaUrl(`/api/media/timelapse/${encodeURIComponent(tv.name)}`); playingTitle = `Timelapse: ${tv.name}`; }} class="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-xs font-semibold flex items-center gap-1"><Play size={12} /> Putar</button>
+                    </div>
+                  {/each}
+                {/if}
+              </div>
             </div>
           {/if}
         </section>
@@ -849,6 +1005,33 @@
           <button onclick={triggerHeal} class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm">
             Cari &amp; Pulihkan Kamera Sekarang (Wi-Fi + DeepSeek)
           </button>
+        </section>
+
+        <!-- 1b. Zona Terlarang Interaktif (ROI) + Anti Mondar-Mandir + Jam Hening -->
+        <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-3">
+          <h2 class="font-bold text-sm">Zona Terlarang Interaktif, Anti Mondar-Mandir &amp; Jam Hening</h2>
+          <p class="text-xs text-slate-400">Seret kotak merah di gambar kamera untuk menandai pagar/pintu sebagai Zona Terlarang.</p>
+          <div
+            role="presentation"
+            onpointerdown={onRoiPointerDown}
+            onpointermove={onRoiPointerMove}
+            onpointerup={onRoiPointerUp}
+            class="relative aspect-video bg-black rounded-xl overflow-hidden border border-white/15 cursor-crosshair select-none touch-none"
+          >
+            <img src={mediaUrl(`/api/live.jpg?t=${Date.now()}`)} alt="Pilih Zona Terlarang" class="w-full h-full object-contain pointer-events-none" />
+            {#if roiBox}
+              <div class="absolute border-2 border-rose-500 bg-rose-500/25 pointer-events-none" style="left:{roiBox.x1*100}%;top:{roiBox.y1*100}%;width:{(roiBox.x2-roiBox.x1)*100}%;height:{(roiBox.y2-roiBox.y1)*100}%"></div>
+            {/if}
+          </div>
+          <div class="grid grid-cols-3 gap-2 text-xs">
+            <div><label for="loit-s" class="block text-slate-400 mb-1">Anti Mondar-Mandir (dtk)</label><input id="loit-s" type="number" min="5" max="120" bind:value={loiterSec} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
+            <div><label for="qh-s" class="block text-slate-400 mb-1">Jam Hening Mulai</label><input id="qh-s" type="time" bind:value={quietStart} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
+            <div><label for="qh-e" class="block text-slate-400 mb-1">Jam Hening Selesai</label><input id="qh-e" type="time" bind:value={quietEnd} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
+          </div>
+          <div class="flex gap-2">
+            <button onclick={() => saveDangerZone(false)} class="flex-1 py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-sm">Simpan Zona Terlarang</button>
+            <button onclick={() => saveDangerZone(true)} class="px-4 py-2 rounded-xl bg-white/10 text-xs font-semibold">Hapus Zona</button>
+          </div>
         </section>
 
         <!-- 2. Jadwal Patroli Putar Kamera (21:00-05:00) -->

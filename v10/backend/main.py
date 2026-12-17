@@ -14,7 +14,7 @@ import uvicorn
 from . import db
 from .ai.worker import ai_worker
 from .api.app import app
-from .services import notifier, ptz, storage, tg_bot, tunnel
+from .services import notifier, ptz, storage, tg_bot, timelapse, tunnel
 from .settings import cfg
 from .video.detector import detector
 from .video.hub import hub
@@ -38,7 +38,8 @@ def boot_services():
     tunnel.tunnel.start()
     tg_bot.tg_bot.start()
     tg_bot.tg_bot.start_daily_report()
-    db.record_audit("system", "system", "v11_boot", f"port={cfg.V10_PORT}, hub={hub_ok}")
+    timelapse.timelapse.start()
+    db.record_audit("system", "system", "v12_boot", f"port={cfg.V10_PORT}, hub={hub_ok}")
 
 
 def main():

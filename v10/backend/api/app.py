@@ -6,7 +6,7 @@ import shutil
 import time
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
 from .. import db
@@ -14,8 +14,10 @@ from ..ai import deepseek_pool
 from ..services import auth as auth_svc
 from ..services import notifier as notifier_svc
 from ..services import ptz as ptz_svc
+from ..services import report as report_svc
 from ..services import storage as storage_svc
 from ..services import tg_bot as tg_bot_svc
+from ..services import timelapse as timelapse_svc
 from ..services import tunnel as tunnel_svc
 from ..settings import BASE_DIR, V10_DIR, cfg
 from ..video.detector import detector
@@ -140,21 +142,29 @@ class CameraConfigReq(BaseModel):
     rtsp_url: str = ""
 
 
+class DangerZoneReq(BaseModel):
+    danger_roi: str = ""
+    loiter_seconds: float = 15.0
+    quiet_start: str = ""
+    quiet_end: str = ""
+
+
 # --- Public & Auth ---
 @app.get("/api/app-version")
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "11.0",
-        "version_code": 12,
+        "version": "12.0",
+        "version_code": 13,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(apk.stat().st_size / 1024, 1) if apk.is_file() else 0,
         "highlights": [
-            "CCTV Satpam v11: Perekam 24 Jam (auto-deteksi FFmpeg) + Klip Event MP4 + go2rtc 1-Koneksi EZVIZ",
-            "Bot Telegram 2-Arah Interaktif (/foto, /status, /terakhir, /ringkas, /alarm, /putar, /cari, /sync, /plat)",
-            "Akses Luar Rumah Tanpa Vercel via Direct Cloudflare Tunnel + Dual-Link Auto-Failover",
-            "Pool DeepSeek 2 API Key x 5 Model + Kontrol PTZ 4-Arah + Analitik 7 Hari + R2 10 GB + Akun View-Only",
+            "CCTV Satpam v12: Zona Terlarang Interaktif (ROI) + Anti Mondar-Mandir + Mode Privasi 1-Klik",
+            "Generator Timelapse Harian Otomatis (24 Jam dirangkum menjadi video MP4 cepat)",
+            "Laporan Keamanan Harian Siap Cetak / Simpan PDF + Ringkasan Eksekutif DeepSeek",
+            "Zoom Digital 1x–3x Live View + Bot Telegram 2-Arah (/foto, /timelapse, /privasi, /laporan, /alarm, /putar, /cari)",
+            "go2rtc 1-Koneksi EZVIZ + Direct Tunnel Tanpa Vercel + Google Drive Cloud-First + R2 10 GB",
         ],
     }
 
@@ -251,6 +261,43 @@ def alarm_toggle_ep(req: AlarmReq, user: dict = Depends(require_admin)):
     return {"ok": True, "instant_alarm": cfg.INSTANT_ALARM}
 
 
+@app.post("/api/privacy")
+def privacy_toggle_ep(req: AlarmReq, user: dict = Depends(require_admin)):
+    cfg.update_env({"PRIVACY_MODE": "1" if req.enabled else "0"})
+    db.record_audit(user["email"], user["role"], "privacy_toggle", f"enabled={req.enabled}")
+    return {"ok": True, "privacy_mode": cfg.PRIVACY_MODE}
+
+
+@app.post("/api/config/danger-zone")
+def config_danger_zone_ep(req: DangerZoneReq, user: dict = Depends(require_admin)):
+    roi_clean = req.danger_roi.strip()
+    loit = max(5.0, float(req.loiter_seconds or 15.0))
+    cfg.update_env({
+        "DANGER_ROI": roi_clean,
+        "LOITER_SECONDS": str(int(loit)),
+        "QUIET_START": req.quiet_start.strip()[:5],
+        "QUIET_END": req.quiet_end.strip()[:5],
+    })
+    db.record_audit(user["email"], user["role"], "danger_zone_config", f"roi={roi_clean or 'clear'}, loiter={int(loit)}s")
+    return {"ok": True, "danger_roi": cfg.DANGER_ROI, "loiter_seconds": cfg.LOITER_SECONDS}
+
+
+@app.get("/api/timelapse/list")
+def timelapse_list_ep(user: dict = Depends(require_auth)):
+    return {"ok": True, **timelapse_svc.timelapse.list_timelapses()}
+
+
+@app.post("/api/timelapse/build")
+def timelapse_build_ep(user: dict = Depends(require_admin)):
+    db.record_audit(user["email"], user["role"], "timelapse_build", "Buat timelapse harian")
+    return timelapse_svc.timelapse.build_timelapse()
+
+
+@app.get("/api/report/daily.html")
+def report_daily_html_ep(day: str = "", user: dict = Depends(require_auth)):
+    return HTMLResponse(content=report_svc.render_daily_report_html(day=day))
+
+
 # --- Events, Media & Analytics ---
 @app.get("/api/events")
 def events_ep(limit: int = 50, suspicious_only: bool = False, q: str = "", user: dict = Depends(require_auth)):
@@ -264,7 +311,7 @@ def analytics_ep(days: int = 7, user: dict = Depends(require_auth)):
 
 @app.get("/api/media/{kind}/{filename}")
 def media_file_ep(kind: str, filename: str, user: dict = Depends(require_auth)):
-    if kind not in ("foto", "klip", "rekaman"):
+    if kind not in ("foto", "klip", "rekaman", "timelapse"):
         raise HTTPException(400, "Tipe media tidak valid.")
     safe_name = filename.replace("/", "").replace("\\", "").replace("..", "")
     target = (cfg.DATA_DIR / kind / safe_name).resolve()
@@ -348,6 +395,11 @@ def config_all_ep(user: dict = Depends(require_admin)):
     return {
         "rtsp_url": cfg.RTSP_URL,
         "instant_alarm": cfg.INSTANT_ALARM,
+        "privacy_mode": cfg.PRIVACY_MODE,
+        "danger_roi": cfg.DANGER_ROI,
+        "loiter_seconds": cfg.LOITER_SECONDS,
+        "quiet_start": cfg.QUIET_START,
+        "quiet_end": cfg.QUIET_END,
         "gdrive": {
             "mode": cfg.GDRIVE_BACKUP_MODE,
             "delete_local": cfg.GDRIVE_DELETE_LOCAL_AFTER_UPLOAD,
@@ -489,13 +541,17 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(time.time() - _BOOT_TS))
     return {
-        "version": "11.0",
+        "version": "12.0",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",
         "disk_free_gb": round(du.free / (1024 ** 3), 1),
         "disk_total_gb": round(du.total / (1024 ** 3), 1),
         "instant_alarm": cfg.INSTANT_ALARM,
+        "privacy_mode": cfg.PRIVACY_MODE,
+        "danger_roi": cfg.DANGER_ROI,
+        "loiter_seconds": cfg.LOITER_SECONDS,
+        "timelapse_frames_today": timelapse_svc.timelapse.frames_today_count(),
         "hub": hub.stream_stats(),
         "detector_online": detector.is_stream_online(),
         "fps": detector.fps,

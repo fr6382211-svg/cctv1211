@@ -15,7 +15,7 @@ import time
 import uuid
 from .. import db
 from ..ai import plate_ocr
-from ..settings import cfg, find_ffmpeg
+from ..settings import cfg, find_ffmpeg, parse_roi
 from .hub import hub
 
 _COCO_MAP = {
@@ -38,6 +38,7 @@ class DetectorEngine:
         self._thread: threading.Thread | None = None
         self.last_frame_ts = 0.0
         self.last_person_ts = 0.0
+        self._person_streak_start: float = 0.0
         self.latest_jpg: bytes = b""
         self.latest_jpg_ts: float = 0.0
         self.fps = 0.0
@@ -51,10 +52,24 @@ class DetectorEngine:
     def is_person_active(self) -> bool:
         return (time.time() - self.last_person_ts) < 15.0
 
-    def _is_night_hours(self) -> bool:
+    def _is_in_time_window(self, start_hhmm: str, end_hhmm: str) -> bool:
+        if not (start_hhmm and end_hhmm):
+            return False
         now_hhmm = datetime.datetime.now().strftime("%H:%M")
-        s, e = cfg.SUSPICIOUS_START, cfg.SUSPICIOUS_END
-        return (now_hhmm >= s or now_hhmm <= e) if s > e else (s <= now_hhmm <= e)
+        return (now_hhmm >= start_hhmm or now_hhmm <= end_hhmm) if start_hhmm > end_hhmm else (start_hhmm <= now_hhmm <= end_hhmm)
+
+    def _is_night_hours(self) -> bool:
+        return self._is_in_time_window(cfg.SUSPICIOUS_START, cfg.SUSPICIOUS_END)
+
+    def _is_quiet_hours(self) -> bool:
+        return self._is_in_time_window(cfg.QUIET_START, cfg.QUIET_END)
+
+    def point_in_danger_zone(self, cx_norm: float, cy_norm: float) -> bool:
+        roi = parse_roi(cfg.DANGER_ROI)
+        if not roi:
+            return False
+        x1, y1, x2, y2 = roi
+        return (x1 <= cx_norm <= x2) and (y1 <= cy_norm <= y2)
 
     def _save_clip_async(self, uid: str, frames: list):
         if not frames:
@@ -90,18 +105,39 @@ class DetectorEngine:
                 pass
         threading.Thread(target=_run, daemon=True, name=f"v10-clip-{uid[:8]}").start()
 
-    def handle_detection(self, label: str, category: str, jpg_bytes: bytes | None = None, crop_img=None, save_clip: bool = True) -> dict:
+    def handle_detection(
+        self,
+        label: str,
+        category: str,
+        jpg_bytes: bytes | None = None,
+        crop_img=None,
+        save_clip: bool = True,
+        box_center_norm: tuple[float, float] | None = None,
+    ) -> dict:
+        if cfg.PRIVACY_MODE:
+            return {"skipped": "privacy_mode", "uid": "", "suspicious": False}
+
         uid = f"{datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}_{uuid.uuid4().hex[:6]}"
         reasons: list[str] = []
         suspicious = False
-        if category == "person" and cfg.INSTANT_ALARM:
-            suspicious = True
-            reasons.append("Mode Siaga Penuh")
-        if category == "person" and self._is_night_hours():
-            suspicious = True
-            reasons.append("Jam Malam")
+        now_ts = time.time()
+
         if category == "person":
-            self.last_person_ts = time.time()
+            if (now_ts - self.last_person_ts) > 6.0 or self._person_streak_start <= 0.0:
+                self._person_streak_start = now_ts
+            self.last_person_ts = now_ts
+            if cfg.INSTANT_ALARM:
+                suspicious = True
+                reasons.append("Mode Siaga Penuh")
+            if self._is_night_hours():
+                suspicious = True
+                reasons.append("Jam Malam")
+            if box_center_norm and self.point_in_danger_zone(box_center_norm[0], box_center_norm[1]):
+                suspicious = True
+                reasons.append("Masuk Zona Terlarang")
+            if (now_ts - self._person_streak_start) >= cfg.LOITER_SECONDS:
+                suspicious = True
+                reasons.append(f"Mondar-Mandir > {int(cfg.LOITER_SECONDS)} dtk")
 
         plate = ""
         if category == "vehicle" and cfg.PLATE_OCR_ENABLED and crop_img is not None:
@@ -134,8 +170,9 @@ class DetectorEngine:
             camera_id=cfg.CAMERA_ID,
             plate_number=plate,
         )
-        # Kirim notifikasi langsung (tidak pernah menunggu DeepSeek!)
-        if callable(self._notifier_fn) and (suspicious or category == "person"):
+        # Kirim notifikasi langsung (tidak pernah menunggu DeepSeek!); Hormati Jam Hening untuk non-mencurigakan
+        quiet_skip = self._is_quiet_hours() and not suspicious
+        if callable(self._notifier_fn) and not quiet_skip and (suspicious or category == "person"):
             try:
                 self._notifier_fn(ev, jpg_bytes)
             except Exception:
@@ -231,10 +268,11 @@ class DetectorEngine:
                     self.fps = round(0.85 * self.fps + 0.15 * (1.0 / (now - prev_t)), 1)
                 prev_t = now
 
-                if now - last_det < cfg.DETECT_INTERVAL:
+                if cfg.PRIVACY_MODE or now - last_det < cfg.DETECT_INTERVAL:
                     continue
                 last_det = now
                 try:
+                    fh, fw = frame.shape[:2]
                     results = model.predict(frame, imgsz=cfg.YOLO_IMGSZ, conf=cfg.CONF, verbose=False)
                     for r in results:
                         for box in (r.boxes or []):
@@ -248,11 +286,14 @@ class DetectorEngine:
                                 continue
                             last_event_ts = now
                             ok_jpg, enc = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
-                            crop = None
-                            if cat == "vehicle":
-                                x1, y1, x2, y2 = [max(0, int(v)) for v in box.xyxy[0].tolist()]
-                                crop = frame[y1:y2, x1:x2]
-                            self.handle_detection(lbl, cat, enc.tobytes() if ok_jpg else None, crop_img=crop)
+                            x1, y1, x2, y2 = [max(0, int(v)) for v in box.xyxy[0].tolist()]
+                            cx_n = ((x1 + x2) / 2.0) / max(1, fw)
+                            cy_n = ((y1 + y2) / 2.0) / max(1, fh)
+                            crop = frame[y1:y2, x1:x2] if cat == "vehicle" else None
+                            self.handle_detection(
+                                lbl, cat, enc.tobytes() if ok_jpg else None,
+                                crop_img=crop, box_center_norm=(cx_n, cy_n),
+                            )
                             break
                 except Exception as e:
                     self.last_error = str(e)

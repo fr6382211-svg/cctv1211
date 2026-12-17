@@ -38,8 +38,8 @@ KEYSTORE = pathlib.Path(r"C:\Users\ASUS\.gemini\antigravity\brain\fe8cb24e-5d41-
 MANIFEST_XML = """<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="id.cctvsatpam.v10"
-    android:versionCode="12"
-    android:versionName="11.0-Standalone">
+    android:versionCode="13"
+    android:versionName="12.0-Standalone">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -52,7 +52,7 @@ MANIFEST_XML = """<?xml version="1.0" encoding="utf-8"?>
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
-        android:label="CCTV Satpam v11"
+        android:label="CCTV Satpam v12"
         android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="true"
         android:hardwareAccelerated="true"
@@ -460,7 +460,7 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface public String getAppInfo() {
-            return "{\"version\":\"11.0-Standalone\",\"vercel\":false,\"standalone\":true}";
+            return "{\"version\":\"12.0-Standalone\",\"vercel\":false,\"standalone\":true}";
         }
     }
 }
@@ -593,7 +593,7 @@ def build():
         ])
         verify = run([JAVA, "-jar", APKSIGNER_JAR, "verify", "--verbose", str(OUT_APK)])
         shutil.copy2(OUT_APK, V10_DIR / "CCTV-Satpam-v10.apk")
-        print(f"APK STANDALONE v11 (ZERO VERCEL) BUILT: {OUT_APK} ({OUT_APK.stat().st_size:,} bytes)")
+        print(f"APK STANDALONE v12 (ZERO VERCEL) BUILT: {OUT_APK} ({OUT_APK.stat().st_size:,} bytes)")
         print(verify.strip())
 
 

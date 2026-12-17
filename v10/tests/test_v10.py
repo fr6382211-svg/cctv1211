@@ -39,6 +39,7 @@ except ModuleNotFoundError:
     sys.modules["fastapi.middleware.cors"] = mc
     fr = types.ModuleType("fastapi.responses")
     fr.FileResponse = object
+    fr.HTMLResponse = object
     fr.StreamingResponse = object
     sys.modules["fastapi.responses"] = fr
 
@@ -48,8 +49,11 @@ from v10.backend.ai.worker import AIWorker
 from v10.backend.api import app as api_mod
 from v10.backend.services import auth as auth_svc
 from v10.backend.services import ptz as ptz_svc
+from v10.backend.services import report as report_svc
 from v10.backend.services import tg_bot as tg_svc
-from v10.backend.settings import cfg, find_ffmpeg
+from v10.backend.services import timelapse as timelapse_svc
+from v10.backend.settings import cfg, find_ffmpeg, parse_roi
+from v10.backend.video.detector import DetectorEngine
 from v10.backend.video.hub import VideoHub
 from v10.backend.video.watchdog import CameraWatchdog
 
@@ -236,8 +240,56 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "11.0" and ver["version_code"] == 12, ver
+    assert ver["version"] == "12.0" and ver["version_code"] == 13, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
+
+
+def test_v12_new_features():
+    # 1) parse_roi & Danger Zone + Loitering + Privacy Mode in DetectorEngine
+    assert parse_roi("0.2,0.3,0.8,0.9") == (0.2, 0.3, 0.8, 0.9)
+    assert parse_roi("0.8,0.3,0.2,0.9") is None
+    assert parse_roi("") is None
+
+    old_roi, old_priv, old_dir, old_upd = cfg.DANGER_ROI, cfg.PRIVACY_MODE, cfg.DATA_DIR, cfg.update_env
+    with tempfile.TemporaryDirectory() as td:
+        cfg.DATA_DIR = pathlib.Path(td)
+        cfg.DANGER_ROI = "0.2,0.2,0.8,0.8"
+        cfg.update_env = lambda u: [setattr(cfg, k, u[k] == "1") for k in u if k == "PRIVACY_MODE"]
+        try:
+            det = DetectorEngine()
+            assert det.point_in_danger_zone(0.5, 0.5) is True
+            assert det.point_in_danger_zone(0.05, 0.05) is False
+
+            # Privacy mode skips event creation
+            cfg.PRIVACY_MODE = True
+            sk = det.handle_detection("Orang", "person", save_clip=False, box_center_norm=(0.5, 0.5))
+            assert sk.get("skipped") == "privacy_mode"
+
+            # Danger zone flags intrusion as suspicious
+            cfg.PRIVACY_MODE = False
+            ev = det.handle_detection("Orang", "person", save_clip=False, box_center_norm=(0.5, 0.5))
+            assert ev["suspicious"] is True, ev
+
+            # Report HTML & Timelapse listing
+            html_out = report_svc.render_daily_report_html()
+            assert "Laporan Keamanan Harian" in html_out and "window.print()" in html_out
+            tl = timelapse_svc.timelapse.list_timelapses()
+            assert "videos" in tl and "frames_today" in tl
+
+            # Telegram /privasi & /timelapse
+            msgs = []
+            tg_svc.tg_bot.handle_command("/privasi on", send_text_fn=lambda t: msgs.append(t))
+            assert cfg.PRIVACY_MODE is True and "Privasi AKTIF" in msgs[-1]
+            tg_svc.tg_bot.handle_command("/privasi off", send_text_fn=lambda t: msgs.append(t))
+            assert cfg.PRIVACY_MODE is False
+            tg_svc.tg_bot.handle_command("/timelapse", send_text_fn=lambda t: msgs.append(t))
+            assert any("Timelapse:" in m for m in msgs)
+        finally:
+            cfg.DANGER_ROI = old_roi
+            cfg.PRIVACY_MODE = old_priv
+            cfg.DATA_DIR = old_dir
+            cfg.update_env = old_upd
+    print("[OK] Fitur baru v12 (Zona Terlarang ROI, Mode Privasi, Timelapse, Laporan PDF, Telegram /privasi & /timelapse) lulus")
 
 
 if __name__ == "__main__":
@@ -248,5 +300,6 @@ if __name__ == "__main__":
     test_watchdog_simulated_camera_recovery()
     test_plate_ocr_rbac_and_ptz()
     test_v11_telegram_ffmpeg_analytics_and_rbac()
+    test_v12_new_features()
     test_live_deepseek_2_keys()
-    print("\nALL V11 BACKEND VERIFICATION CHECKS PASSED!")
+    print("\nALL V12 BACKEND VERIFICATION CHECKS PASSED!")

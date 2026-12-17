@@ -25,14 +25,17 @@ from ..video.detector import detector
 from ..video.hub import hub
 from ..video.recorder import recorder
 from ..video.watchdog import watchdog
-from . import notifier, ptz, storage, tunnel
+from . import notifier, ptz, report, storage, timelapse, tunnel
 
 _BOT_COMMANDS = [
     {"command": "foto", "description": "Ambil foto live kamera sekarang"},
     {"command": "status", "description": "Status kamera, perekam, disk & link"},
     {"command": "terakhir", "description": "Kejadian terakhir yang terekam"},
     {"command": "ringkas", "description": "Ringkasan keamanan AI DeepSeek hari ini"},
+    {"command": "laporan", "description": "Statistik + ringkasan keamanan hari ini"},
+    {"command": "timelapse", "description": "Buat & lihat status video Timelapse hari ini"},
     {"command": "alarm", "description": "Mode Siaga Penuh: /alarm on atau /alarm off"},
+    {"command": "privasi", "description": "Mode Privasi (jeda deteksi): /privasi on|off"},
     {"command": "putar", "description": "Putar kamera PTZ: /putar kiri|kanan|atas|bawah|patroli"},
     {"command": "cari", "description": "Cari & pulihkan kamera di Wi-Fi + DeepSeek"},
     {"command": "sync", "description": "Upload & bersihkan lokal ke Google Drive"},
@@ -94,13 +97,15 @@ class TelegramBotService:
 
         if cmd in ("/start", "/help", "/bantuan", "menu"):
             reply = (
-                "🤖 Bot CCTV Satpam v11 Aktif!\n\n"
+                "🤖 Bot CCTV Satpam v12 Aktif!\n\n"
                 "Perintah siap pakai:\n"
                 "/foto — Ambil foto live kamera saat ini\n"
                 "/status — Cek FPS, perekam, disk, DeepSeek & link tunnel\n"
                 "/terakhir — Lihat kejadian AI terakhir\n"
-                "/ringkas — Ringkasan keamanan hari ini (DeepSeek)\n"
+                "/ringkas atau /laporan — Ringkasan keamanan & PDF hari ini\n"
+                "/timelapse — Buat video Timelapse 24 jam hari ini\n"
                 "/alarm on / off — Mode Siaga Penuh\n"
+                "/privasi on / off — Mode Privasi (jeda deteksi)\n"
                 "/putar kiri|kanan|atas|bawah|patroli — Geser PTZ\n"
                 "/cari — Cari & pulihkan kamera di Wi-Fi\n"
                 "/sync — Sync & hapus lokal ke Google Drive\n"
@@ -221,6 +226,38 @@ class TelegramBotService:
             msg = (
                 f"☁️ Google Drive Sync: +{res.get('uploaded', 0)} upload, -{res.get('deleted', 0)} file lokal dihapus ({res.get('freed_mb', 0)} MB bebas)."
                 if res.get("ok") else f"⚠️ Sync gagal: {res.get('error', 'Google Drive belum aktif')}"
+            )
+            send_txt(msg)
+            return msg
+
+        if cmd == "/privasi":
+            if arg in ("on", "1", "aktif", "nyala"):
+                cfg.update_env({"PRIVACY_MODE": "1"})
+                db.record_audit("telegram", "admin", "privacy_on", "Mode Privasi aktif via Telegram")
+                msg = "🙈 Mode Privasi AKTIF! Deteksi & penyimpanan event dijeda sementara sampai dimatikan."
+            elif arg in ("off", "0", "mati"):
+                cfg.update_env({"PRIVACY_MODE": "0"})
+                db.record_audit("telegram", "admin", "privacy_off", "Mode Privasi dimatikan via Telegram")
+                msg = "👁️ Mode Privasi DIMATIKAN. Deteksi & keamanan CCTV kembali aktif."
+            else:
+                msg = f"Mode Privasi saat ini: {'ON' if cfg.PRIVACY_MODE else 'OFF'}. Gunakan `/privasi on` atau `/privasi off`."
+            send_txt(msg)
+            return msg
+
+        if cmd == "/timelapse":
+            send_txt("🎞️ Memproses Timelapse hari ini...")
+            res = timelapse.timelapse.build_timelapse()
+            msg = f"🎞️ Timelapse: {res.get('message', '-')}"
+            send_txt(msg)
+            return msg
+
+        if cmd == "/laporan":
+            d = report.build_report_data()
+            msg = (
+                f"📋 Laporan Keamanan ({d['day']})\n"
+                f"• Total kejadian: {d['total_events']} (Mencurigakan: {d['suspicious_events']})\n"
+                f"• Kamera: {'Online' if d['camera_online'] else 'Offline'} | Perekam: {'Aktif' if d['recorder_running'] else 'Standby'}\n\n"
+                f"Ringkasan ({d['ai_provider']}):\n{d['ai_summary']}"
             )
             send_txt(msg)
             return msg

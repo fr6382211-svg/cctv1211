@@ -71,6 +71,23 @@ def atomic_write(path: pathlib.Path, data: bytes):
                 pass
 
 
+def parse_roi(raw: str) -> tuple[float, float, float, float] | None:
+    """Urai string ROI ter-normalisasi 'x1,y1,x2,y2' (0..1) atau kembalikan None bila kosong/invalid."""
+    s = (raw or "").strip()
+    if not s:
+        return None
+    parts = [p.strip() for p in s.split(",")]
+    if len(parts) != 4:
+        return None
+    try:
+        x1, y1, x2, y2 = (max(0.0, min(1.0, float(v))) for v in parts)
+    except ValueError:
+        return None
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return (x1, y1, x2, y2)
+
+
 def find_ffmpeg() -> str:
     """Cari binary ffmpeg.exe di PATH, folder proyek, WinGet, maupun imageio-ffmpeg."""
     found = shutil.which("ffmpeg")
@@ -144,6 +161,10 @@ class Settings:
         self.DAILY_REPORT_TIME = os.getenv("DAILY_REPORT_TIME", "07:00").strip()[:5] or "07:00"
         self.ROI = os.getenv("ROI", "0,0,1,1").strip() or "0,0,1,1"
         self.DANGER_ROI = os.getenv("DANGER_ROI", "").strip()
+        self.LOITER_SECONDS = max(5.0, _f("LOITER_SECONDS", 15.0))
+        self.PRIVACY_MODE = _b("PRIVACY_MODE", False)
+        self.QUIET_START = os.getenv("QUIET_START", "").strip()[:5]
+        self.QUIET_END = os.getenv("QUIET_END", "").strip()[:5]
 
         # Auth & RBAC (Supabase + local fallback)
         self.WEB_USER = os.getenv("WEB_USER", "admin").strip() or "admin"
