@@ -41,6 +41,7 @@ class DetectorEngine:
         self._person_streak_start: float = 0.0
         self.latest_jpg: bytes = b""
         self.latest_jpg_ts: float = 0.0
+        self.mjpeg_clients: int = 0
         self.fps = 0.0
         self.online = False
         self.last_error = ""
@@ -259,7 +260,8 @@ class DetectorEngine:
                 now = time.time()
                 self.last_frame_ts = now
                 self._pre_frames.append(frame)
-                if now - self.latest_jpg_ts >= 0.45:
+                jpg_interval = 0.12 if self.mjpeg_clients > 0 else 0.45
+                if now - self.latest_jpg_ts >= jpg_interval:
                     ok_live, enc_live = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
                     if ok_live:
                         self.latest_jpg = enc_live.tobytes()

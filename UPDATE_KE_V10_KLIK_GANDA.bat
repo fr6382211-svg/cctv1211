@@ -1,9 +1,9 @@
 @echo off
 setlocal EnableDelayedExpansion
-title UPDATE OTOMATIS KE CCTV SATPAM v10 (TANPA GIT & TANPA KEYBOARD)
+title UPDATE OTOMATIS KE CCTV SATPAM v12 (TANPA GIT & TANPA KEYBOARD)
 
 echo ==============================================================
-echo   UPDATE OTOMATIS KE CCTV SATPAM v10 (TANPA GIT, CUKUP KLIK!)
+echo   UPDATE OTOMATIS KE CCTV SATPAM v12 (TANPA GIT, CUKUP KLIK!)
 echo   Tidak perlu mengetik apa pun. Tunggu sampai selesai...
 echo ==============================================================
 echo.

@@ -27,20 +27,26 @@ except ModuleNotFoundError:
         def add_middleware(self, *a, **kw): pass
         def get(self, *a, **kw): return lambda fn: fn
         def post(self, *a, **kw): return lambda fn: fn
+    class _StubResp:
+        def __init__(self, content=b"", media_type="", headers=None, **kw):
+            self.content = content
+            self.body_iterator = content
+            self.media_type = media_type
+            self.headers = headers or {}
     fa.FastAPI = lambda *a, **kw: _App()
     fa.Depends = lambda x=None: x
     fa.HTTPException = HTTPException
     fa.Request = object
-    fa.Response = object
+    fa.Response = _StubResp
     sys.modules["fastapi"] = fa
     mc = types.ModuleType("fastapi.middleware.cors")
     mc.CORSMiddleware = object
     sys.modules["fastapi.middleware"] = types.ModuleType("fastapi.middleware")
     sys.modules["fastapi.middleware.cors"] = mc
     fr = types.ModuleType("fastapi.responses")
-    fr.FileResponse = object
-    fr.HTMLResponse = object
-    fr.StreamingResponse = object
+    fr.FileResponse = _StubResp
+    fr.HTMLResponse = _StubResp
+    fr.StreamingResponse = _StubResp
     sys.modules["fastapi.responses"] = fr
 
 from v10.backend import db
@@ -118,6 +124,7 @@ def test_video_hub_single_connection_config():
             yml = h.write_config("rtsp://admin:pass@192.168.1.3:554/h264_stream")
             txt = yml.read_text(encoding="utf-8")
             assert "cam_main:" in txt and "192.168.1.3:554/h264_stream" in txt
+            assert "candidates:" in txt and f":{cfg.GO2RTC_WEBRTC_PORT}" in txt
             assert h.local_rtsp_url() == f"rtsp://127.0.0.1:{cfg.GO2RTC_RTSP_PORT}/cam_main"
         finally:
             cfg.DATA_DIR = old_dir
@@ -240,7 +247,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "12.0" and ver["version_code"] == 13, ver
+    assert ver["version"] == "12.1" and ver["version_code"] == 14, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -292,6 +299,55 @@ def test_v12_new_features():
     print("[OK] Fitur baru v12 (Zona Terlarang ROI, Mode Privasi, Timelapse, Laporan PDF, Telegram /privasi & /timelapse) lulus")
 
 
+def test_v12_1_live_stream_and_switch_bat():
+    bat_txt = (ROOT / "v10" / "scripts" / "switch_to_v10.bat").read_text(encoding="utf-8")
+    assert "-eq '10.0'" not in bat_txt, "switch_to_v10.bat tidak boleh mengecek versi eksak 10.0"
+    assert "-ge 10.0" in bat_txt and "8555" in bat_txt
+
+    from v10.backend.video.detector import detector
+
+    old_jpg, old_ts = detector.latest_jpg, detector.latest_jpg_ts
+    detector.latest_jpg = b"\xff\xd8\xff\xe0TEST_JPEG_FRAME\xff\xd9"
+    detector.latest_jpg_ts = __import__("time").time()
+    tok = auth_svc._local_token("cctv@fathur.id")
+    try:
+        try:
+            from fastapi.testclient import TestClient
+            use_client = True
+        except Exception:
+            use_client = False
+
+        if use_client:
+            client = TestClient(api_mod.app)
+            r_jpg = client.get(f"/live.jpg?access_token={tok}")
+            assert r_jpg.status_code == 200 and r_jpg.content.startswith(b"\xff\xd8")
+
+            with client.stream("GET", f"/api/live.mjpeg?access_token={tok}") as r_mj:
+                assert r_mj.status_code == 200
+                assert "multipart/x-mixed-replace" in (r_mj.headers.get("content-type") or "")
+                first_bytes = b""
+                for chunk in r_mj.iter_bytes():
+                    first_bytes += chunk
+                    if b"\xff\xd8" in first_bytes:
+                        break
+                assert b"--frame" in first_bytes and b"\xff\xd8" in first_bytes
+        else:
+            adm = {"email": "cctv@fathur.id", "role": "admin"}
+            r_jpg = api_mod.live_jpg_ep(user=adm)
+            assert r_jpg.content.startswith(b"\xff\xd8") and r_jpg.media_type == "image/jpeg"
+            r_mj = api_mod.live_mjpeg_ep(None, user=adm)
+            assert "multipart/x-mixed-replace" in r_mj.media_type
+            gen = r_mj.body_iterator
+            frame = next(gen)
+            assert b"--frame" in frame and b"\xff\xd8" in frame
+            gen.close()
+            assert detector.mjpeg_clients == 0
+    finally:
+        detector.latest_jpg = old_jpg
+        detector.latest_jpg_ts = old_ts
+    print("[OK] v12.1 Live Stream (/live.jpg, /api/live.mjpeg), WebRTC candidate & switch_to_v10.bat lulus")
+
+
 if __name__ == "__main__":
     test_ast_all_v10_python()
     test_unified_sqlite_and_ai_worker()
@@ -301,5 +357,6 @@ if __name__ == "__main__":
     test_plate_ocr_rbac_and_ptz()
     test_v11_telegram_ffmpeg_analytics_and_rbac()
     test_v12_new_features()
+    test_v12_1_live_stream_and_switch_bat()
     test_live_deepseek_2_keys()
     print("\nALL V12 BACKEND VERIFICATION CHECKS PASSED!")

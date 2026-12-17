@@ -154,8 +154,8 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "12.0",
-        "version_code": 13,
+        "version": "12.1",
+        "version_code": 14,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(apk.stat().st_size / 1024, 1) if apk.is_file() else 0,
@@ -202,6 +202,7 @@ def webrtc_offer_ep(req: WebRTCOfferReq, user: dict = Depends(require_auth)):
     return {"ok": True, "sdp": ans}
 
 
+@app.get("/live.jpg")
 @app.get("/api/live.jpg")
 def live_jpg_ep(user: dict = Depends(require_auth)):
     if detector.latest_jpg and (time.time() - detector.latest_jpg_ts) < 5.0:
@@ -210,6 +211,52 @@ def live_jpg_ep(user: dict = Depends(require_auth)):
     if not jpg:
         raise HTTPException(503, "Snapshot kamera belum tersedia.")
     return Response(content=jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/live.mjpeg")
+def live_mjpeg_ep(request: Request, user: dict = Depends(require_auth)):
+    def _gen():
+        detector.mjpeg_clients += 1
+        last_sent_ts = 0.0
+        try:
+            while True:
+                now = time.time()
+                jpg = b""
+                if detector.latest_jpg and (now - detector.latest_jpg_ts) < 4.0:
+                    if detector.latest_jpg_ts > last_sent_ts or (now - last_sent_ts) >= 0.14:
+                        jpg = detector.latest_jpg
+                        last_sent_ts = now
+                else:
+                    snap = hub.snapshot_jpeg(timeout=2.5)
+                    if snap:
+                        jpg = snap
+                        last_sent_ts = now
+                    elif detector.latest_jpg:
+                        jpg = detector.latest_jpg
+                        last_sent_ts = now
+                if jpg:
+                    yield (
+                        b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                        + str(len(jpg)).encode("ascii")
+                        + b"\r\n\r\n"
+                        + jpg
+                        + b"\r\n"
+                    )
+                    time.sleep(0.14)
+                else:
+                    time.sleep(0.5)
+        finally:
+            detector.mjpeg_clients = max(0, detector.mjpeg_clients - 1)
+
+    return StreamingResponse(
+        _gen(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.get("/api/camera/status")

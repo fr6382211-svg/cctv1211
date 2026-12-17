@@ -21,22 +21,27 @@ if not exist "go2rtc.exe" (
 )
 
 echo [1/3] Menghentikan proses sistem lama secara bersih...
-powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'main\.py|detector\.py|recorder\.py|server\.py' -and $_.CommandLine -notmatch 'v10\.backend' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'main\.py|detector\.py|recorder\.py|server\.py|v10\.backend|go2rtc' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 timeout /t 2 /nobreak >nul
 
-echo [2/3] Menyalakan CCTV Satpam v10 (go2rtc 1-koneksi + API + Svelte 5)...
+echo [1b] Membuka port Firewall LAN (8000 API & 8555 WebRTC)...
+netsh advfirewall firewall show rule name="CCTV Satpam API" >nul 2>&1 || netsh advfirewall firewall add rule name="CCTV Satpam API" dir=in action=allow protocol=TCP localport=8000 >nul 2>&1
+netsh advfirewall firewall show rule name="CCTV Satpam WebRTC TCP" >nul 2>&1 || netsh advfirewall firewall add rule name="CCTV Satpam WebRTC TCP" dir=in action=allow protocol=TCP localport=8555 >nul 2>&1
+netsh advfirewall firewall show rule name="CCTV Satpam WebRTC UDP" >nul 2>&1 || netsh advfirewall firewall add rule name="CCTV Satpam WebRTC UDP" dir=in action=allow protocol=UDP localport=8555 >nul 2>&1
+
+echo [2/3] Menyalakan CCTV Satpam v12 (go2rtc 1-koneksi + API + Svelte 5)...
 start "CCTV Satpam v10" /min cmd /c "%~dp0run_v10.bat"
 
-echo [3/3] Memverifikasi kesehatan v10 (batas tunggu 120 detik)...
+echo [3/3] Memverifikasi kesehatan v12 (batas tunggu 120 detik)...
 set "OK=0"
 for /L %%I in (1,1,40) do (
     timeout /t 3 /nobreak >nul
-    powershell -NoProfile -Command "try { $r=Invoke-RestMethod -Uri 'http://127.0.0.1:8000/api/app-version' -TimeoutSec 2; if($r.version -eq '10.0'){ exit 0 } else { exit 1 } } catch { exit 1 }"
+    powershell -NoProfile -Command "try { $r=Invoke-RestMethod -Uri 'http://127.0.0.1:8000/api/app-version' -TimeoutSec 2; $v=0.0; if([double]::TryParse([string]$r.version,[ref]$v) -and $v -ge 10.0){ exit 0 } else { exit 1 } } catch { exit 1 }"
     if not errorlevel 1 (
         set "OK=1"
         goto :done_check
     )
-    echo       Menunggu v10 siap... ^(%%I/40^)
+    echo       Menunggu v12 siap... ^(%%I/40^)
 )
 
 :done_check

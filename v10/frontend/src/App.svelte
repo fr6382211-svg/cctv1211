@@ -32,11 +32,18 @@
   // Live & telemetry
   let status = $state<any>(null);
   let webrtcActive = $state(false);
+  let liveMode = $state<'connecting' | 'webrtc' | 'mjpeg' | 'snapshot' | 'v9'>('connecting');
+  let isLegacyV9 = $state(false);
   let videoEl = $state<HTMLVideoElement | null>(null);
   let videoWrapEl = $state<HTMLDivElement | null>(null);
   let snapSrc = $state('');
+  let mjpegSrc = $state('');
   let liveZoom = $state(1);
   let pc: RTCPeerConnection | null = null;
+  let webrtcWatchdog: ReturnType<typeof setTimeout> | null = null;
+  let snapTimer: ReturnType<typeof setInterval> | null = null;
+  let webrtcGen = 0;
+  let fallbackGen = 0;
 
   // Events & Analytics
   let events = $state<any[]>([]);
@@ -185,39 +192,172 @@
   }
 
   function logout() {
-    if (pc) { pc.close(); pc = null; }
+    stopLiveStreams();
     clearSession();
     authed = false;
+    isLegacyV9 = false;
     tab = 'live';
   }
 
-  async function startWebRTC() {
-    if (!authed) return;
+  function stopLiveStreams() {
+    webrtcGen++;
+    fallbackGen++;
+    if (webrtcWatchdog) { clearTimeout(webrtcWatchdog); webrtcWatchdog = null; }
+    if (snapTimer) { clearInterval(snapTimer); snapTimer = null; }
     if (pc) { pc.close(); pc = null; }
     webrtcActive = false;
+    mjpegSrc = '';
+  }
+
+  function switchTab(next: Tab) {
+    if (next === tab) return;
+    tab = next;
+    if (next === 'live') startWebRTC();
+    else stopLiveStreams();
+    if (next === 'events') loadEvents();
+    else if (next === 'drive') loadDrive();
+    else if (next === 'plates') loadPlates();
+    else if (next === 'settings') loadAdminConfig();
+  }
+
+  function startLiveFallback(preferMjpeg = true) {
+    if (!authed || tab !== 'live') return;
+    const fgen = ++fallbackGen;
+    if (snapTimer) { clearInterval(snapTimer); snapTimer = null; }
+
+    if (isLegacyV9) {
+      liveMode = 'v9';
+      mjpegSrc = '';
+      const pollV9 = () => {
+        if (fgen !== fallbackGen || webrtcActive || tab !== 'live') return;
+        const url = mediaUrl(`/live.jpg?t=${Date.now()}`);
+        const img = new Image();
+        img.onload = () => {
+          if (fgen === fallbackGen && !webrtcActive && tab === 'live') snapSrc = url;
+        };
+        img.src = url;
+      };
+      pollV9();
+      snapTimer = setInterval(pollV9, 600);
+      return;
+    }
+
+    if (preferMjpeg) {
+      liveMode = 'mjpeg';
+      mjpegSrc = mediaUrl(`/api/live.mjpeg?t=${Date.now()}`);
+      return;
+    }
+
+    liveMode = 'snapshot';
+    mjpegSrc = '';
+    const pollSnap = () => {
+      if (fgen !== fallbackGen || webrtcActive || tab !== 'live') return;
+      const url = mediaUrl(`/api/live.jpg?t=${Date.now()}`);
+      const img = new Image();
+      img.onload = () => {
+        if (fgen === fallbackGen && !webrtcActive && tab === 'live') snapSrc = url;
+      };
+      img.onerror = () => {
+        const legacyUrl = mediaUrl(`/live.jpg?t=${Date.now()}`);
+        const img2 = new Image();
+        img2.onload = () => {
+          if (fgen === fallbackGen && !webrtcActive && tab === 'live') snapSrc = legacyUrl;
+        };
+        img2.src = legacyUrl;
+      };
+      img.src = url;
+    };
+    pollSnap();
+    snapTimer = setInterval(pollSnap, 600);
+  }
+
+  async function startWebRTC() {
+    if (!authed || tab !== 'live') return;
+    const wgen = ++webrtcGen;
+    if (webrtcWatchdog) { clearTimeout(webrtcWatchdog); webrtcWatchdog = null; }
+    if (pc) { pc.close(); pc = null; }
+    webrtcActive = false;
+
+    if (isLegacyV9) {
+      startLiveFallback(false);
+      return;
+    }
+
+    // Tampilkan stream MJPEG langsung (<1 detik) sembari negosiasi WebRTC di latar belakang
+    startLiveFallback(true);
+
+    webrtcWatchdog = setTimeout(() => {
+      if (wgen === webrtcGen && !webrtcActive) {
+        if (pc) { pc.close(); pc = null; }
+      }
+    }, 4500);
+
     try {
       const conn = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
       pc = conn;
       conn.addTransceiver('video', { direction: 'recvonly' });
       conn.ontrack = (ev) => {
+        if (wgen !== webrtcGen) return;
         if (videoEl && ev.streams[0]) {
           videoEl.srcObject = ev.streams[0];
-          webrtcActive = true;
+          const promoteWebRTC = () => {
+            if (wgen === webrtcGen && videoEl && videoEl.videoWidth > 0) {
+              webrtcActive = true;
+              liveMode = 'webrtc';
+              mjpegSrc = '';
+              fallbackGen++;
+              if (snapTimer) { clearInterval(snapTimer); snapTimer = null; }
+            }
+          };
+          videoEl.onloadeddata = promoteWebRTC;
+          videoEl.onplaying = promoteWebRTC;
+          videoEl.play().catch(() => {});
         }
       };
+      const onConnDrop = () => {
+        if (wgen !== webrtcGen) return;
+        const st = conn.iceConnectionState || conn.connectionState;
+        if (st === 'failed' || st === 'disconnected' || st === 'closed') {
+          if (webrtcActive) {
+            webrtcActive = false;
+            startLiveFallback(true);
+          }
+        }
+      };
+      conn.oniceconnectionstatechange = onConnDrop;
+      conn.onconnectionstatechange = onConnDrop;
+
       const offer = await conn.createOffer();
       await conn.setLocalDescription(offer);
+
+      await new Promise<void>((resolve) => {
+        if (conn.iceGatheringState === 'complete') { resolve(); return; }
+        const done = () => {
+          conn.removeEventListener('icegatheringstatechange', onGather);
+          resolve();
+        };
+        const onGather = () => {
+          if (conn.iceGatheringState === 'complete') done();
+        };
+        conn.addEventListener('icegatheringstatechange', onGather);
+        setTimeout(done, 1500);
+      });
+
+      if (wgen !== webrtcGen) return;
+      const localSdp = conn.localDescription?.sdp || offer.sdp || '';
       const r = await apiFetch('/api/webrtc/offer', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sdp: offer.sdp }),
+        body: JSON.stringify({ sdp: localSdp }),
       });
       if (!r.ok) throw new Error('WebRTC belum siap');
       const d = await r.json();
+      if (wgen !== webrtcGen) return;
       await conn.setRemoteDescription({ type: 'answer', sdp: d.sdp });
     } catch {
-      webrtcActive = false;
-      snapSrc = mediaUrl(`/api/live.jpg?t=${Date.now()}`);
+      if (wgen === webrtcGen) {
+        webrtcActive = false;
+      }
     }
   }
 
@@ -226,7 +366,12 @@
       const r = await apiFetch('/api/status');
       if (r.status === 401) { logout(); return; }
       if (r.ok) {
+        const prevV9 = isLegacyV9;
         status = await r.json();
+        isLegacyV9 = Boolean(status && !status.version && (status.detektor !== undefined || status.camera_diag !== undefined));
+        if (!prevV9 && isLegacyV9 && tab === 'live') {
+          startLiveFallback(false);
+        }
         if (status?.ai?.primary_model) dsModel = status.ai.primary_model;
         if (status?.tunnel?.url && !remoteUrl) {
           remoteUrl = status.tunnel.url;
@@ -579,10 +724,9 @@
     const timer = setInterval(() => {
       if (authed) {
         refreshStatus();
-        if (!webrtcActive && tab === 'live') snapSrc = mediaUrl(`/api/live.jpg?t=${Date.now()}`);
       }
     }, 5000);
-    return () => { clearInterval(timer); if (pc) pc.close(); };
+    return () => { clearInterval(timer); stopLiveStreams(); };
   });
 </script>
 
@@ -647,8 +791,8 @@
 
       <div class="flex items-center gap-2 text-xs">
         <span class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-white/10 bg-white/5">
-          <span class="h-2 w-2 rounded-full {status?.detector_online ? 'bg-emerald-400' : 'bg-amber-400'}"></span>
-          {status?.detector_online ? `Live ${status.fps || 0} FPS` : 'Menghubungkan...'}
+          <span class="h-2 w-2 rounded-full {(status?.detector_online || status?.detektor === 'AKTIF' || (status?.fps > 0)) ? 'bg-emerald-400' : 'bg-amber-400'}"></span>
+          {(status?.detector_online || status?.detektor === 'AKTIF' || (status?.fps > 0)) ? `Live ${status.fps || 0} FPS` : 'Menghubungkan...'}
         </span>
         <span class="hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/10 bg-white/5 text-slate-300">
           Disk {status?.disk_free_gb ?? '-'} GB
@@ -668,12 +812,14 @@
                 <track kind="captions" />
               </video>
               {#if !webrtcActive}
-                {#if snapSrc}
+                {#if liveMode === 'mjpeg' && mjpegSrc}
+                  <img src={mjpegSrc} alt="Live CCTV Stream" onerror={() => startLiveFallback(false)} class="w-full h-full object-contain" />
+                {:else if snapSrc}
                   <img src={snapSrc} alt="Live CCTV" class="w-full h-full object-contain" />
                 {:else}
                   <div class="text-slate-500 text-sm h-full flex flex-col items-center justify-center gap-2">
                     <Video size={36} />
-                    <span>{status?.privacy_mode ? 'Mode Privasi Aktif (Kamera Dijeda)' : 'Menunggu stream go2rtc...'}</span>
+                    <span>{status?.privacy_mode ? 'Mode Privasi Aktif (Kamera Dijeda)' : 'Menunggu stream kamera...'}</span>
                   </div>
                 {/if}
               {/if}
@@ -685,8 +831,8 @@
               {/if}
             </div>
             <div class="absolute top-3 left-3 flex flex-wrap items-center gap-2">
-              <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-black/75 border border-white/15 {webrtcActive ? 'text-emerald-400' : 'text-amber-300'}">
-                {webrtcActive ? '● WebRTC Real-Time' : '● Snapshot Cadangan'}
+              <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-black/75 border border-white/15 {(webrtcActive || liveMode === 'mjpeg') ? 'text-emerald-400' : 'text-amber-300'}">
+                {webrtcActive ? '● WebRTC Real-Time' : liveMode === 'mjpeg' ? '● Live Stream MJPEG' : liveMode === 'v9' ? '● Mode Kompatibel v9' : '● Live Snapshot'}
               </span>
               {#if status?.instant_alarm}
                 <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-600/90 text-white animate-pulse">🔔 SIAGA PENUH</span>
@@ -702,14 +848,20 @@
               {/each}
             </div>
             <div class="absolute bottom-3 right-3 flex items-center gap-2">
-              <a href={mediaUrl('/api/live.jpg')} target="_blank" rel="noopener" title="Foto Snapshot" class="p-2 rounded-lg bg-black/75 hover:bg-black border border-white/15 text-xs"><Camera size={14} /></a>
+              <a href={mediaUrl(isLegacyV9 ? '/live.jpg' : '/api/live.jpg')} target="_blank" rel="noopener" title="Foto Snapshot" class="p-2 rounded-lg bg-black/75 hover:bg-black border border-white/15 text-xs"><Camera size={14} /></a>
               <button onclick={() => { try { window.AndroidBridge?.enterPiP?.(); } catch {} }} title="Mode PiP" class="p-2 rounded-lg bg-black/75 hover:bg-black border border-white/15 text-xs"><PictureInPicture2 size={14} /></button>
               <button onclick={() => videoWrapEl?.requestFullscreen?.()} title="Layar Penuh" class="p-2 rounded-lg bg-black/75 hover:bg-black border border-white/15 text-xs"><Maximize2 size={14} /></button>
               <button onclick={startWebRTC} class="px-3 py-1.5 rounded-lg bg-black/75 hover:bg-black border border-white/15 text-xs font-semibold flex items-center gap-1.5">
-                <RefreshCw size={13} /> WebRTC
+                <RefreshCw size={13} /> {isLegacyV9 ? 'Refresh' : 'WebRTC'}
               </button>
             </div>
           </div>
+
+          {#if isLegacyV9}
+            <div class="mx-3 mt-3 px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-200 text-xs">
+              Server laptop masih menjalankan <b>v9</b>. Klik ganda <b>UPDATE_KE_V10_KLIK_GANDA.bat</b> di laptop server untuk mengaktifkan <b>v12.1 + WebRTC Real-Time</b>.
+            </div>
+          {/if}
 
           <!-- Telemetry Grid -->
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 border-t border-white/10 text-xs">
@@ -1174,20 +1326,20 @@
 
     <!-- Bottom Navigation (Atur strictly hidden for View-Only) -->
     <nav class="fixed bottom-0 inset-x-0 z-30 border-t border-white/10 bg-[#070b14]/95 backdrop-blur px-2 py-2 flex justify-around">
-      <button onclick={() => { tab = 'live'; }} class="flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-xs {tab === 'live' ? 'text-emerald-400 font-bold' : 'text-slate-400'}">
+      <button onclick={() => switchTab('live')} class="flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-xs {tab === 'live' ? 'text-emerald-400 font-bold' : 'text-slate-400'}">
         <Video size={18} /> Live
       </button>
-      <button onclick={() => { tab = 'events'; loadEvents(); }} class="flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-xs {tab === 'events' ? 'text-emerald-400 font-bold' : 'text-slate-400'}">
+      <button onclick={() => switchTab('events')} class="flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-xs {tab === 'events' ? 'text-emerald-400 font-bold' : 'text-slate-400'}">
         <AlertTriangle size={18} /> Kejadian
       </button>
-      <button onclick={() => { tab = 'drive'; loadDrive(); }} class="flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-xs {tab === 'drive' ? 'text-emerald-400 font-bold' : 'text-slate-400'}">
+      <button onclick={() => switchTab('drive')} class="flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-xs {tab === 'drive' ? 'text-emerald-400 font-bold' : 'text-slate-400'}">
         <HardDrive size={18} /> Drive
       </button>
-      <button onclick={() => { tab = 'plates'; loadPlates(); }} class="flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-xs {tab === 'plates' ? 'text-emerald-400 font-bold' : 'text-slate-400'}">
+      <button onclick={() => switchTab('plates')} class="flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-xs {tab === 'plates' ? 'text-emerald-400 font-bold' : 'text-slate-400'}">
         <Car size={18} /> Plat
       </button>
       {#if role === 'admin'}
-        <button onclick={() => { tab = 'settings'; loadAdminConfig(); }} class="flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-xs {tab === 'settings' ? 'text-emerald-400 font-bold' : 'text-slate-400'}">
+        <button onclick={() => switchTab('settings')} class="flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-xs {tab === 'settings' ? 'text-emerald-400 font-bold' : 'text-slate-400'}">
           <Settings size={18} /> Atur
         </button>
       {/if}

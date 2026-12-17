@@ -19,6 +19,20 @@ import zipfile
 from ..settings import BASE_DIR, cfg
 
 
+def _detect_lan_ip() -> str:
+    """Deteksi IP LAN host agar ICE candidate WebRTC go2rtc bisa dijangkau HP di Wi-Fi."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.4)
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return ip
+    except OSError:
+        pass
+    return ""
+
+
 class VideoHub:
     def __init__(self, stream_name: str = "cam_main"):
         self.stream_name = stream_name
@@ -89,6 +103,7 @@ class VideoHub:
         yml_path = cfg.DATA_DIR / "go2rtc_v10.yaml"
         src = (source_rtsp or cfg.RTSP_URL).strip()
         self._source_url = src
+        lan_ip = _detect_lan_ip()
         lines = [
             "api:",
             f'  listen: "127.0.0.1:{cfg.GO2RTC_API_PORT}"',
@@ -97,8 +112,12 @@ class VideoHub:
             f'  listen: "127.0.0.1:{cfg.GO2RTC_RTSP_PORT}"',
             "webrtc:",
             f'  listen: ":{cfg.GO2RTC_WEBRTC_PORT}"',
-            "streams:",
+            "  candidates:",
         ]
+        if lan_ip:
+            lines.append(f'    - "{lan_ip}:{cfg.GO2RTC_WEBRTC_PORT}"')
+        lines.append(f'    - "stun:{cfg.GO2RTC_WEBRTC_PORT}"')
+        lines.append("streams:")
         if src:
             src_cfg = src
             lines.append(f"  {self.stream_name}:")

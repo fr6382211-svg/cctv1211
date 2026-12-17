@@ -38,8 +38,8 @@ KEYSTORE = pathlib.Path(r"C:\Users\ASUS\.gemini\antigravity\brain\fe8cb24e-5d41-
 MANIFEST_XML = """<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="id.cctvsatpam.v10"
-    android:versionCode="13"
-    android:versionName="12.0-Standalone">
+    android:versionCode="14"
+    android:versionName="12.1-Standalone">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -460,7 +460,7 @@ public class MainActivity extends Activity {
             });
         }
         @JavascriptInterface public String getAppInfo() {
-            return "{\"version\":\"12.0-Standalone\",\"vercel\":false,\"standalone\":true}";
+            return "{\"version\":\"12.1-Standalone\",\"vercel\":false,\"standalone\":true}";
         }
     }
 }
