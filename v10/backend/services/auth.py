@@ -8,10 +8,14 @@ import hashlib
 import hmac
 import json
 import secrets
+import threading
 import time
 import urllib.error
 import urllib.request
 from ..settings import cfg
+
+_cache_lock = threading.Lock()
+_token_cache: dict[str, tuple[float, dict]] = {}
 
 
 def role_for_email(email: str) -> str:
@@ -111,6 +115,11 @@ def verify_token(token: str) -> dict | None:
     loc = _verify_local_token(token)
     if loc:
         return loc
+    now = time.time()
+    with _cache_lock:
+        cached = _token_cache.get(token)
+        if cached and cached[0] > now:
+            return dict(cached[1])
     if not (cfg.SUPABASE_URL and cfg.SUPABASE_PUBLISHABLE_KEY):
         return None
     req = urllib.request.Request(
@@ -122,7 +131,15 @@ def verify_token(token: str) -> dict | None:
             u = json.loads(r.read().decode("utf-8", "ignore"))
         em = str(u.get("email") or "").lower()
         if em:
-            return {"email": em, "role": role_for_email(em)}
+            info = {"email": em, "role": role_for_email(em)}
+            with _cache_lock:
+                if len(_token_cache) >= 256:
+                    for k in [k for k, v in _token_cache.items() if v[0] <= now]:
+                        _token_cache.pop(k, None)
+                    if len(_token_cache) >= 256:
+                        _token_cache.pop(next(iter(_token_cache)), None)
+                _token_cache[token] = (now + 300.0, info)
+            return info
     except Exception:
         pass
     return None

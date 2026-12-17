@@ -6,6 +6,7 @@ import json
 import pathlib
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -67,6 +68,15 @@ def edit_telegram_text(chat_id: str, message_id: int, text: str, reply_markup: d
         )
         urllib.request.urlopen(req, timeout=10.0).read()
         return True
+    except urllib.error.HTTPError as e:
+        err_body = ""
+        try:
+            err_body = e.read().decode("utf-8", "ignore").lower()
+        except Exception:
+            pass
+        if "message is not modified" in err_body:
+            return True
+        return send_telegram_text(text, chat_id=cid, reply_markup=reply_markup)
     except Exception:
         return send_telegram_text(text, chat_id=cid, reply_markup=reply_markup)
 

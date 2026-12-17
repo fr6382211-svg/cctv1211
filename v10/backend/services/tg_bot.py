@@ -59,9 +59,26 @@ class TelegramBotService:
         self._stop = threading.Event()
         self._poll_thread: threading.Thread | None = None
         self._daily_thread: threading.Thread | None = None
+        self._sem = threading.Semaphore(6)
         self.running = False
         self.last_command_ts = ""
         self.last_command = ""
+        self.last_error = ""
+
+    def _dispatch_async(self, fn):
+        def _run():
+            self._sem.acquire()
+            try:
+                fn()
+            except Exception as e:
+                self.last_error = str(e)
+                print(f"[v12-tg] error: {e}", flush=True)
+            finally:
+                self._sem.release()
+
+        t = threading.Thread(target=_run, daemon=True, name="v12-tg-worker")
+        t.start()
+        return t
 
     def _register_commands(self):
         if not cfg.TELEGRAM_TOKEN:
@@ -721,17 +738,31 @@ class TelegramBotService:
                         cid = str((cb_msg.get("chat") or {}).get("id") or "")
                         mid = int(cb_msg.get("message_id") or 0)
                         cb_data = str(cbq.get("data") or "").strip()
-                        notifier.answer_callback_query(cb_id)
-                        if cid == allowed_cid and cb_data:
-                            self.handle_callback(cb_data, chat_id=cid, message_id=mid)
+
+                        def _handle_cb(_cb_id=cb_id, _cid=cid, _mid=mid, _data=cb_data):
+                            notifier.answer_callback_query(_cb_id, text="⏳ Memproses...")
+                            if _cid == allowed_cid and _data:
+                                try:
+                                    self.handle_callback(_data, chat_id=_cid, message_id=_mid)
+                                except Exception as ex:
+                                    self.last_error = str(ex)
+                                    notifier.send_telegram_text(
+                                        f"⚠️ Gagal menjalankan tombol ({ex}).",
+                                        chat_id=_cid,
+                                        reply_markup=self._menu_markup(),
+                                    )
+
+                        self._dispatch_async(_handle_cb)
                         continue
                     msg = upd.get("message") or upd.get("edited_message") or {}
                     cid = str((msg.get("chat") or {}).get("id") or "")
                     txt = str(msg.get("text") or "").strip()
                     if cid == allowed_cid and txt:
-                        self.handle_command(txt, chat_id=cid)
-            except Exception:
-                self._stop.wait(4.0)
+                        self._dispatch_async(lambda _txt=txt, _cid=cid: self.handle_command(_txt, chat_id=_cid))
+            except Exception as e:
+                self.last_error = str(e)
+                print(f"[v12-tg] poll error: {e}", flush=True)
+                self._stop.wait(3.0)
 
     def _daily_loop(self):
         last_sent_day = ""

@@ -247,7 +247,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "12.3" and ver["version_code"] == 16, ver
+    assert ver["version"] == "12.4" and ver["version_code"] == 16, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -332,15 +332,21 @@ def test_v12_1_live_stream_and_switch_bat():
                         break
                 assert b"--frame" in first_bytes and b"\xff\xd8" in first_bytes
         else:
+            import asyncio
             adm = {"email": "cctv@fathur.id", "role": "admin"}
             r_jpg = api_mod.live_jpg_ep(user=adm)
             assert r_jpg.content.startswith(b"\xff\xd8") and r_jpg.media_type == "image/jpeg"
-            r_mj = api_mod.live_mjpeg_ep(None, user=adm)
-            assert "multipart/x-mixed-replace" in r_mj.media_type
-            gen = r_mj.body_iterator
-            frame = next(gen)
+
+            async def _read_first():
+                r_mj = await api_mod.live_mjpeg_ep(None, user=adm)
+                assert "multipart/x-mixed-replace" in r_mj.media_type
+                gen = r_mj.body_iterator
+                fr = await gen.__anext__()
+                await gen.aclose()
+                return fr
+
+            frame = asyncio.run(_read_first())
             assert b"--frame" in frame and b"\xff\xd8" in frame
-            gen.close()
             assert detector.mjpeg_clients == 0
     finally:
         detector.latest_jpg = old_jpg
@@ -400,6 +406,17 @@ def test_v12_3_telegram_app_parity_and_sync():
 
         ans = tg_svc.tg_bot.handle_command("apakah garasi aman sekarang?", send_text_fn=texts.append)
         assert "DeepSeek" in ans and "aman" in ans
+
+        # Uji non-blocking async dispatch + token TTL cache
+        done_flag = []
+        t = tg_svc.tg_bot._dispatch_async(lambda: done_flag.append("ok"))
+        t.join(timeout=3.0)
+        assert done_flag == ["ok"]
+
+        auth_svc._token_cache["cached_tok_test"] = (__import__("time").time() + 60.0, {"email": "ayah@gmail.com", "role": "viewer"})
+        cached_u = auth_svc.verify_token("cached_tok_test")
+        assert cached_u and cached_u["role"] == "viewer"
+        auth_svc._token_cache.pop("cached_tok_test", None)
     finally:
         cfg.update_env = old_upd
         cfg.INSTANT_ALARM, cfg.PRIVACY_MODE, cfg.PTZ_PATROL_ENABLED = old_alarm, old_priv, old_pat

@@ -2,6 +2,7 @@
 Menyajikan API REST + WebRTC SDP proxy + Google Drive Range streaming + Frontend Svelte 5 SPA."""
 from __future__ import annotations
 
+import asyncio
 import shutil
 import time
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -154,7 +155,7 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "12.3",
+        "version": "12.4",
         "version_code": 16,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
@@ -214,12 +215,14 @@ def live_jpg_ep(user: dict = Depends(require_auth)):
 
 
 @app.get("/api/live.mjpeg")
-def live_mjpeg_ep(request: Request, user: dict = Depends(require_auth)):
-    def _gen():
+async def live_mjpeg_ep(request: Request, user: dict = Depends(require_auth)):
+    async def _gen():
         detector.mjpeg_clients += 1
         last_sent_ts = 0.0
         try:
             while True:
+                if request is not None and await request.is_disconnected():
+                    break
                 now = time.time()
                 jpg = b""
                 if detector.latest_jpg and (now - detector.latest_jpg_ts) < 4.0:
@@ -227,7 +230,7 @@ def live_mjpeg_ep(request: Request, user: dict = Depends(require_auth)):
                         jpg = detector.latest_jpg
                         last_sent_ts = now
                 else:
-                    snap = hub.snapshot_jpeg(timeout=2.5)
+                    snap = await asyncio.to_thread(hub.snapshot_jpeg, 2.5)
                     if snap:
                         jpg = snap
                         last_sent_ts = now
@@ -242,9 +245,9 @@ def live_mjpeg_ep(request: Request, user: dict = Depends(require_auth)):
                         + jpg
                         + b"\r\n"
                     )
-                    time.sleep(0.14)
+                    await asyncio.sleep(0.14)
                 else:
-                    time.sleep(0.5)
+                    await asyncio.sleep(0.5)
         finally:
             detector.mjpeg_clients = max(0, detector.mjpeg_clients - 1)
 
@@ -605,7 +608,7 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(time.time() - _BOOT_TS))
     return {
-        "version": "12.3",
+        "version": "12.4",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",
@@ -629,6 +632,7 @@ def status_ep(user: dict = Depends(require_auth)):
             "active": tg_bot_svc.tg_bot.running,
             "last_command": tg_bot_svc.tg_bot.last_command,
             "last_command_ts": tg_bot_svc.tg_bot.last_command_ts,
+            "last_error": tg_bot_svc.tg_bot.last_error,
         },
         "gdrive_configured": storage_svc.gdrive_configured(),
         "r2_configured": storage_svc.r2_configured(),
