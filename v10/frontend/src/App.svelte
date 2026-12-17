@@ -41,6 +41,7 @@
   let liveZoom = $state(1);
   let usingRemote = $state(isUsingRemote());
   let showConnModal = $state(false);
+  let lastTgCmdTs = '';
   let pc: RTCPeerConnection | null = null;
   let webrtcWatchdog: ReturnType<typeof setTimeout> | null = null;
   let snapTimer: ReturnType<typeof setInterval> | null = null;
@@ -379,6 +380,16 @@
         if (status?.tunnel?.url && status.tunnel.url !== remoteUrl) {
           remoteUrl = status.tunnel.url;
           saveDualUrls(lanUrl, remoteUrl);
+        }
+        const tgTs = status?.tg_bot?.last_command_ts || '';
+        const tgCmd = status?.tg_bot?.last_command || '';
+        if (tgTs) {
+          if (lastTgCmdTs && tgTs !== lastTgCmdTs) {
+            toast(`🤖 Sinkron Telegram: ${tgCmd}`);
+            if (tab === 'events') loadEvents();
+            else if (tab === 'drive') loadDrive();
+          }
+          lastTgCmdTs = tgTs;
         }
       }
     } catch {}
@@ -896,9 +907,14 @@
             </div>
             <div class="rounded-xl bg-slate-950/70 p-2.5 border border-white/5">
               <div class="text-slate-400">Bot Telegram 2-Arah</div>
-              <div class="font-bold mt-0.5 {status?.tg_bot_active ? 'text-emerald-400' : 'text-slate-400'}">
-                {status?.tg_bot_active ? 'Aktif (/foto, /status)' : 'Belum Aktif'}
+              <div class="font-bold mt-0.5 truncate {status?.tg_bot_active ? 'text-emerald-400' : 'text-slate-400'}">
+                {status?.tg_bot_active ? (status?.tg_bot?.last_command ? `Terakhir: ${status.tg_bot.last_command}` : 'Aktif (/menu, /foto)') : 'Belum Aktif'}
               </div>
+              {#if role === 'admin' && status?.tg_bot_active}
+                <button onclick={async () => { const r = await apiFetch('/api/telegram/send-menu', { method: 'POST' }); const d = await r.json(); toast(d.message || 'Terkirim', !d.ok); }} class="mt-1.5 text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 font-semibold hover:bg-emerald-500/30">
+                  Kirim Panel ke Telegram
+                </button>
+              {/if}
             </div>
             <div class="rounded-xl bg-slate-950/70 p-2.5 border border-white/5">
               <div class="text-slate-400">Pool DeepSeek AI</div>
@@ -1288,7 +1304,7 @@
         <!-- 5. Notifikasi & Bot Telegram 2-Arah -->
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-3">
           <h2 class="font-bold text-sm flex items-center gap-2"><MessageSquare size={16} class="text-emerald-400" /> Bot Telegram 2-Arah, WhatsApp Fonnte &amp; Discord</h2>
-          <p class="text-xs text-slate-400">Ketik <b>/foto</b>, <b>/status</b>, <b>/terakhir</b>, <b>/ringkas</b>, <b>/alarm on|off</b>, <b>/putar kanan</b>, <b>/cari</b>, <b>/sync</b>, <b>/plat</b> di Telegram Anda.</p>
+          <p class="text-xs text-slate-400">Ketik <b>/menu</b> (Panel Kontrol Interaktif seperti Aplikasi), <b>/link</b> (Link 4G), <b>/foto</b>, <b>/klip</b>, <b>/kejadian</b>, <b>/analitik</b>, <b>/drive</b>, <b>/timelapse</b>, <b>/laporan</b>, <b>/plat</b>, <b>/alarm on|off</b>, <b>/privasi on|off</b>, <b>/putar</b>, atau langsung ketik pertanyaan AI di Telegram.</p>
           <div class="grid sm:grid-cols-2 gap-2 text-xs">
             <div><label for="tg-t" class="block text-slate-400 mb-1">Telegram Bot Token</label><input id="tg-t" type="password" bind:value={tgToken} placeholder="Kosongkan jika tetap" class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
             <div><label for="tg-c" class="block text-slate-400 mb-1">Telegram Chat ID</label><input id="tg-c" bind:value={tgChatId} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>

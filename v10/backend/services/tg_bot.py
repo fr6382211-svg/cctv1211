@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import datetime
 import json
+import pathlib
 import shutil
 import threading
 import time
+import urllib.parse
 import urllib.request
 from .. import db
 from ..ai import deepseek_pool
@@ -28,19 +30,26 @@ from ..video.watchdog import watchdog
 from . import notifier, ptz, report, storage, timelapse, tunnel
 
 _BOT_COMMANDS = [
+    {"command": "menu", "description": "Buka Panel Kontrol Interaktif (seperti Aplikasi)"},
     {"command": "foto", "description": "Ambil foto live kamera sekarang"},
-    {"command": "link", "description": "Dapatkan link akses CCTV dari luar rumah (4G/5G)"},
-    {"command": "status", "description": "Status kamera, perekam, disk & link"},
-    {"command": "terakhir", "description": "Kejadian terakhir yang terekam"},
-    {"command": "ringkas", "description": "Ringkasan keamanan AI DeepSeek hari ini"},
-    {"command": "laporan", "description": "Statistik + ringkasan keamanan hari ini"},
-    {"command": "timelapse", "description": "Buat & lihat status video Timelapse hari ini"},
-    {"command": "alarm", "description": "Mode Siaga Penuh: /alarm on atau /alarm off"},
+    {"command": "klip", "description": "Kirim video klip kejadian terakhir (MP4)"},
+    {"command": "putar", "description": "Kontrol kamera PTZ (kiri/kanan/atas/bawah)"},
+    {"command": "kejadian", "description": "Lihat daftar kejadian terbaru & mencurigakan"},
+    {"command": "analitik", "description": "Statistik deteksi 7 hari terakhir"},
+    {"command": "drive", "description": "Status Google Drive, rekaman lokal & Timelapse"},
+    {"command": "timelapse", "description": "Buat & kirim video Timelapse hari ini"},
+    {"command": "plat", "description": "Daftar plat nomor tersering"},
+    {"command": "laporan", "description": "Laporan keamanan + kirim file HTML PDF-ready"},
+    {"command": "patroli", "description": "Atur patroli malam PTZ: /patroli on|off"},
+    {"command": "alarm", "description": "Mode Siaga Penuh: /alarm on|off"},
     {"command": "privasi", "description": "Mode Privasi (jeda deteksi): /privasi on|off"},
-    {"command": "putar", "description": "Putar kamera PTZ: /putar kiri|kanan|atas|bawah|patroli"},
+    {"command": "tanya", "description": "Tanya Asisten AI DeepSeek tentang CCTV"},
     {"command": "cari", "description": "Cari & pulihkan kamera di Wi-Fi + DeepSeek"},
     {"command": "sync", "description": "Upload & bersihkan lokal ke Google Drive"},
-    {"command": "plat", "description": "Daftar plat nomor tersering"},
+    {"command": "ai", "description": "Cek & tes 2 API Key DeepSeek 2x5"},
+    {"command": "audit", "description": "Log audit keamanan + kirim file CSV"},
+    {"command": "link", "description": "Dapatkan link akses CCTV dari luar rumah (4G/5G)"},
+    {"command": "status", "description": "Status kamera, perekam, disk & link"},
     {"command": "help", "description": "Bantuan semua perintah bot"},
 ]
 
@@ -76,44 +85,187 @@ class TelegramBotService:
             return jpg
         return detector.latest_jpg or None
 
+    def _menu_markup(self) -> dict:
+        alarm_lbl = "🔔 Alarm: ON" if cfg.INSTANT_ALARM else "🔔 Alarm: OFF"
+        priv_lbl = "🙈 Privasi: ON" if cfg.PRIVACY_MODE else "👁️ Privasi: OFF"
+        tun_url = tunnel.tunnel.get_url()
+        row6 = (
+            [{"text": "🌐 Buka App Web/4G", "url": tun_url}, {"text": "🔄 Refresh", "callback_data": "cb:menu"}]
+            if tun_url
+            else [{"text": "🌐 Link 4G", "callback_data": "cb:link"}, {"text": "🔄 Refresh", "callback_data": "cb:menu"}]
+        )
+        return {
+            "inline_keyboard": [
+                [{"text": "📸 Live Foto", "callback_data": "cb:foto"}, {"text": "🎬 Klip Terakhir", "callback_data": "cb:klip"}],
+                [{"text": "🕹️ Kontrol PTZ", "callback_data": "cb:ptz"}, {"text": "🚨 Kejadian & Analitik", "callback_data": "cb:events"}],
+                [{"text": "☁️ Drive & Timelapse", "callback_data": "cb:drive"}, {"text": "🚗 Plat Nomor", "callback_data": "cb:plates"}],
+                [{"text": alarm_lbl, "callback_data": "cb:toggle_alarm"}, {"text": priv_lbl, "callback_data": "cb:toggle_privasi"}],
+                [{"text": "🤖 Ringkas AI", "callback_data": "cb:ringkas"}, {"text": "⚙️ Atur & Audit", "callback_data": "cb:settings"}],
+                row6,
+            ]
+        }
+
+    def _ptz_markup(self) -> dict:
+        return {
+            "inline_keyboard": [
+                [{"text": "⬆️ Atas", "callback_data": "cb:ptz_up"}],
+                [{"text": "⬅️ Kiri", "callback_data": "cb:ptz_left"}, {"text": "⏹️ Stop", "callback_data": "cb:ptz_stop"}, {"text": "➡️ Kanan", "callback_data": "cb:ptz_right"}],
+                [{"text": "⬇️ Bawah", "callback_data": "cb:ptz_down"}],
+                [{"text": "🔄 Patroli 1x", "callback_data": "cb:ptz_patrol"}, {"text": "📸 Foto", "callback_data": "cb:foto"}, {"text": "⬅️ Menu", "callback_data": "cb:menu"}],
+            ]
+        }
+
+    def _events_markup(self) -> dict:
+        return {
+            "inline_keyboard": [
+                [{"text": "🚨 Mencurigakan", "callback_data": "cb:events_sus"}, {"text": "🎬 Klip Terakhir", "callback_data": "cb:klip"}],
+                [{"text": "📊 Analitik 7H", "callback_data": "cb:analytics"}, {"text": "📄 Laporan HTML", "callback_data": "cb:report"}],
+                [{"text": "⬅️ Menu Utama", "callback_data": "cb:menu"}],
+            ]
+        }
+
+    def _drive_markup(self) -> dict:
+        return {
+            "inline_keyboard": [
+                [{"text": "☁️ Sync Drive", "callback_data": "cb:sync"}, {"text": "🎞️ Buat & Kirim Timelapse", "callback_data": "cb:timelapse"}],
+                [{"text": "🧹 Bersihkan Kuota", "callback_data": "cb:cleanup"}, {"text": "⬅️ Menu Utama", "callback_data": "cb:menu"}],
+            ]
+        }
+
+    def _settings_markup(self) -> dict:
+        pat_lbl = "🔄 Patroli Malam: ON" if cfg.PTZ_PATROL_ENABLED else "🔄 Patroli Malam: OFF"
+        return {
+            "inline_keyboard": [
+                [{"text": "🔔 Toggle Alarm", "callback_data": "cb:toggle_alarm"}, {"text": "🙈 Toggle Privasi", "callback_data": "cb:toggle_privasi"}],
+                [{"text": pat_lbl, "callback_data": "cb:toggle_patrol"}, {"text": "🔍 Cari Kamera Wi-Fi", "callback_data": "cb:heal"}],
+                [{"text": "🧪 Tes 2 Key DeepSeek", "callback_data": "cb:ai_test"}, {"text": "📜 Kirim Audit CSV", "callback_data": "cb:audit"}],
+                [{"text": "⬅️ Menu Utama", "callback_data": "cb:menu"}],
+            ]
+        }
+
+    def _latest_clip_path(self) -> pathlib.Path | None:
+        klip_dir = cfg.DATA_DIR / "klip"
+        if klip_dir.is_dir():
+            files = sorted([p for p in klip_dir.glob("*.mp4") if p.is_file() and p.stat().st_size > 0], key=lambda p: p.stat().st_mtime, reverse=True)
+            if files:
+                return files[0]
+        for ev in db.list_events(limit=8):
+            cp = ev.get("clip_path")
+            if cp:
+                p = cfg.DATA_DIR / cp
+                if p.is_file() and p.stat().st_size > 0:
+                    return p
+        return None
+
+    def _dashboard_text(self) -> str:
+        du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
+        ai_m = deepseek_pool.get_status()["metrics"]
+        tun_url = tunnel.tunnel.get_url()
+        lan = cfg.lan_ips()
+        lines = [
+            "🛡️ CCTV Satpam v12.3 — Command Center",
+            f"• Kamera EZVIZ: {'🟢 Online' if detector.is_stream_online() else '🔴 Standby/Offline'} ({detector.fps} FPS)",
+            f"• go2rtc Hub: {'🟢 Aktif (1 Koneksi)' if hub.is_api_up(0.5) else '🔴 Offline'} | Perekam: {'🟢 Aktif' if recorder.running else '⏸️ Menunggu'}",
+            f"• Siaga Penuh: {'🔔 ON' if cfg.INSTANT_ALARM else 'OFF'} | Privasi: {'🙈 ON' if cfg.PRIVACY_MODE else 'OFF'}",
+            f"• Patroli PTZ ({cfg.PTZ_PATROL_START}-{cfg.PTZ_PATROL_END}): {'🟢 ON' if cfg.PTZ_PATROL_ENABLED else 'OFF'}",
+            f"• Disk Bebas: {round(du.free / (1024**3), 1)} / {round(du.total / (1024**3), 1)} GB | Timelapse: {timelapse.timelapse.frames_today_count()} frame",
+            f"• DeepSeek 2×5: {ai_m['calls_ok']} OK ({ai_m['last_model'] or cfg.DEEPSEEK_MODEL})",
+        ]
+        if lan:
+            lines.append(f"• Wi-Fi Rumah: http://{lan[0]}:{cfg.V10_PORT}")
+        if tun_url:
+            lines.append(f"• Luar Rumah (4G): {tun_url}")
+        lines.append("\nPilih menu di bawah atau ketik pertanyaan apa saja untuk DeepSeek AI:")
+        return "\n".join(lines)
+
+    def send_dashboard(self, chat_id: str = "") -> bool:
+        return notifier.send_telegram_text(self._dashboard_text(), chat_id=chat_id, reply_markup=self._menu_markup())
+
     def handle_command(
         self,
         cmd_text: str,
         chat_id: str = "",
         *,
+        message_id: int = 0,
+        prefer_edit: bool = False,
         send_text_fn=None,
         send_photo_fn=None,
         grab_photo_fn=None,
+        send_video_fn=None,
+        send_doc_fn=None,
+        reply_markup_sink: list | None = None,
     ) -> str:
-        """Proses satu perintah Telegram. Mengembalikan string ringkas (untuk log & unit test)."""
-        send_txt = send_text_fn or (lambda txt: notifier.send_telegram_text(txt, chat_id=chat_id))
-        send_pic = send_photo_fn or (lambda img, cap: notifier.send_telegram_photo(img, cap, chat_id=chat_id))
-        grab_pic = grab_photo_fn or self._grab_live_jpg
+        """Proses perintah teks/tombol Telegram secara interaktif (setara penuh dengan Aplikasi)."""
+        def _send_txt(txt: str, markup: dict | None = None):
+            if reply_markup_sink is not None and markup:
+                reply_markup_sink.append(markup)
+            if send_text_fn is not None:
+                send_text_fn(txt)
+            elif prefer_edit and message_id > 0:
+                notifier.edit_telegram_text(chat_id, message_id, txt, reply_markup=markup)
+            else:
+                notifier.send_telegram_text(txt, chat_id=chat_id, reply_markup=markup)
 
-        parts = (cmd_text or "").strip().split()
+        def _send_pic(img: bytes, cap: str, markup: dict | None = None):
+            if reply_markup_sink is not None and markup:
+                reply_markup_sink.append(markup)
+            if send_photo_fn is not None:
+                send_photo_fn(img, cap)
+            else:
+                notifier.send_telegram_photo(img, cap, chat_id=chat_id, reply_markup=markup)
+
+        def _send_vid(vp: pathlib.Path, cap: str, markup: dict | None = None) -> bool:
+            if reply_markup_sink is not None and markup:
+                reply_markup_sink.append(markup)
+            if send_video_fn is not None:
+                return bool(send_video_fn(vp, cap))
+            return notifier.send_telegram_video(vp, cap, chat_id=chat_id, reply_markup=markup)
+
+        def _send_doc(fb: bytes, fname: str, cap: str = "") -> bool:
+            if send_doc_fn is not None:
+                return bool(send_doc_fn(fb, fname, cap))
+            return notifier.send_telegram_document(fb, fname, caption=cap, chat_id=chat_id)
+
+        grab_pic = grab_photo_fn or self._grab_live_jpg
+        raw = (cmd_text or "").strip()
+        parts = raw.split()
         cmd = parts[0].lower().split("@")[0] if parts else ""
         arg = parts[1].lower() if len(parts) > 1 else ""
-        self.last_command = cmd_text.strip()[:80]
+        arg_rest = raw[len(parts[0]):].strip() if parts else ""
+        self.last_command = raw[:80]
         self.last_command_ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-        if cmd in ("/start", "/help", "/bantuan", "menu"):
+        if cmd in ("/start", "/menu", "menu"):
+            msg = self._dashboard_text()
+            _send_txt(msg, self._menu_markup())
+            return msg
+
+        if cmd in ("/help", "/bantuan"):
             reply = (
-                "🤖 Bot CCTV Satpam v12 Aktif!\n\n"
-                "Perintah siap pakai:\n"
+                "🤖 Bot CCTV Satpam v12.3 (Sinkron Penuh dengan Aplikasi)\n\n"
+                "Perintah lengkap:\n"
+                "/menu — Panel Kontrol Interaktif (tombol semua menu)\n"
                 "/foto — Ambil foto live kamera saat ini\n"
-                "/link — Dapatkan link akses CCTV dari luar rumah (4G/5G)\n"
-                "/status — Cek FPS, perekam, disk, DeepSeek & link tunnel\n"
-                "/terakhir — Lihat kejadian AI terakhir\n"
-                "/ringkas atau /laporan — Ringkasan keamanan & PDF hari ini\n"
-                "/timelapse — Buat video Timelapse 24 jam hari ini\n"
-                "/alarm on / off — Mode Siaga Penuh\n"
-                "/privasi on / off — Mode Privasi (jeda deteksi)\n"
-                "/putar kiri|kanan|atas|bawah|patroli — Geser PTZ\n"
+                "/klip — Kirim video klip MP4 kejadian terakhir\n"
+                "/putar kiri|kanan|atas|bawah|patroli — Kontrol PTZ\n"
+                "/kejadian [bahaya] — 6 kejadian terbaru\n"
+                "/analitik — Statistik aktivitas 7 hari\n"
+                "/drive — Status Google Drive, rekaman lokal & Timelapse\n"
+                "/timelapse — Buat & kirim video Timelapse hari ini\n"
+                "/plat [cari] — Top 10 plat nomor terbaca\n"
+                "/laporan — Ringkasan + kirim file laporan HTML\n"
+                "/patroli on|off — Patroli malam PTZ\n"
+                "/alarm on|off — Mode Siaga Penuh\n"
+                "/privasi on|off — Mode Privasi (jeda deteksi)\n"
+                "/tanya <teks> — Tanya DeepSeek AI (atau ketik langsung tanpa /)\n"
                 "/cari — Cari & pulihkan kamera di Wi-Fi\n"
-                "/sync — Sync & hapus lokal ke Google Drive\n"
-                "/plat — Top 10 plat nomor terbaca"
+                "/sync — Sync & bersihkan lokal ke Google Drive\n"
+                "/ai — Uji 2 API Key DeepSeek 2×5\n"
+                "/audit — Log audit + kirim file CSV\n"
+                "/link — Link akses Wi-Fi & Luar Rumah (4G/5G)\n"
+                "/status — Status ringkas sistem"
             )
-            send_txt(reply)
+            _send_txt(reply, self._menu_markup())
             return reply
 
         if cmd in ("/foto", "/live", "/cek"):
@@ -124,10 +276,24 @@ class TelegramBotService:
                     f"• Stream: {'🟢 Aktif' if detector.is_stream_online() else '🟡 Standby'} ({detector.fps} FPS)\n"
                     f"• Perekam: {'🟢 Merekam' if recorder.running else '⏸️ Menunggu'}"
                 )
-                send_pic(jpg, cap)
+                kb = {"inline_keyboard": [
+                    [{"text": "📸 Foto Ulang", "callback_data": "cb:foto"}, {"text": "🎬 Klip Terakhir", "callback_data": "cb:klip"}],
+                    [{"text": "🕹️ Kontrol PTZ", "callback_data": "cb:ptz"}, {"text": "🏠 Menu", "callback_data": "cb:menu"}],
+                ]}
+                _send_pic(jpg, cap, kb)
                 return cap
-            msg = "⚠️ Kamera belum mengirim gambar saat ini. Ketik /cari untuk memindai kamera di Wi-Fi."
-            send_txt(msg)
+            msg = "⚠️ Kamera belum mengirim gambar saat ini. Tekan /cari atau tombol di bawah untuk memindai kamera."
+            _send_txt(msg, {"inline_keyboard": [[{"text": "🔍 Cari Kamera", "callback_data": "cb:heal"}, {"text": "🏠 Menu", "callback_data": "cb:menu"}]]})
+            return msg
+
+        if cmd == "/klip":
+            vp = self._latest_clip_path()
+            if vp:
+                cap = f"🎬 Klip Terbaru: {vp.name} ({round(vp.stat().st_size / (1024*1024), 2)} MB)"
+                if _send_vid(vp, cap, {"inline_keyboard": [[{"text": "📸 Live Foto", "callback_data": "cb:foto"}, {"text": "🏠 Menu", "callback_data": "cb:menu"}]]}):
+                    return cap
+            msg = "📭 Belum ada file klip MP4 yang tersimpan atau ukuran terlalu besar."
+            _send_txt(msg, self._events_markup())
             return msg
 
         if cmd in ("/link", "/remote", "/luar"):
@@ -147,7 +313,7 @@ class TelegramBotService:
                     f"Error terakhir: {tunnel.tunnel.last_error or '-'}\n"
                     f"🏠 Link Wi-Fi Rumah: {lan_str}"
                 )
-            send_txt(msg)
+            _send_txt(msg, self._menu_markup())
             return msg
 
         if cmd == "/status":
@@ -155,11 +321,11 @@ class TelegramBotService:
             ai_m = deepseek_pool.get_status()["metrics"]
             tun_url = tunnel.tunnel.get_url()
             msg = (
-                f"📊 Status CCTV Satpam v11\n"
+                f"📊 Status CCTV Satpam v12.3\n"
                 f"• Kamera EZVIZ: {'🟢 Online' if detector.is_stream_online() else '🔴 Offline'} ({detector.fps} FPS)\n"
                 f"• go2rtc Hub: {'🟢 Aktif (1 Koneksi)' if hub.is_api_up(0.5) else '🔴 Mati'}\n"
                 f"• Perekam 24 Jam: {'🟢 Merekam' if recorder.running else '🔴 Berhenti'}\n"
-                f"• Mode Siaga Penuh: {'🔔 ON' if cfg.INSTANT_ALARM else 'OFF'}\n"
+                f"• Siaga Penuh: {'🔔 ON' if cfg.INSTANT_ALARM else 'OFF'} | Privasi: {'🙈 ON' if cfg.PRIVACY_MODE else 'OFF'}\n"
                 f"• Disk Bebas: {round(du.free / (1024**3), 1)} / {round(du.total / (1024**3), 1)} GB\n"
                 f"• DeepSeek AI: {ai_m['calls_ok']} OK · {ai_m['last_model'] or cfg.DEEPSEEK_MODEL}"
             )
@@ -168,14 +334,14 @@ class TelegramBotService:
             lan = cfg.lan_ips()
             if lan:
                 msg += f"\n• Akses Wi-Fi Rumah: http://{lan[0]}:{cfg.V10_PORT}"
-            send_txt(msg)
+            _send_txt(msg, self._menu_markup())
             return msg
 
         if cmd == "/terakhir":
             evs = db.list_events(limit=1)
             if not evs:
-                msg = "Belum ada kejadian yang tercatat di v11."
-                send_txt(msg)
+                msg = "Belum ada kejadian yang tercatat."
+                _send_txt(msg, self._events_markup())
                 return msg
             it = evs[0]
             reasons = ", ".join(it.get("reasons") or [])
@@ -188,10 +354,55 @@ class TelegramBotService:
             ).strip()
             p = cfg.DATA_DIR / it["photo_path"] if it.get("photo_path") else None
             if p and p.is_file():
-                send_pic(p.read_bytes(), cap)
+                _send_pic(p.read_bytes(), cap, self._events_markup())
             else:
-                send_txt(cap)
+                _send_txt(cap, self._events_markup())
             return cap
+
+        if cmd in ("/kejadian", "/events"):
+            sus_only = arg in ("bahaya", "mencurigakan", "sus", "alert")
+            evs = db.list_events(limit=6, suspicious_only=sus_only)
+            if not evs:
+                msg = "📭 Belum ada kejadian" + (" mencurigakan." if sus_only else " tercatat.")
+            else:
+                hdr = "🚨 Kejadian Mencurigakan Terbaru:" if sus_only else "📋 6 Kejadian Terbaru:"
+                lines = [
+                    f"• [{e['ts']}] {'🚨' if e['suspicious'] else '📌'} {e['label']}"
+                    + (f" [{e['plate_number']}]" if e.get("plate_number") else "")
+                    + (f" — {e['ai_summary'][:70]}" if e.get("ai_summary") else "")
+                    for e in evs
+                ]
+                msg = hdr + "\n" + "\n".join(lines)
+            _send_txt(msg, self._events_markup())
+            return msg
+
+        if cmd in ("/analitik", "/analytics"):
+            an = db.compute_analytics(days=7)
+            top_cats = ", ".join(f"{k}:{v}" for k, v in (an.get("by_category") or {}).items()) or "-"
+            msg = (
+                f"📊 Analitik Keamanan (7 Hari)\n"
+                f"• Total kejadian: {an.get('total', 0)}\n"
+                f"• Mencurigakan: {an.get('suspicious', 0)}\n"
+                f"• Kategori: {top_cats}\n"
+                f"• Hari aktif: {len(an.get('daily') or [])} hari"
+            )
+            _send_txt(msg, self._events_markup())
+            return msg
+
+        if cmd == "/drive":
+            q = storage.get_quota()
+            loc = storage.list_local_recordings(limit=100)
+            tl = timelapse.timelapse.list_timelapses()
+            q_str = f"{q.get('used_gb', 0)} / {q.get('limit_gb', 0)} GB ({q.get('pct', 0)}%)" if q.get("configured") else "Belum dihubungkan"
+            msg = (
+                f"☁️ Google Drive, Rekaman Lokal & Timelapse\n"
+                f"• Kuota Google Drive: {q_str}\n"
+                f"• Rekaman lokal aktif: {len(loc)} file\n"
+                f"• Frame Timelapse hari ini: {tl.get('frames_today', 0)}\n"
+                f"• Video Timelapse tersedia: {len(tl.get('videos') or [])}"
+            )
+            _send_txt(msg, self._drive_markup())
+            return msg
 
         if cmd in ("/ringkas", "/summary"):
             evs = db.list_events(limit=15)
@@ -201,7 +412,7 @@ class TelegramBotService:
                 {"role": "user", "content": json.dumps(ctx, ensure_ascii=False)},
             ], max_tokens=450)
             msg = f"🛡️ Ringkasan DeepSeek ({mod}):\n\n{ans}" if ok else f"🛡️ Ringkasan Lokal: tercatat {len(evs)} kejadian terakhir."
-            send_txt(msg)
+            _send_txt(msg, self._menu_markup())
             return msg
 
         if cmd == "/alarm":
@@ -215,7 +426,7 @@ class TelegramBotService:
                 msg = "✅ Mode Siaga Penuh dimatikan (kembali ke jadwal normal)."
             else:
                 msg = f"Mode Siaga Penuh saat ini: {'ON' if cfg.INSTANT_ALARM else 'OFF'}. Gunakan `/alarm on` atau `/alarm off`."
-            send_txt(msg)
+            _send_txt(msg, self._settings_markup())
             return msg
 
         if cmd == "/putar":
@@ -227,20 +438,36 @@ class TelegramBotService:
                 res = ptz.ptz_patrol.move("up")
             elif arg in ("bawah", "down"):
                 res = ptz.ptz_patrol.move("down")
+            elif arg in ("stop", "henti"):
+                res = ptz.ptz_patrol.stop()
             elif arg in ("patroli", "tes", ""):
                 res = ptz.ptz_patrol.run_cycle_once()
             else:
-                res = {"ok": False, "message": "Gunakan `/putar kiri|kanan|atas|bawah|patroli`."}
+                res = {"ok": False, "message": "Gunakan `/putar kiri|kanan|atas|bawah|stop|patroli`."}
             db.record_audit("telegram", "admin", "ptz_move", f"arg={arg or 'patroli'}: {res.get('message')}")
             msg = f"🎥 PTZ: {res.get('message', '-')}"
-            send_txt(msg)
+            _send_txt(msg, self._ptz_markup())
+            return msg
+
+        if cmd == "/patroli":
+            if arg in ("on", "1", "aktif", "nyala"):
+                ptz.ptz_patrol.update_patrol(True, cfg.PTZ_PATROL_START, cfg.PTZ_PATROL_END, cfg.PTZ_PATROL_INTERVAL_MIN, cfg.PTZ_PATROL_MODE, cfg.PTZ_PATROL_STEP_SEC)
+                db.record_audit("telegram", "admin", "ptz_patrol_config", "Patroli malam ON via Telegram")
+                msg = f"🔄 Patroli PTZ Malam AKTIF ({cfg.PTZ_PATROL_START}–{cfg.PTZ_PATROL_END}, tiap {cfg.PTZ_PATROL_INTERVAL_MIN} menit)."
+            elif arg in ("off", "0", "mati"):
+                ptz.ptz_patrol.update_patrol(False, cfg.PTZ_PATROL_START, cfg.PTZ_PATROL_END, cfg.PTZ_PATROL_INTERVAL_MIN, cfg.PTZ_PATROL_MODE, cfg.PTZ_PATROL_STEP_SEC)
+                db.record_audit("telegram", "admin", "ptz_patrol_config", "Patroli malam OFF via Telegram")
+                msg = "⏸️ Patroli PTZ Malam DIMATIKAN."
+            else:
+                msg = f"🔄 Patroli PTZ ({cfg.PTZ_PATROL_START}–{cfg.PTZ_PATROL_END}): {'ON' if cfg.PTZ_PATROL_ENABLED else 'OFF'}. Gunakan `/patroli on` atau `/patroli off`."
+            _send_txt(msg, self._settings_markup())
             return msg
 
         if cmd == "/cari":
-            send_txt("🔍 Memindai Wi-Fi rumah & berkonsultasi dengan DeepSeek AI untuk mencari kamera...")
+            _send_txt("🔍 Memindai Wi-Fi rumah & berkonsultasi dengan DeepSeek AI untuk mencari kamera...")
             res = watchdog.hunt_and_recover(reason="telegram")
             msg = f"🔍 Hasil: {res.get('message') or res.get('diagnosis') or 'Selesai'}"
-            send_txt(msg)
+            _send_txt(msg, self._settings_markup())
             return msg
 
         if cmd == "/sync":
@@ -249,7 +476,7 @@ class TelegramBotService:
                 f"☁️ Google Drive Sync: +{res.get('uploaded', 0)} upload, -{res.get('deleted', 0)} file lokal dihapus ({res.get('freed_mb', 0)} MB bebas)."
                 if res.get("ok") else f"⚠️ Sync gagal: {res.get('error', 'Google Drive belum aktif')}"
             )
-            send_txt(msg)
+            _send_txt(msg, self._drive_markup())
             return msg
 
         if cmd == "/privasi":
@@ -263,14 +490,18 @@ class TelegramBotService:
                 msg = "👁️ Mode Privasi DIMATIKAN. Deteksi & keamanan CCTV kembali aktif."
             else:
                 msg = f"Mode Privasi saat ini: {'ON' if cfg.PRIVACY_MODE else 'OFF'}. Gunakan `/privasi on` atau `/privasi off`."
-            send_txt(msg)
+            _send_txt(msg, self._settings_markup())
             return msg
 
         if cmd == "/timelapse":
-            send_txt("🎞️ Memproses Timelapse hari ini...")
+            _send_txt("🎞️ Memproses Timelapse hari ini...")
             res = timelapse.timelapse.build_timelapse()
             msg = f"🎞️ Timelapse: {res.get('message', '-')}"
-            send_txt(msg)
+            vp = pathlib.Path(res["path"]) if res.get("path") else None
+            if vp and vp.is_file():
+                _send_vid(vp, msg, self._drive_markup())
+            else:
+                _send_txt(msg, self._drive_markup())
             return msg
 
         if cmd == "/laporan":
@@ -281,23 +512,165 @@ class TelegramBotService:
                 f"• Kamera: {'Online' if d['camera_online'] else 'Offline'} | Perekam: {'Aktif' if d['recorder_running'] else 'Standby'}\n\n"
                 f"Ringkasan ({d['ai_provider']}):\n{d['ai_summary']}"
             )
-            send_txt(msg)
+            _send_txt(msg, self._events_markup())
+            html_b = report.render_daily_report_html(day=d["day"]).encode("utf-8")
+            _send_doc(html_b, f"laporan_keamanan_{d['day']}.html", f"📄 Laporan Siap Cetak / PDF ({d['day']})")
             return msg
 
         if cmd == "/plat":
-            rows = db.list_plates(limit=10)
+            rows = db.list_plates(limit=25)
+            q = arg_rest.strip().upper()
+            if q:
+                rows = [r for r in rows if q in str(r.get("plate") or "").upper()]
+            rows = rows[:10]
             if not rows:
-                msg = "Belum ada plat nomor yang terbaca oleh OCR lokal."
+                msg = "Belum ada plat nomor yang cocok dengan pencarian." if q else "Belum ada plat nomor yang terbaca oleh OCR lokal."
             else:
                 lines = [f"{i}. {r['plate']} ({r['vehicle_type']}) — {r['seen_count']}x · {r['last_seen']}" for i, r in enumerate(rows, 1)]
                 msg = "🚗 Top Plat Nomor Terbanyak:\n" + "\n".join(lines)
-            send_txt(msg)
+            _send_txt(msg, self._menu_markup())
+            return msg
+
+        if cmd == "/ai":
+            res = deepseek_pool.test_all_keys()
+            det = ", ".join(f"Key#{x['key_index']}:{'OK' if x['ok'] else 'Gagal'}" for x in (res.get("results") or []))
+            msg = f"🧪 Pool DeepSeek 2×5 ({res.get('model')}): {res.get('keys_active', 0)}/{res.get('keys_total', 0)} Key aktif [{det}]"
+            _send_txt(msg, self._settings_markup())
+            return msg
+
+        if cmd == "/audit":
+            logs = db.list_audit(limit=8)
+            if not logs:
+                msg = "📜 Log audit masih kosong."
+            else:
+                lines = [f"• [{l['ts']}] {l['action']} ({l['actor']}) — {l['detail']}" for l in logs]
+                msg = "📜 8 Log Audit Terakhir:\n" + "\n".join(lines)
+            _send_txt(msg, self._settings_markup())
+            _send_doc(db.export_audit_csv(limit=500), "cctv_audit.csv", "📜 Ekspor Log Audit Keamanan (CSV)")
+            return msg
+
+        if cmd == "/tanya" or (raw and not cmd.startswith("/")):
+            question = arg_rest if cmd == "/tanya" else raw
+            if not question:
+                msg = "Ketik pertanyaan Anda setelah `/tanya`, contoh: `/tanya apakah ada orang mencurigakan hari ini?`"
+                _send_txt(msg, self._menu_markup())
+                return msg
+            ctx = {
+                "camera_online": detector.is_stream_online(),
+                "fps": detector.fps,
+                "recorder_running": recorder.running,
+                "instant_alarm": cfg.INSTANT_ALARM,
+                "privacy_mode": cfg.PRIVACY_MODE,
+                "recent_events": db.list_events(limit=8),
+            }
+            ok, txt, mod = deepseek_pool.chat([
+                {"role": "system", "content": "Anda Asisten Keamanan CCTV Satpam v12.3 berbahasa Indonesia. Jawab singkat & faktual berdasarkan data."},
+                {"role": "user", "content": f"Data:\n{ctx}\n\nPertanyaan: {question}"},
+            ], max_tokens=400)
+            msg = f"🤖 DeepSeek ({mod}):\n{txt}" if ok else f"🤖 DeepSeek sedang sibuk ({mod}). Kamera {'Online' if ctx['camera_online'] else 'Offline'} ({ctx['fps']} FPS)."
+            _send_txt(msg, self._menu_markup())
             return msg
 
         if cmd.startswith("/"):
-            msg = "Perintah belum dikenal. Ketik /help untuk melihat semua perintah."
-            send_txt(msg)
+            msg = "Perintah belum dikenal. Ketik /menu untuk Panel Kontrol atau /help untuk daftar perintah."
+            _send_txt(msg, self._menu_markup())
             return msg
+        return ""
+
+    def handle_callback(
+        self,
+        cb_data: str,
+        chat_id: str = "",
+        message_id: int = 0,
+        *,
+        send_text_fn=None,
+        send_photo_fn=None,
+        grab_photo_fn=None,
+        send_video_fn=None,
+        send_doc_fn=None,
+        reply_markup_sink: list | None = None,
+    ) -> str:
+        """Tangani klik tombol Inline Keyboard Telegram agar setara penuh dengan tab & tombol Aplikasi."""
+        data = (cb_data or "").strip()
+        kw = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "send_text_fn": send_text_fn,
+            "send_photo_fn": send_photo_fn,
+            "grab_photo_fn": grab_photo_fn,
+            "send_video_fn": send_video_fn,
+            "send_doc_fn": send_doc_fn,
+            "reply_markup_sink": reply_markup_sink,
+        }
+        simple_map = {
+            "cb:menu": ("/menu", True),
+            "cb:foto": ("/foto", False),
+            "cb:klip": ("/klip", False),
+            "cb:ptz_up": ("/putar atas", True),
+            "cb:ptz_down": ("/putar bawah", True),
+            "cb:ptz_left": ("/putar kiri", True),
+            "cb:ptz_right": ("/putar kanan", True),
+            "cb:ptz_stop": ("/putar stop", True),
+            "cb:ptz_patrol": ("/putar patroli", True),
+            "cb:events": ("/kejadian", True),
+            "cb:events_sus": ("/kejadian bahaya", True),
+            "cb:analytics": ("/analitik", True),
+            "cb:report": ("/laporan", False),
+            "cb:drive": ("/drive", True),
+            "cb:sync": ("/sync", True),
+            "cb:timelapse": ("/timelapse", False),
+            "cb:plates": ("/plat", True),
+            "cb:ringkas": ("/ringkas", True),
+            "cb:heal": ("/cari", False),
+            "cb:ai_test": ("/ai", True),
+            "cb:audit": ("/audit", False),
+            "cb:link": ("/link", True),
+        }
+        if data in simple_map:
+            cmd_str, p_edit = simple_map[data]
+            return self.handle_command(cmd_str, prefer_edit=p_edit, **kw)
+
+        def _panel(txt: str, kb: dict) -> str:
+            self.last_command = data
+            self.last_command_ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            if reply_markup_sink is not None:
+                reply_markup_sink.append(kb)
+            if send_text_fn is not None:
+                send_text_fn(txt)
+            elif message_id > 0:
+                notifier.edit_telegram_text(chat_id, message_id, txt, reply_markup=kb)
+            else:
+                notifier.send_telegram_text(txt, chat_id=chat_id, reply_markup=kb)
+            return txt
+
+        if data == "cb:ptz":
+            return _panel("🕹️ Panel Kontrol PTZ Kamera\nTekan arah untuk menggeser kamera EZVIZ:", self._ptz_markup())
+
+        if data == "cb:settings":
+            pat = ptz.ptz_patrol.status()
+            txt = (
+                "⚙️ Pengaturan & Keamanan Sistem\n"
+                f"• Mode Siaga Penuh: {'🔔 ON' if cfg.INSTANT_ALARM else 'OFF'}\n"
+                f"• Mode Privasi: {'🙈 ON' if cfg.PRIVACY_MODE else 'OFF'}\n"
+                f"• Patroli Malam ({pat['time_start']}–{pat['time_end']}): {'🟢 ON' if pat['enabled'] else 'OFF'}\n"
+                f"• Zona Terlarang ROI: {cfg.DANGER_ROI or 'Belum disetel'}"
+            )
+            return _panel(txt, self._settings_markup())
+
+        if data == "cb:toggle_alarm":
+            return self.handle_command("/alarm off" if cfg.INSTANT_ALARM else "/alarm on", prefer_edit=True, **kw)
+
+        if data == "cb:toggle_privasi":
+            return self.handle_command("/privasi off" if cfg.PRIVACY_MODE else "/privasi on", prefer_edit=True, **kw)
+
+        if data == "cb:toggle_patrol":
+            return self.handle_command("/patroli off" if cfg.PTZ_PATROL_ENABLED else "/patroli on", prefer_edit=True, **kw)
+
+        if data == "cb:cleanup":
+            res = storage.cleanup_drive_quota(force=True)
+            txt = f"🧹 Pembersihan Kuota Drive: -{res.get('deleted', 0)} file ({res.get('freed_mb', 0)} MB)" if res.get("ok") else f"⚠️ {res.get('error', 'Drive belum aktif')}"
+            return _panel(txt, self._drive_markup())
+
         return ""
 
     def start(self):
@@ -334,15 +707,28 @@ class TelegramBotService:
                 registered_token = cfg.TELEGRAM_TOKEN
             self.running = True
             try:
-                url = f"https://api.telegram.org/bot{cfg.TELEGRAM_TOKEN}/getUpdates?timeout=25&offset={offset}"
+                allowed = urllib.parse.quote(json.dumps(["message", "edited_message", "callback_query"]))
+                url = f"https://api.telegram.org/bot{cfg.TELEGRAM_TOKEN}/getUpdates?timeout=25&offset={offset}&allowed_updates={allowed}"
                 with urllib.request.urlopen(url, timeout=32.0) as r:
                     data = json.loads(r.read().decode("utf-8", "ignore"))
+                allowed_cid = str(cfg.TELEGRAM_CHAT_ID).strip()
                 for upd in data.get("result", []):
                     offset = max(offset, int(upd["update_id"]) + 1)
+                    cbq = upd.get("callback_query")
+                    if cbq:
+                        cb_id = str(cbq.get("id") or "")
+                        cb_msg = cbq.get("message") or {}
+                        cid = str((cb_msg.get("chat") or {}).get("id") or "")
+                        mid = int(cb_msg.get("message_id") or 0)
+                        cb_data = str(cbq.get("data") or "").strip()
+                        notifier.answer_callback_query(cb_id)
+                        if cid == allowed_cid and cb_data:
+                            self.handle_callback(cb_data, chat_id=cid, message_id=mid)
+                        continue
                     msg = upd.get("message") or upd.get("edited_message") or {}
                     cid = str((msg.get("chat") or {}).get("id") or "")
                     txt = str(msg.get("text") or "").strip()
-                    if cid == str(cfg.TELEGRAM_CHAT_ID).strip() and txt:
+                    if cid == allowed_cid and txt:
                         self.handle_command(txt, chat_id=cid)
             except Exception:
                 self._stop.wait(4.0)

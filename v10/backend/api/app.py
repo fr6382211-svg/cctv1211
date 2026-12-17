@@ -154,8 +154,8 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "12.2",
-        "version_code": 15,
+        "version": "12.3",
+        "version_code": 16,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(apk.stat().st_size / 1024, 1) if apk.is_file() else 0,
@@ -274,7 +274,9 @@ def camera_status_ep(user: dict = Depends(require_auth)):
 @app.post("/api/camera/heal-now")
 def camera_heal_ep(request: Request, user: dict = Depends(require_admin)):
     db.record_audit(user["email"], user["role"], "camera_heal_now", "Pencarian Wi-Fi + DeepSeek AI", request.client.host if request.client else "")
-    return watchdog.hunt_and_recover(reason="manual_admin")
+    res = watchdog.hunt_and_recover(reason="manual_admin")
+    notifier_svc.notify_app_sync_async(user["email"], "Cari & Pulihkan Kamera", res.get("message") or res.get("status") or "Selesai")
+    return res
 
 
 @app.post("/api/ptz/patrol-test")
@@ -298,6 +300,7 @@ def ptz_stop_ep(user: dict = Depends(require_admin)):
 def ptz_patrol_cfg_ep(req: PatrolConfigReq, user: dict = Depends(require_admin)):
     st = ptz_svc.ptz_patrol.update_patrol(req.enabled, req.time_start, req.time_end, req.interval_min, req.mode, req.step_sec)
     db.record_audit(user["email"], user["role"], "ptz_patrol_config", f"{req.time_start}-{req.time_end} ({req.interval_min}m)")
+    notifier_svc.notify_app_sync_async(user["email"], "Patroli Malam PTZ", f"{'AKTIF' if req.enabled else 'NONAKTIF'} ({req.time_start}–{req.time_end}, tiap {req.interval_min}m)")
     return {"ok": True, "patrol": st}
 
 
@@ -305,6 +308,7 @@ def ptz_patrol_cfg_ep(req: PatrolConfigReq, user: dict = Depends(require_admin))
 def alarm_toggle_ep(req: AlarmReq, user: dict = Depends(require_admin)):
     cfg.update_env({"INSTANT_ALARM": "1" if req.enabled else "0"})
     db.record_audit(user["email"], user["role"], "alarm_toggle", f"enabled={req.enabled}")
+    notifier_svc.notify_app_sync_async(user["email"], "Mode Siaga Penuh", "🔔 AKTIF" if cfg.INSTANT_ALARM else "Dimatikan")
     return {"ok": True, "instant_alarm": cfg.INSTANT_ALARM}
 
 
@@ -312,6 +316,7 @@ def alarm_toggle_ep(req: AlarmReq, user: dict = Depends(require_admin)):
 def privacy_toggle_ep(req: AlarmReq, user: dict = Depends(require_admin)):
     cfg.update_env({"PRIVACY_MODE": "1" if req.enabled else "0"})
     db.record_audit(user["email"], user["role"], "privacy_toggle", f"enabled={req.enabled}")
+    notifier_svc.notify_app_sync_async(user["email"], "Mode Privasi", "🙈 AKTIF (dijeda)" if cfg.PRIVACY_MODE else "👁️ Dimatikan")
     return {"ok": True, "privacy_mode": cfg.PRIVACY_MODE}
 
 
@@ -326,6 +331,7 @@ def config_danger_zone_ep(req: DangerZoneReq, user: dict = Depends(require_admin
         "QUIET_END": req.quiet_end.strip()[:5],
     })
     db.record_audit(user["email"], user["role"], "danger_zone_config", f"roi={roi_clean or 'clear'}, loiter={int(loit)}s")
+    notifier_svc.notify_app_sync_async(user["email"], "Zona Terlarang & Anti Mondar-Mandir", f"ROI={roi_clean or 'Hapus'}, Mondar={int(loit)}d")
     return {"ok": True, "danger_roi": cfg.DANGER_ROI, "loiter_seconds": cfg.LOITER_SECONDS}
 
 
@@ -337,7 +343,9 @@ def timelapse_list_ep(user: dict = Depends(require_auth)):
 @app.post("/api/timelapse/build")
 def timelapse_build_ep(user: dict = Depends(require_admin)):
     db.record_audit(user["email"], user["role"], "timelapse_build", "Buat timelapse harian")
-    return timelapse_svc.timelapse.build_timelapse()
+    res = timelapse_svc.timelapse.build_timelapse()
+    notifier_svc.notify_app_sync_async(user["email"], "Timelapse Harian", res.get("message") or "Diproses")
+    return res
 
 
 @app.get("/api/report/daily.html")
@@ -422,7 +430,9 @@ def gdrive_stream_ep(file_id: str, request: Request, user: dict = Depends(requir
 @app.post("/api/gdrive/sync-now")
 def gdrive_sync_ep(user: dict = Depends(require_admin)):
     db.record_audit(user["email"], user["role"], "gdrive_sync_now", "Sync manual ke Google Drive")
-    return storage_svc.sync_local_to_drive()
+    res = storage_svc.sync_local_to_drive()
+    notifier_svc.notify_app_sync_async(user["email"], "Sync Google Drive", f"+{res.get('uploaded', 0)} upload, -{res.get('deleted', 0)} hapus lokal")
+    return res
 
 
 @app.post("/api/gdrive/cleanup")
@@ -524,6 +534,13 @@ def notify_test_ep(user: dict = Depends(require_admin)):
     return {"ok": True, "results": notifier_svc.send_test_all()}
 
 
+@app.post("/api/telegram/send-menu")
+def telegram_send_menu_ep(user: dict = Depends(require_admin)):
+    ok = tg_bot_svc.tg_bot.send_dashboard()
+    db.record_audit(user["email"], user["role"], "telegram_send_menu", f"ok={ok}")
+    return {"ok": ok, "message": "Panel Kontrol Interaktif dikirim ke Telegram!" if ok else "Telegram Token/Chat ID belum terpasang."}
+
+
 @app.get("/api/users/roles")
 def users_roles_ep(user: dict = Depends(require_admin)):
     return auth_svc.list_roles()
@@ -588,7 +605,7 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(time.time() - _BOOT_TS))
     return {
-        "version": "12.0",
+        "version": "12.3",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",
@@ -608,6 +625,11 @@ def status_ep(user: dict = Depends(require_auth)):
         "ai": deepseek_pool.get_status(),
         "tunnel": tunnel_svc.tunnel.status(),
         "tg_bot_active": tg_bot_svc.tg_bot.running,
+        "tg_bot": {
+            "active": tg_bot_svc.tg_bot.running,
+            "last_command": tg_bot_svc.tg_bot.last_command,
+            "last_command_ts": tg_bot_svc.tg_bot.last_command_ts,
+        },
         "gdrive_configured": storage_svc.gdrive_configured(),
         "r2_configured": storage_svc.r2_configured(),
     }

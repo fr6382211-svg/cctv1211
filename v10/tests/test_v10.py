@@ -233,7 +233,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         assert len(sent_photos) == 1 and "Live CCTV" in sent_photos[0][1]
 
         tg_svc.tg_bot.handle_command("/status", send_text_fn=lambda t: sent_texts.append(t))
-        assert "Status CCTV Satpam v11" in sent_texts[-1]
+        assert "Status CCTV Satpam" in sent_texts[-1]
 
         tg_svc.tg_bot.handle_command("/alarm on", send_text_fn=lambda t: sent_texts.append(t))
         assert cfg.INSTANT_ALARM is True
@@ -247,7 +247,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "12.2" and ver["version_code"] == 15, ver
+    assert ver["version"] == "12.3" and ver["version_code"] == 16, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -360,6 +360,53 @@ def test_v12_2_insets_and_remote_access():
     print("[OK] v12.2 Android Safe-Area Insets, Dual-Link setActiveApiBase & Telegram /link lulus")
 
 
+def test_v12_3_telegram_app_parity_and_sync():
+    from v10.backend.services import notifier as notif_svc
+
+    qm = notif_svc.alert_quick_markup()
+    assert "inline_keyboard" in qm and len(qm["inline_keyboard"]) == 2
+
+    old_upd = cfg.update_env
+    old_alarm, old_priv, old_pat = cfg.INSTANT_ALARM, cfg.PRIVACY_MODE, cfg.PTZ_PATROL_ENABLED
+    old_chat = deepseek_pool.chat
+
+    def _mock_upd(u: dict):
+        for k, val in u.items():
+            if k in ("INSTANT_ALARM", "PRIVACY_MODE", "PTZ_PATROL_ENABLED"):
+                setattr(cfg, k, val == "1")
+
+    cfg.update_env = _mock_upd
+    deepseek_pool.chat = lambda msgs, **kw: (True, "Kondisi aman terkendali.", "deepseek-hemat:v4-flash")
+    try:
+        texts, markups, docs = [], [], []
+        tg_svc.tg_bot.handle_command("/menu", send_text_fn=texts.append, reply_markup_sink=markups)
+        all_cbs = {btn.get("callback_data") for row in markups[-1]["inline_keyboard"] for btn in row}
+        for req_cb in ("cb:foto", "cb:ptz", "cb:events", "cb:drive", "cb:plates", "cb:settings"):
+            assert req_cb in all_cbs, f"Missing {req_cb} in {all_cbs}"
+
+        for cb in ("cb:toggle_alarm", "cb:toggle_privasi", "cb:toggle_patrol", "cb:ptz", "cb:events", "cb:analytics", "cb:drive", "cb:settings"):
+            out = tg_svc.tg_bot.handle_callback(cb, send_text_fn=texts.append, reply_markup_sink=markups)
+            assert len(out) > 0, cb
+
+        tg_svc.tg_bot.handle_command("/audit", send_text_fn=texts.append, send_doc_fn=lambda fb, fn, cap: docs.append((fb, fn)) or True)
+        assert any(fn == "cctv_audit.csv" for _, fn in docs)
+
+        tg_svc.tg_bot.handle_command(
+            "/laporan",
+            send_text_fn=texts.append,
+            send_doc_fn=lambda fb, fn, cap: docs.append((fb, fn)) or True,
+        )
+        assert any(fn.startswith("laporan_keamanan_") and fn.endswith(".html") for _, fn in docs)
+
+        ans = tg_svc.tg_bot.handle_command("apakah garasi aman sekarang?", send_text_fn=texts.append)
+        assert "DeepSeek" in ans and "aman" in ans
+    finally:
+        cfg.update_env = old_upd
+        cfg.INSTANT_ALARM, cfg.PRIVACY_MODE, cfg.PTZ_PATROL_ENABLED = old_alarm, old_priv, old_pat
+        deepseek_pool.chat = old_chat
+    print("[OK] v12.3 Telegram Command Center (Panel Kontrol, Callback, PTZ, Analitik, Audit CSV, AI Chat) lulus")
+
+
 if __name__ == "__main__":
     test_ast_all_v10_python()
     test_unified_sqlite_and_ai_worker()
@@ -371,5 +418,6 @@ if __name__ == "__main__":
     test_v12_new_features()
     test_v12_1_live_stream_and_switch_bat()
     test_v12_2_insets_and_remote_access()
+    test_v12_3_telegram_app_parity_and_sync()
     test_live_deepseek_2_keys()
     print("\nALL V12 BACKEND VERIFICATION CHECKS PASSED!")
