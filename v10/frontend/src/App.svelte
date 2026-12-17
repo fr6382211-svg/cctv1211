@@ -2,7 +2,9 @@
   import { onMount } from 'svelte';
   import {
     Activity, Shield, Video, HardDrive, Car, Settings, LogOut,
-    RefreshCw, Sparkles, Wifi, Play, Download, Server, AlertTriangle
+    RefreshCw, Sparkles, Wifi, Play, Download, AlertTriangle,
+    Bell, BellRing, Camera, Maximize2, PictureInPicture2,
+    ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Square, Users, Cloud, MessageSquare
   } from 'lucide-svelte';
   import {
     apiFetch, clearSession, getApiBase, getLanUrl, getRemoteUrl, getToken,
@@ -17,9 +19,8 @@
   let tab = $state<Tab>('live');
   let toastMsg = $state('');
   let toastErr = $state(false);
-  let offlineMode = $state(false);
 
-  // Login form (100% Bebas Vercel: Direct LAN + Direct Tunnel/Tailscale)
+  // Login form (Bebas Vercel: Direct LAN + Direct Tunnel/Tailscale)
   let loginEmail = $state('cctv@fathur.id');
   let loginPass = $state('');
   let lanUrl = $state(getLanUrl());
@@ -31,35 +32,80 @@
   let status = $state<any>(null);
   let webrtcActive = $state(false);
   let videoEl = $state<HTMLVideoElement | null>(null);
+  let videoWrapEl = $state<HTMLDivElement | null>(null);
   let snapSrc = $state('');
   let pc: RTCPeerConnection | null = null;
 
-  // Data tabs
+  // Events & Analytics
   let events = $state<any[]>([]);
   let eventsQ = $state('');
   let eventsSus = $state(false);
-  let plates = $state<any[]>([]);
+  let analytics = $state<any>(null);
+  let openClipUid = $state('');
+
+  // Drive & Local Recordings
+  let driveSubTab = $state<'gdrive' | 'local'>('gdrive');
   let driveQuota = $state<any>(null);
   let driveFolder = $state('rekaman');
   let driveFiles = $state<any[]>([]);
-  let playingDriveId = $state('');
-  let playingDriveName = $state('');
+  let localRecs = $state<any[]>([]);
+  let playingSrc = $state('');
+  let playingTitle = $state('');
 
-  // Admin & AI
+  // Plates
+  let plates = $state<any[]>([]);
+  let platesQ = $state('');
+
+  // Admin & AI settings
   let aiQuestion = $state('');
   let aiAnswer = $state('');
   let aiBusy = $state(false);
+  let cfgAll = $state<any>(null);
+
   let dsModel = $state('deepseek-hemat:v4-flash');
   let dsKey1 = $state('');
   let dsKey2 = $state('');
   let aiTestResult = $state('');
   let healMsg = $state('');
+  let rtspUrl = $state('');
+
+  // Patrol PTZ settings
+  let patEnabled = $state(true);
+  let patStart = $state('21:00');
+  let patEnd = $state('05:00');
+  let patInterval = $state(25);
+  let patMode = $state('sweep');
+
+  // Storage (Google Drive + Cloudflare R2)
+  let gdMode = $state('all_with_24h');
+  let gdDeleteLocal = $state(true);
+  let gdQuotaGb = $state(100);
+  let r2Mode = $state('suspicious');
+  let r2Endpoint = $state('');
+  let r2Bucket = $state('');
+  let r2Ak = $state('');
+  let r2Sk = $state('');
+
+  // Notifications & Telegram 2-way
+  let tgToken = $state('');
+  let tgChatId = $state('');
+  let discordUrl = $state('');
+  let fonnteTok = $state('');
+  let waTarget = $state('');
+  let dailyEnabled = $state(true);
+  let dailyTime = $state('07:00');
+
+  // Family View-Only creator
+  let viewerEmail = $state('');
+  let viewerPass = $state('');
+
+  // Audit logs
   let auditLogs = $state<any[]>([]);
 
   function toast(msg: string, isErr = false) {
     toastMsg = msg;
     toastErr = isErr;
-    setTimeout(() => { if (toastMsg === msg) toastMsg = ''; }, 3500);
+    setTimeout(() => { if (toastMsg === msg) toastMsg = ''; }, 3600);
   }
 
   async function scanLan() {
@@ -76,7 +122,7 @@
           return;
         }
       }
-      toast('Tidak ada server baru terdeteksi — pastikan satu Wi-Fi dengan PC server', true);
+      toast('Tidak ada server baru — pastikan 1 Wi-Fi dengan PC server', true);
     } catch {
       toast('Pindai Wi-Fi otomatis tersedia di APK Android', true);
     }
@@ -112,7 +158,6 @@
         email = d.email;
         role = d.role === 'admin' ? 'admin' : 'viewer';
         authed = true;
-        offlineMode = false;
         loginPass = '';
         loggedIn = true;
         await refreshAll();
@@ -170,13 +215,21 @@
       if (r.ok) {
         status = await r.json();
         if (status?.ai?.primary_model) dsModel = status.ai.primary_model;
+        if (status?.tunnel?.url && !remoteUrl) {
+          remoteUrl = status.tunnel.url;
+          saveDualUrls(lanUrl, remoteUrl);
+        }
       }
     } catch {}
   }
 
   async function loadEvents() {
-    const r = await apiFetch(`/api/events?limit=60&suspicious_only=${eventsSus}&q=${encodeURIComponent(eventsQ)}`);
-    if (r.ok) events = (await r.json()).events || [];
+    const [er, ar] = await Promise.all([
+      apiFetch(`/api/events?limit=60&suspicious_only=${eventsSus}&q=${encodeURIComponent(eventsQ)}`),
+      apiFetch('/api/analytics?days=7'),
+    ]);
+    if (er.ok) events = (await er.json()).events || [];
+    if (ar.ok) analytics = await ar.json();
   }
 
   async function loadPlates() {
@@ -185,17 +238,81 @@
   }
 
   async function loadDrive() {
-    const [qr, fr] = await Promise.all([
+    const [qr, fr, lr] = await Promise.all([
       apiFetch('/api/gdrive/quota'),
       apiFetch(`/api/gdrive/files?folder=${encodeURIComponent(driveFolder)}&limit=40`),
+      apiFetch('/api/recordings/local?limit=40'),
     ]);
     if (qr.ok) driveQuota = await qr.json();
     if (fr.ok) driveFiles = (await fr.json()).files || [];
+    if (lr.ok) localRecs = (await lr.json()).files || [];
+  }
+
+  async function loadAdminConfig() {
+    if (role !== 'admin') return;
+    const r = await apiFetch('/api/config/all');
+    if (!r.ok) return;
+    const d = await r.json();
+    cfgAll = d;
+    rtspUrl = d.rtsp_url || '';
+    if (d.gdrive) {
+      gdMode = d.gdrive.mode || 'all_with_24h';
+      gdDeleteLocal = d.gdrive.delete_local !== false;
+      gdQuotaGb = Number(d.gdrive.quota_gb || 100);
+    }
+    if (d.r2) {
+      r2Mode = d.r2.mode || 'suspicious';
+      r2Endpoint = d.r2.endpoint || '';
+      r2Bucket = d.r2.bucket || '';
+    }
+    if (d.notify) {
+      tgChatId = d.notify.telegram_chat_id || '';
+      discordUrl = d.notify.discord_webhook_url || '';
+      waTarget = d.notify.wa_target || '';
+      dailyEnabled = d.notify.daily_report_enabled !== false;
+      dailyTime = d.notify.daily_report_time || '07:00';
+    }
+    if (status?.patrol) {
+      patEnabled = status.patrol.enabled !== false;
+      patStart = status.patrol.time_start || '21:00';
+      patEnd = status.patrol.time_end || '05:00';
+      patInterval = Number(status.patrol.interval_min || 25);
+      patMode = status.patrol.mode || 'sweep';
+    }
   }
 
   async function refreshAll() {
     await refreshStatus();
-    await Promise.all([loadEvents(), loadPlates(), loadDrive()]);
+    await Promise.all([loadEvents(), loadPlates(), loadDrive(), loadAdminConfig()]);
+  }
+
+  async function toggleAlarm() {
+    const next = !status?.instant_alarm;
+    const r = await apiFetch('/api/alarm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: next }),
+    });
+    if (r.ok) {
+      toast(next ? '🔔 Mode Siaga Penuh AKTIF!' : 'Mode Siaga Penuh dimatikan');
+      refreshStatus();
+    }
+  }
+
+  async function movePTZ(direction: string) {
+    const r = await apiFetch('/api/ptz/move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ direction, duration: 0.8 }),
+    });
+    const d = await r.json();
+    toast(d.message || `PTZ ${direction}`, !d.ok);
+  }
+
+  async function stopPTZ() {
+    const r = await apiFetch('/api/ptz/stop', { method: 'POST' });
+    const d = await r.json();
+    toast(d.message || 'PTZ berhenti', !d.ok);
   }
 
   async function askDeepSeek(e: Event) {
@@ -225,6 +342,28 @@
     refreshStatus();
   }
 
+  async function saveCamera() {
+    const r = await apiFetch('/api/config/camera', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rtsp_url: rtspUrl }),
+    });
+    toast(r.ok ? 'URL kamera RTSP diperbarui!' : 'URL RTSP tidak valid', !r.ok);
+  }
+
+  async function savePatrol() {
+    const r = await apiFetch('/api/ptz/patrol-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        enabled: patEnabled, time_start: patStart, time_end: patEnd,
+        interval_min: patInterval, mode: patMode, step_sec: 1.2,
+      }),
+    });
+    toast(r.ok ? 'Jadwal Patroli PTZ disimpan!' : 'Gagal menyimpan patroli', !r.ok);
+    refreshStatus();
+  }
+
   async function saveAI() {
     const r = await apiFetch('/api/ai/config', {
       method: 'POST',
@@ -250,6 +389,27 @@
     toast(aiTestResult, !d.ok);
   }
 
+  async function saveStorage() {
+    const r = await apiFetch('/api/config/storage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        gdrive_mode: gdMode, gdrive_delete_local: gdDeleteLocal, gdrive_quota_gb: gdQuotaGb,
+        r2_mode: r2Mode, r2_endpoint: r2Endpoint, r2_bucket: r2Bucket,
+        r2_access_key_id: r2Ak.trim(), r2_secret_access_key: r2Sk.trim(),
+      }),
+    });
+    r2Ak = ''; r2Sk = '';
+    toast(r.ok ? 'Pengaturan Google Drive & Cloudflare R2 disimpan!' : 'Gagal menyimpan penyimpanan', !r.ok);
+    refreshStatus();
+  }
+
+  async function testR2() {
+    const r = await apiFetch('/api/r2/test', { method: 'POST' });
+    const d = await r.json();
+    toast(d.message || 'Tes R2 selesai', !d.ok);
+  }
+
   async function syncDriveNow() {
     const r = await apiFetch('/api/gdrive/sync-now', { method: 'POST' });
     const d = await r.json();
@@ -257,10 +417,50 @@
     loadDrive();
   }
 
+  async function saveNotify() {
+    const r = await apiFetch('/api/config/notify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        telegram_token: tgToken.trim(), telegram_chat_id: tgChatId,
+        discord_webhook_url: discordUrl, fonnte_token: fonnteTok.trim(), wa_target: waTarget,
+        daily_report_enabled: dailyEnabled, daily_report_time: dailyTime,
+      }),
+    });
+    tgToken = ''; fonnteTok = '';
+    toast(r.ok ? 'Pengaturan Bot Telegram, WA & Discord disimpan!' : 'Gagal menyimpan notifikasi', !r.ok);
+  }
+
+  async function testNotify() {
+    const r = await apiFetch('/api/notify/test', { method: 'POST' });
+    const d = await r.json();
+    const res = d.results || {};
+    toast(`Tes kirim -> Telegram:${res.telegram ? 'OK' : '-'}, Discord:${res.discord ? 'OK' : '-'}, WA:${res.whatsapp ? 'OK' : '-'}`);
+  }
+
+  async function createViewer(e: Event) {
+    e.preventDefault();
+    const r = await apiFetch('/api/users/create-viewer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: viewerEmail.trim(), password: viewerPass }),
+    });
+    const d = await r.json();
+    toast(d.message || d.detail || 'Selesai', !r.ok);
+    if (r.ok) {
+      viewerEmail = ''; viewerPass = '';
+      if (cfgAll) cfgAll.roles = d.roles;
+    }
+  }
+
   async function loadAudit() {
     const r = await apiFetch('/api/audit/logs?limit=60');
     if (r.ok) auditLogs = (await r.json()).logs || [];
   }
+
+  let filteredPlates = $derived(
+    plates.filter((p) => !platesQ.trim() || String(p.plate || '').includes(platesQ.trim().toUpperCase()))
+  );
 
   onMount(() => {
     if (getToken()) {
@@ -293,14 +493,14 @@
 
 {#if !authed}
   <main class="min-h-screen flex items-center justify-center p-4 bg-gradient-to-b from-[#060911] to-[#0c1322]">
-    <form onsubmit={doLogin} class="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900/80 p-6 shadow-2xl backdrop-blur">
+    <form onsubmit={doLogin} class="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900/85 p-6 shadow-2xl backdrop-blur">
       <div class="flex items-center gap-3 mb-6">
         <div class="h-11 w-11 rounded-xl bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
           <Shield size={24} />
         </div>
         <div>
-          <h1 class="text-xl font-bold tracking-tight">CCTV Satpam v10</h1>
-          <p class="text-xs text-slate-400">Command Center · WebRTC · DeepSeek · Google One</p>
+          <h1 class="text-xl font-bold tracking-tight">CCTV Satpam v11</h1>
+          <p class="text-xs text-slate-400">Standalone · WebRTC · DeepSeek 2×5 · Google One</p>
         </div>
       </div>
 
@@ -315,7 +515,7 @@
           </div>
         </div>
         <div>
-          <label for="inp-rem" class="block text-xs font-semibold text-slate-300 mb-1">Server Luar Rumah (Cloudflare Tunnel / Tailscale · Opsional)</label>
+          <label for="inp-rem" class="block text-xs font-semibold text-slate-300 mb-1">Server Luar Rumah (Direct Tunnel / Tailscale · Opsional)</label>
           <input id="inp-rem" bind:value={remoteUrl} type="url" class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2.5 text-sm focus:border-emerald-500 outline-none" placeholder="https://xxxx.trycloudflare.com" />
         </div>
         <div>
@@ -327,19 +527,19 @@
           <input id="inp-pw" bind:value={loginPass} type="password" required class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2.5 text-sm focus:border-emerald-500 outline-none" />
         </div>
         <button disabled={loginBusy} class="w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold py-2.5 text-sm transition disabled:opacity-50">
-          {loginBusy ? 'Menyambungkan...' : 'Masuk Standalone'}
+          {loginBusy ? 'Menyambungkan...' : 'Masuk Command Center'}
         </button>
       </div>
     </form>
   </main>
 {:else}
   <div class="min-h-screen flex flex-col">
-    <!-- Top Enterprise Telemetry Header -->
+    <!-- Top Header -->
     <header class="sticky top-0 z-30 border-b border-white/10 bg-[#070b14]/90 backdrop-blur px-4 py-3 flex items-center justify-between gap-3">
       <div class="flex items-center gap-2.5">
         <Shield class="text-emerald-400" size={22} />
         <div>
-          <div class="font-bold text-sm leading-tight">CCTV Satpam <span class="text-emerald-400">v10</span></div>
+          <div class="font-bold text-sm leading-tight">CCTV Satpam <span class="text-emerald-400">v11</span></div>
           <div class="text-[11px] text-slate-400">{email} · <span class="uppercase font-semibold {role === 'admin' ? 'text-emerald-400' : 'text-sky-400'}">{role === 'admin' ? 'Admin' : 'View-Only'}</span></div>
         </div>
       </div>
@@ -358,13 +558,13 @@
       </div>
     </header>
 
-    <!-- Main Content -->
     <main class="flex-1 max-w-6xl w-full mx-auto p-4 pb-24 space-y-4">
       {#if tab === 'live'}
-        <!-- Video Stage -->
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 overflow-hidden shadow-xl">
-          <div class="relative aspect-video bg-black flex items-center justify-center">
-            <video bind:this={videoEl} autoplay playsinline muted class="w-full h-full object-contain {webrtcActive ? '' : 'hidden'}"></video>
+          <div bind:this={videoWrapEl} class="relative aspect-video bg-black flex items-center justify-center">
+            <video bind:this={videoEl} autoplay playsinline muted class="w-full h-full object-contain {webrtcActive ? '' : 'hidden'}">
+              <track kind="captions" />
+            </video>
             {#if !webrtcActive}
               {#if snapSrc}
                 <img src={snapSrc} alt="Live CCTV" class="w-full h-full object-contain" />
@@ -375,34 +575,42 @@
                 </div>
               {/if}
             {/if}
-            <div class="absolute top-3 left-3 flex items-center gap-2">
-              <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-black/70 border border-white/15 {webrtcActive ? 'text-emerald-400' : 'text-amber-300'}">
+            <div class="absolute top-3 left-3 flex flex-wrap items-center gap-2">
+              <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-black/75 border border-white/15 {webrtcActive ? 'text-emerald-400' : 'text-amber-300'}">
                 {webrtcActive ? '● WebRTC Real-Time' : '● Snapshot Cadangan'}
               </span>
+              {#if status?.instant_alarm}
+                <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-600/90 text-white animate-pulse">🔔 SIAGA PENUH</span>
+              {/if}
             </div>
-            <button onclick={startWebRTC} class="absolute bottom-3 right-3 px-3 py-1.5 rounded-lg bg-black/70 hover:bg-black border border-white/15 text-xs font-semibold flex items-center gap-1.5">
-              <RefreshCw size={13} /> Sambung WebRTC
-            </button>
+            <div class="absolute bottom-3 right-3 flex items-center gap-2">
+              <a href={mediaUrl('/api/live.jpg')} target="_blank" rel="noopener" title="Foto Snapshot" class="p-2 rounded-lg bg-black/75 hover:bg-black border border-white/15 text-xs"><Camera size={14} /></a>
+              <button onclick={() => { try { window.AndroidBridge?.enterPiP?.(); } catch {} }} title="Mode PiP" class="p-2 rounded-lg bg-black/75 hover:bg-black border border-white/15 text-xs"><PictureInPicture2 size={14} /></button>
+              <button onclick={() => videoWrapEl?.requestFullscreen?.()} title="Layar Penuh" class="p-2 rounded-lg bg-black/75 hover:bg-black border border-white/15 text-xs"><Maximize2 size={14} /></button>
+              <button onclick={startWebRTC} class="px-3 py-1.5 rounded-lg bg-black/75 hover:bg-black border border-white/15 text-xs font-semibold flex items-center gap-1.5">
+                <RefreshCw size={13} /> WebRTC
+              </button>
+            </div>
           </div>
 
-          <!-- Telemetry Strip -->
+          <!-- Telemetry Grid -->
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 border-t border-white/10 text-xs">
             <div class="rounded-xl bg-slate-950/70 p-2.5 border border-white/5">
               <div class="text-slate-400">Pusat Video go2rtc</div>
               <div class="font-bold mt-0.5 {status?.hub?.hub_up ? 'text-emerald-400' : 'text-amber-400'}">
-                {status?.hub?.hub_up ? `Aktif (1 Koneksi EZVIZ)` : 'Cadangan RTSP'}
+                {status?.hub?.hub_up ? 'Aktif (1 Koneksi EZVIZ)' : 'Cadangan RTSP'}
               </div>
             </div>
             <div class="rounded-xl bg-slate-950/70 p-2.5 border border-white/5">
               <div class="text-slate-400">Perekam 24 Jam</div>
-              <div class="font-bold mt-0.5 {status?.recorder_running ? 'text-emerald-400' : 'text-rose-400'}">
-                {status?.recorder_running ? 'Merekam Aktif' : 'Standby'}
+              <div class="font-bold mt-0.5 {status?.recorder_running ? 'text-emerald-400' : 'text-amber-300'}">
+                {status?.recorder_running ? 'Merekam Aktif' : 'Menunggu Kamera'}
               </div>
             </div>
             <div class="rounded-xl bg-slate-950/70 p-2.5 border border-white/5">
-              <div class="text-slate-400">Patroli PTZ</div>
-              <div class="font-bold mt-0.5 text-sky-300">
-                {status?.patrol?.time_start || '21:00'}–{status?.patrol?.time_end || '05:00'} ({status?.patrol?.interval_min || 25}m)
+              <div class="text-slate-400">Bot Telegram 2-Arah</div>
+              <div class="font-bold mt-0.5 {status?.tg_bot_active ? 'text-emerald-400' : 'text-slate-400'}">
+                {status?.tg_bot_active ? 'Aktif (/foto, /status)' : 'Belum Aktif'}
               </div>
             </div>
             <div class="rounded-xl bg-slate-950/70 p-2.5 border border-white/5">
@@ -412,9 +620,50 @@
               </div>
             </div>
           </div>
+
+          {#if status?.tunnel?.url}
+            <div class="px-3 pb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="px-3 py-2 rounded-xl bg-emerald-950/40 border border-emerald-500/20 text-emerald-200 flex-1 truncate">
+                Akses Luar Rumah (Direct Tunnel): <b>{status.tunnel.url}</b>
+              </div>
+              <button onclick={() => { navigator.clipboard?.writeText?.(status.tunnel.url); toast('Link Direct Tunnel disalin!'); }} class="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 font-semibold">Salin Link</button>
+            </div>
+          {/if}
         </section>
 
-        <!-- DeepSeek Assistant Quick Box -->
+        <!-- Admin Quick Controls: Alarm + PTZ 4-Direction -->
+        {#if role === 'admin'}
+          <section class="grid sm:grid-cols-2 gap-4">
+            <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 flex flex-col justify-between gap-3">
+              <div>
+                <h2 class="text-sm font-bold flex items-center gap-2">
+                  {#if status?.instant_alarm}<BellRing size={16} class="text-rose-400" />{:else}<Bell size={16} class="text-emerald-400" />{/if}
+                  Mode Siaga Penuh (Alarm 24 Jam)
+                </h2>
+                <p class="text-xs text-slate-400 mt-1">Jika aktif, setiap orang terdeteksi langsung dianggap mencurigakan &amp; dikirim ke Telegram/WA.</p>
+              </div>
+              <button onclick={toggleAlarm} class="w-full py-2.5 rounded-xl font-bold text-sm {status?.instant_alarm ? 'bg-rose-500 text-white' : 'bg-white/10 hover:bg-white/15 text-slate-100'}">
+                {status?.instant_alarm ? 'Matikan Siaga Penuh' : 'Aktifkan Siaga Penuh'}
+              </button>
+            </div>
+
+            <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-2">
+              <div class="flex items-center justify-between">
+                <h2 class="text-sm font-bold">Kontrol Putar Kamera (PTZ)</h2>
+                <span class="text-[11px] text-slate-400">Patroli: {status?.patrol?.time_start || '21:00'}–{status?.patrol?.time_end || '05:00'}</span>
+              </div>
+              <div class="flex items-center justify-center gap-2 pt-1">
+                <button onclick={() => movePTZ('left')} class="p-2.5 rounded-xl bg-white/10 hover:bg-emerald-500/25"><ArrowLeft size={16} /></button>
+                <button onclick={() => movePTZ('up')} class="p-2.5 rounded-xl bg-white/10 hover:bg-emerald-500/25"><ArrowUp size={16} /></button>
+                <button onclick={stopPTZ} class="p-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 text-rose-300" title="Berhenti"><Square size={16} /></button>
+                <button onclick={() => movePTZ('down')} class="p-2.5 rounded-xl bg-white/10 hover:bg-emerald-500/25"><ArrowDown size={16} /></button>
+                <button onclick={() => movePTZ('right')} class="p-2.5 rounded-xl bg-white/10 hover:bg-emerald-500/25"><ArrowRight size={16} /></button>
+              </div>
+            </div>
+          </section>
+        {/if}
+
+        <!-- DeepSeek Assistant -->
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4">
           <h2 class="text-sm font-bold flex items-center gap-2 mb-2"><Sparkles size={16} class="text-emerald-400" /> Asisten Keamanan DeepSeek (2 API Key)</h2>
           <form onsubmit={askDeepSeek} class="flex gap-2">
@@ -427,6 +676,25 @@
         </section>
 
       {:else if tab === 'events'}
+        {#if analytics}
+          <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4">
+            <div class="flex items-center justify-between text-xs mb-3">
+              <span class="font-bold text-sm">Analitik 7 Hari Terakhir</span>
+              <span class="text-slate-400">Total: <b class="text-slate-100">{analytics.total}</b> · Mencurigakan: <b class="text-rose-400">{analytics.suspicious}</b></span>
+            </div>
+            {#if (analytics.daily || []).length}
+              <div class="flex items-end gap-2 h-20">
+                {#each analytics.daily as d}
+                  <div class="flex-1 flex flex-col items-center gap-1">
+                    <div class="w-full bg-emerald-500/30 border border-emerald-400/40 rounded-t" style="height:{Math.max(8, Math.min(64, d.total * 6))}px" title="{d.day}: {d.total} kejadian"></div>
+                    <span class="text-[10px] text-slate-400">{d.day.slice(5)}</span>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </section>
+        {/if}
+
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-3">
           <div class="flex flex-wrap items-center gap-2">
             <input bind:value={eventsQ} oninput={loadEvents} placeholder="Cari orang, motor, plat..." class="flex-1 min-w-[180px] rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm" />
@@ -435,19 +703,34 @@
             </label>
           </div>
           {#if !events.length}
-            <p class="text-sm text-slate-400 py-8 text-center">Belum ada kejadian tercatat di v10.</p>
+            <p class="text-sm text-slate-400 py-8 text-center">Belum ada kejadian tercatat.</p>
           {:else}
-            <div class="space-y-2">
+            <div class="space-y-3">
               {#each events as ev}
-                <div class="rounded-xl border border-white/10 bg-slate-950/70 p-3 flex flex-col gap-1">
+                <div class="rounded-xl border border-white/10 bg-slate-950/75 p-3 space-y-2">
                   <div class="flex items-center justify-between text-xs">
                     <span class="font-bold {ev.suspicious ? 'text-rose-400' : 'text-emerald-400'}">
                       {ev.suspicious ? '🚨 MENCURIGAKAN · ' : ''}{ev.label} {ev.plate_number ? `[${ev.plate_number}]` : ''}
                     </span>
                     <span class="text-slate-400">{ev.ts}</span>
                   </div>
+                  {#if ev.photo_path}
+                    <img src={mediaUrl('/api/media/' + ev.photo_path)} alt={ev.label} class="w-full max-h-56 object-cover rounded-lg bg-black" loading="lazy" />
+                  {/if}
                   <p class="text-sm text-slate-200">{ev.ai_summary || 'Sedang diringkas di antrean background...'}</p>
-                  <div class="text-[11px] text-slate-500">Sumber AI: {ev.ai_provider || 'Menunggu'} ({ev.ai_status})</div>
+                  <div class="flex items-center justify-between text-[11px] text-slate-500">
+                    <span>AI: {ev.ai_provider || 'Menunggu'} ({ev.ai_status})</span>
+                    {#if ev.clip_path}
+                      <button onclick={() => openClipUid = openClipUid === ev.uid ? '' : ev.uid} class="px-2.5 py-1 rounded bg-emerald-500/20 text-emerald-300 font-semibold">
+                        {openClipUid === ev.uid ? 'Tutup Klip' : '▶ Putar Klip MP4'}
+                      </button>
+                    {/if}
+                  </div>
+                  {#if openClipUid === ev.uid && ev.clip_path}
+                    <video controls autoplay playsinline src={mediaUrl('/api/media/' + ev.clip_path)} class="w-full max-h-64 rounded-lg bg-black">
+                      <track kind="captions" />
+                    </video>
+                  {/if}
                 </div>
               {/each}
             </div>
@@ -457,67 +740,88 @@
       {:else if tab === 'drive'}
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h2 class="font-bold text-sm flex items-center gap-2"><HardDrive size={16} class="text-emerald-400" /> Google Drive / Google One Cloud-First</h2>
+            <div class="flex gap-2">
+              <button onclick={() => driveSubTab = 'gdrive'} class="px-3 py-1.5 rounded-xl text-xs font-bold {driveSubTab === 'gdrive' ? 'bg-emerald-500 text-slate-950' : 'bg-white/10 text-slate-300'}">Google One Drive</button>
+              <button onclick={() => driveSubTab = 'local'} class="px-3 py-1.5 rounded-xl text-xs font-bold {driveSubTab === 'local' ? 'bg-emerald-500 text-slate-950' : 'bg-white/10 text-slate-300'}">Rekaman Lokal ({localRecs.length})</button>
+            </div>
             {#if role === 'admin'}
-              <button onclick={syncDriveNow} class="px-3 py-1.5 rounded-lg bg-emerald-500 text-slate-950 font-bold text-xs">Sync ke Drive Sekarang</button>
+              <button onclick={syncDriveNow} class="px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 font-bold text-xs">Sync ke Drive Sekarang</button>
             {/if}
           </div>
 
-          {#if driveQuota?.ok}
-            <div class="rounded-xl bg-slate-950 p-3 border border-white/10">
-              <div class="flex justify-between text-xs mb-1.5">
-                <span class="font-semibold">{driveQuota.user_email}</span>
-                <span>{driveQuota.used_gb} GB / {driveQuota.limit_gb} GB ({driveQuota.pct}%)</span>
-              </div>
-              <div class="h-2 rounded-full bg-white/10 overflow-hidden">
-                <div class="h-full {driveQuota.pct >= 85 ? 'bg-rose-500' : 'bg-emerald-500'}" style="width:{Math.min(100, driveQuota.pct)}%"></div>
-              </div>
-            </div>
-          {/if}
-
-          <div class="flex gap-2">
-            <select bind:value={driveFolder} onchange={loadDrive} class="rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm flex-1">
-              <option value="rekaman">Rekaman 24 Jam</option>
-              <option value="clips">Klip Event</option>
-              <option value="photos">Foto Deteksi</option>
-              <option value="database">Backup Database</option>
-            </select>
-            <button onclick={loadDrive} class="px-3 py-2 rounded-xl bg-white/10 text-xs font-semibold">Muat Ulang</button>
-          </div>
-
-          {#if playingDriveId}
+          {#if playingSrc}
             <div class="rounded-xl bg-black border border-white/10 p-2">
-              <video controls autoplay playsinline src={mediaUrl(`/api/gdrive/stream/${encodeURIComponent(playingDriveId)}`)} class="w-full max-h-80 rounded-lg"></video>
-              <div class="text-xs text-slate-400 mt-1 px-1">Memutar dari Google Drive: {playingDriveName}</div>
+              <video controls autoplay playsinline src={playingSrc} class="w-full max-h-80 rounded-lg">
+                <track kind="captions" />
+              </video>
+              <div class="text-xs text-slate-400 mt-1 px-1">Memutar: {playingTitle}</div>
             </div>
           {/if}
 
-          <div class="space-y-2 max-h-96 overflow-auto">
-            {#each driveFiles as f}
-              <div class="rounded-xl bg-slate-950/80 border border-white/10 px-3 py-2.5 flex items-center justify-between gap-2">
-                <div class="min-w-0">
-                  <div class="text-xs font-semibold truncate">{f.name}</div>
-                  <div class="text-[11px] text-slate-400">{f.size_mb} MB · {(f.created_time || '').replace('T', ' ').slice(0, 16)}</div>
+          {#if driveSubTab === 'gdrive'}
+            {#if driveQuota?.ok}
+              <div class="rounded-xl bg-slate-950 p-3 border border-white/10">
+                <div class="flex justify-between text-xs mb-1.5">
+                  <span class="font-semibold">{driveQuota.user_email}</span>
+                  <span>{driveQuota.used_gb} GB / {driveQuota.limit_gb} GB ({driveQuota.pct}%)</span>
                 </div>
-                <div class="flex gap-1.5">
+                <div class="h-2 rounded-full bg-white/10 overflow-hidden">
+                  <div class="h-full {driveQuota.pct >= 85 ? 'bg-rose-500' : 'bg-emerald-500'}" style="width:{Math.min(100, driveQuota.pct)}%"></div>
+                </div>
+              </div>
+            {/if}
+            <div class="flex gap-2">
+              <select bind:value={driveFolder} onchange={loadDrive} class="rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm flex-1">
+                <option value="rekaman">Rekaman 24 Jam</option>
+                <option value="clips">Klip Event</option>
+                <option value="photos">Foto Deteksi</option>
+                <option value="database">Backup Database</option>
+              </select>
+              <button onclick={loadDrive} class="px-3 py-2 rounded-xl bg-white/10 text-xs font-semibold">Muat Ulang</button>
+            </div>
+            <div class="space-y-2 max-h-96 overflow-auto">
+              {#each driveFiles as f}
+                <div class="rounded-xl bg-slate-950/80 border border-white/10 px-3 py-2.5 flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="text-xs font-semibold truncate">{f.name}</div>
+                    <div class="text-[11px] text-slate-400">{f.size_mb} MB · {(f.created_time || '').replace('T', ' ').slice(0, 16)}</div>
+                  </div>
                   {#if (f.mime_type || '').startsWith('video/')}
-                    <button onclick={() => { playingDriveId = f.id; playingDriveName = f.name; }} class="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-xs font-semibold flex items-center gap-1"><Play size={12} /> Putar</button>
+                    <button onclick={() => { playingSrc = mediaUrl(`/api/gdrive/stream/${encodeURIComponent(f.id)}`); playingTitle = `Google Drive: ${f.name}`; }} class="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-xs font-semibold flex items-center gap-1"><Play size={12} /> Putar</button>
                   {/if}
                 </div>
-              </div>
-            {/each}
-          </div>
+              {/each}
+            </div>
+          {:else}
+            <div class="space-y-2 max-h-96 overflow-auto">
+              {#if !localRecs.length}
+                <p class="text-xs text-slate-400 py-6 text-center">Belum ada segmen rekaman lokal (atau sudah terupload &amp; dibersihkan otomatis ke Google Drive).</p>
+              {:else}
+                {#each localRecs as lr}
+                  <div class="rounded-xl bg-slate-950/80 border border-white/10 px-3 py-2.5 flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                      <div class="text-xs font-semibold truncate">{lr.name}</div>
+                      <div class="text-[11px] text-slate-400">{lr.size_mb} MB · {lr.mtime}</div>
+                    </div>
+                    <button onclick={() => { playingSrc = mediaUrl(`/api/media/rekaman/${encodeURIComponent(lr.name)}`); playingTitle = `Lokal: ${lr.name}`; }} class="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-xs font-semibold flex items-center gap-1"><Play size={12} /> Putar</button>
+                  </div>
+                {/each}
+              {/if}
+            </div>
+          {/if}
         </section>
 
       {:else if tab === 'plates'}
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-3">
-          <h2 class="font-bold text-sm flex items-center gap-2"><Car size={16} class="text-emerald-400" /> Database Plat Nomor (OCR Lokal)</h2>
-          <p class="text-xs text-slate-400">Plat nomor dibaca oleh OCR lokal di laptop server (tanpa AI gambar). Diurutkan dari yang paling sering melintas.</p>
-          {#if !plates.length}
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="font-bold text-sm flex items-center gap-2"><Car size={16} class="text-emerald-400" /> Database Plat Nomor (OCR Lokal)</h2>
+            <input bind:value={platesQ} placeholder="Cari plat..." class="rounded-xl bg-slate-950 border border-white/10 px-3 py-1.5 text-xs" />
+          </div>
+          {#if !filteredPlates.length}
             <p class="text-sm text-slate-400 py-8 text-center">Belum ada plat nomor terbaca.</p>
           {:else}
             <div class="grid sm:grid-cols-2 gap-2">
-              {#each plates as p}
+              {#each filteredPlates as p}
                 <div class="rounded-xl bg-slate-950/80 border border-white/10 p-3 flex items-center justify-between">
                   <div>
                     <div class="font-mono font-bold text-base tracking-wider">{p.plate}</div>
@@ -531,10 +835,13 @@
         </section>
 
       {:else if tab === 'settings' && role === 'admin'}
-        <!-- Penjaga Kamera & Pencari Wi-Fi + DeepSeek -->
+        <!-- 1. Kamera & Penjaga Wi-Fi + DeepSeek -->
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-3">
-          <h2 class="font-bold text-sm flex items-center gap-2"><Wifi size={16} class="text-emerald-400" /> Penjaga Kamera &amp; Pencari Wi-Fi (DeepSeek AI)</h2>
-          <p class="text-xs text-slate-400">Jika EZVIZ tidak merespons, sistem otomatis memindai ARP &amp; LAN Wi-Fi lalu meminta analisis DeepSeek sampai kamera kembali online.</p>
+          <h2 class="font-bold text-sm flex items-center gap-2"><Wifi size={16} class="text-emerald-400" /> Kamera RTSP &amp; Penjaga Wi-Fi (DeepSeek AI)</h2>
+          <div class="flex gap-2">
+            <input bind:value={rtspUrl} placeholder="rtsp://admin:PASSWORD@192.168.1.3:554/h264_stream" class="flex-1 rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-xs font-mono" />
+            <button onclick={saveCamera} class="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold">Simpan RTSP</button>
+          </div>
           <div class="text-xs rounded-xl bg-slate-950 border border-white/10 p-3 text-slate-300">
             Status: <b>{status?.watchdog?.status || 'idle'}</b> · Percobaan: <b>{status?.watchdog?.attempts || 0}</b> · Dipulihkan: <b>{status?.watchdog?.recovered_count || 0}</b>
             {#if healMsg}<div class="mt-1 text-emerald-300">{healMsg}</div>{/if}
@@ -544,13 +851,31 @@
           </button>
         </section>
 
-        <!-- DeepSeek Pool 2 Key x 5 Model -->
+        <!-- 2. Jadwal Patroli Putar Kamera (21:00-05:00) -->
+        <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-3">
+          <h2 class="font-bold text-sm">Patroli Putar Kamera Otomatis (PTZ 21:00–05:00)</h2>
+          <label class="flex items-center gap-2 text-xs">
+            <input type="checkbox" bind:checked={patEnabled} /> Aktifkan Patroli Otomatis
+          </label>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            <div><label for="pat-st" class="block text-slate-400 mb-1">Jam Mulai</label><input id="pat-st" bind:value={patStart} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
+            <div><label for="pat-en" class="block text-slate-400 mb-1">Jam Selesai</label><input id="pat-en" bind:value={patEnd} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
+            <div><label for="pat-iv" class="block text-slate-400 mb-1">Jeda (menit)</label><input id="pat-iv" type="number" min="5" max="180" bind:value={patInterval} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
+            <div><label for="pat-md" class="block text-slate-400 mb-1">Mode</label><select id="pat-md" bind:value={patMode} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2"><option value="sweep">Sweep</option><option value="step">Step</option><option value="presets">Presets</option></select></div>
+          </div>
+          <div class="flex gap-2">
+            <button onclick={savePatrol} class="flex-1 py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-sm">Simpan Jadwal Patroli</button>
+            <button onclick={async () => { const r = await apiFetch('/api/ptz/patrol-test', { method: 'POST' }); const d = await r.json(); toast(d.message || 'Tes PTZ selesai', !d.ok); }} class="px-4 py-2 rounded-xl bg-white/10 text-xs font-semibold">Tes Putar</button>
+          </div>
+        </section>
+
+        <!-- 3. Pool DeepSeek 2 Key x 5 Model -->
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-3">
           <h2 class="font-bold text-sm flex items-center gap-2"><Sparkles size={16} class="text-emerald-400" /> Pool DeepSeek AI (2 API Key × 5 Model)</h2>
           <div class="grid sm:grid-cols-2 gap-3">
             <div>
-              <label class="block text-xs text-slate-400 mb-1">Model Utama</label>
-              <select bind:value={dsModel} class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm">
+              <label for="ds-mod" class="block text-xs text-slate-400 mb-1">Model Utama</label>
+              <select id="ds-mod" bind:value={dsModel} class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm">
                 <option value="deepseek-hemat:v4-flash">deepseek-hemat:v4-flash (Terbaik)</option>
                 <option value="deepseek-hemat:flash">deepseek-hemat:flash (Tercepat)</option>
                 <option value="deepseek-hemat">deepseek-hemat</option>
@@ -559,24 +884,91 @@
               </select>
             </div>
             <div>
-              <label class="block text-xs text-slate-400 mb-1">DeepSeek API Key #1</label>
-              <input bind:value={dsKey1} type="password" placeholder="Kosongkan jika tidak diubah" class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm" />
+              <label for="ds-k1" class="block text-xs text-slate-400 mb-1">DeepSeek API Key #1</label>
+              <input id="ds-k1" bind:value={dsKey1} type="password" placeholder="Kosongkan jika tetap" class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm" />
             </div>
           </div>
           <div>
-            <label class="block text-xs text-slate-400 mb-1">DeepSeek API Key #2 (Load Balance &amp; Failover)</label>
-            <input bind:value={dsKey2} type="password" placeholder="Kosongkan jika tidak diubah" class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm" />
+            <label for="ds-k2" class="block text-xs text-slate-400 mb-1">DeepSeek API Key #2 (Load Balance &amp; Failover)</label>
+            <input id="ds-k2" bind:value={dsKey2} type="password" placeholder="Kosongkan jika tetap" class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm" />
           </div>
           <div class="flex gap-2">
             <button onclick={saveAI} class="flex-1 py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-sm">Simpan Pool DeepSeek</button>
             <button onclick={testAI} class="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 font-semibold text-sm">Tes 2 API Key</button>
           </div>
-          {#if aiTestResult}
-            <div class="text-xs text-emerald-300 bg-slate-950 border border-white/10 rounded-xl p-2.5">{aiTestResult}</div>
-          {/if}
+          {#if aiTestResult}<div class="text-xs text-emerald-300 bg-slate-950 border border-white/10 rounded-xl p-2.5">{aiTestResult}</div>{/if}
         </section>
 
-        <!-- Audit Trail -->
+        <!-- 4. Google Drive Cloud-First & Cloudflare R2 (10 GB) -->
+        <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-3">
+          <h2 class="font-bold text-sm flex items-center gap-2"><Cloud size={16} class="text-emerald-400" /> Google Drive Cloud-First &amp; Cloudflare R2 (10 GB)</h2>
+          <div class="grid sm:grid-cols-2 gap-3 text-xs">
+            <div>
+              <label for="gd-md" class="block text-slate-400 mb-1">Mode Google Drive</label>
+              <select id="gd-md" bind:value={gdMode} class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2">
+                <option value="all_with_24h">Upload SEMUA + Rekaman 24 Jam</option>
+                <option value="all_clips">Klip &amp; Foto Saja</option>
+                <option value="suspicious">Hanya Mencurigakan</option>
+                <option value="off">Nonaktif</option>
+              </select>
+            </div>
+            <div>
+              <label for="gd-qb" class="block text-slate-400 mb-1">Kuota Google One (GB)</label>
+              <input id="gd-qb" type="number" bind:value={gdQuotaGb} class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2" />
+            </div>
+          </div>
+          <label class="flex items-center gap-2 text-xs">
+            <input type="checkbox" bind:checked={gdDeleteLocal} /> Auto-Hapus File Lokal Setelah Aman di Google Drive (SSD anti penuh)
+          </label>
+          <div class="border-t border-white/10 pt-3 grid sm:grid-cols-2 gap-2 text-xs">
+            <div><label for="r2-m" class="block text-slate-400 mb-1">Mode R2 (10 GB Gratis)</label><select id="r2-m" bind:value={r2Mode} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2"><option value="suspicious">Mencurigakan</option><option value="all_clips">Semua Klip</option><option value="off">Nonaktif</option></select></div>
+            <div><label for="r2-b" class="block text-slate-400 mb-1">Bucket R2</label><input id="r2-b" bind:value={r2Bucket} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" placeholder="cctv-backup" /></div>
+            <div class="sm:col-span-2"><label for="r2-e" class="block text-slate-400 mb-1">Endpoint R2</label><input id="r2-e" bind:value={r2Endpoint} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" placeholder="https://ACCOUNT_ID.r2.cloudflarestorage.com" /></div>
+            <div><label for="r2-ak" class="block text-slate-400 mb-1">Access Key ID</label><input id="r2-ak" type="password" bind:value={r2Ak} placeholder="Kosongkan jika tetap" class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
+            <div><label for="r2-sk" class="block text-slate-400 mb-1">Secret Access Key</label><input id="r2-sk" type="password" bind:value={r2Sk} placeholder="Kosongkan jika tetap" class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
+          </div>
+          <div class="flex gap-2">
+            <button onclick={saveStorage} class="flex-1 py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-sm">Simpan Drive &amp; R2</button>
+            <button onclick={testR2} class="px-4 py-2 rounded-xl bg-white/10 text-xs font-semibold">Tes R2</button>
+          </div>
+        </section>
+
+        <!-- 5. Notifikasi & Bot Telegram 2-Arah -->
+        <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-3">
+          <h2 class="font-bold text-sm flex items-center gap-2"><MessageSquare size={16} class="text-emerald-400" /> Bot Telegram 2-Arah, WhatsApp Fonnte &amp; Discord</h2>
+          <p class="text-xs text-slate-400">Ketik <b>/foto</b>, <b>/status</b>, <b>/terakhir</b>, <b>/ringkas</b>, <b>/alarm on|off</b>, <b>/putar kanan</b>, <b>/cari</b>, <b>/sync</b>, <b>/plat</b> di Telegram Anda.</p>
+          <div class="grid sm:grid-cols-2 gap-2 text-xs">
+            <div><label for="tg-t" class="block text-slate-400 mb-1">Telegram Bot Token</label><input id="tg-t" type="password" bind:value={tgToken} placeholder="Kosongkan jika tetap" class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
+            <div><label for="tg-c" class="block text-slate-400 mb-1">Telegram Chat ID</label><input id="tg-c" bind:value={tgChatId} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
+            <div><label for="wa-t" class="block text-slate-400 mb-1">Fonnte Token</label><input id="wa-t" type="password" bind:value={fonnteTok} placeholder="Kosongkan jika tetap" class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
+            <div><label for="wa-n" class="block text-slate-400 mb-1">Nomor WhatsApp</label><input id="wa-n" bind:value={waTarget} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
+          </div>
+          <div class="flex flex-wrap items-center gap-3 text-xs">
+            <label class="flex items-center gap-2"><input type="checkbox" bind:checked={dailyEnabled} /> Laporan Harian DeepSeek ke Telegram</label>
+            <input type="time" bind:value={dailyTime} class="rounded-lg bg-slate-950 border border-white/10 px-2 py-1" />
+          </div>
+          <div class="flex gap-2">
+            <button onclick={saveNotify} class="flex-1 py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-sm">Simpan Notifikasi</button>
+            <button onclick={testNotify} class="px-4 py-2 rounded-xl bg-white/10 text-xs font-semibold">Tes Kirim</button>
+          </div>
+        </section>
+
+        <!-- 6. Akun Keluarga View-Only -->
+        <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-3">
+          <h2 class="font-bold text-sm flex items-center gap-2"><Users size={16} class="text-emerald-400" /> Akun Keluarga View-Only (Tanpa Menu Atur)</h2>
+          {#if cfgAll?.roles}
+            <div class="text-xs text-slate-400">
+              Admin: <b class="text-emerald-300">{cfgAll.roles.admin_email}</b> · View-Only: {(cfgAll.roles.viewer_emails || []).join(', ') || '-'}
+            </div>
+          {/if}
+          <form onsubmit={createViewer} class="flex flex-wrap gap-2">
+            <input bind:value={viewerEmail} type="email" required placeholder="Email keluarga (mis. ibu@gmail.com)" class="flex-1 min-w-[160px] rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-xs" />
+            <input bind:value={viewerPass} type="password" required minlength="6" placeholder="Password (min 6)" class="flex-1 min-w-[130px] rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-xs" />
+            <button class="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs">+ Buat View-Only</button>
+          </form>
+        </section>
+
+        <!-- 7. Audit Trail -->
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-3">
           <div class="flex items-center justify-between">
             <h2 class="font-bold text-sm flex items-center gap-2"><Activity size={16} class="text-emerald-400" /> Log Audit Keamanan</h2>
@@ -597,7 +989,7 @@
       {/if}
     </main>
 
-    <!-- Bottom Navigation (Atur strictly hidden for View-Only!) -->
+    <!-- Bottom Navigation (Atur strictly hidden for View-Only) -->
     <nav class="fixed bottom-0 inset-x-0 z-30 border-t border-white/10 bg-[#070b14]/95 backdrop-blur px-2 py-2 flex justify-around">
       <button onclick={() => { tab = 'live'; }} class="flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-xs {tab === 'live' ? 'text-emerald-400 font-bold' : 'text-slate-400'}">
         <Video size={18} /> Live
@@ -612,7 +1004,7 @@
         <Car size={18} /> Plat
       </button>
       {#if role === 'admin'}
-        <button onclick={() => { tab = 'settings'; }} class="flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-xs {tab === 'settings' ? 'text-emerald-400 font-bold' : 'text-slate-400'}">
+        <button onclick={() => { tab = 'settings'; loadAdminConfig(); }} class="flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-xs {tab === 'settings' ? 'text-emerald-400 font-bold' : 'text-slate-400'}">
           <Settings size={18} /> Atur
         </button>
       {/if}

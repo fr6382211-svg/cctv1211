@@ -305,6 +305,11 @@ class CameraWatchdog:
                 if online:
                     offline_since = 0.0
                     backoff = 30.0
+                    with self._lock:
+                        if self.state.get("status") != "online":
+                            self.state["status"] = "online"
+                            self.state["camera_ip"] = parse_rtsp(cfg.RTSP_URL).get("host", "")
+                            self._log_hist(f"Kamera {self.state['camera_ip'] or 'EZVIZ'} terhubung & streaming aktif", True)
                 else:
                     if offline_since <= 0:
                         offline_since = now

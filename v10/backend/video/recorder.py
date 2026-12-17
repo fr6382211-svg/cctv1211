@@ -10,7 +10,7 @@ import subprocess
 import threading
 import time
 import urllib.parse
-from ..settings import cfg
+from ..settings import cfg, find_ffmpeg
 from .hub import hub
 
 
@@ -47,10 +47,10 @@ class Recorder24h:
         except Exception:
             pass
 
-    def build_cmd(self, src_url: str) -> list[str]:
+    def build_cmd(self, src_url: str, ffmpeg_exe: str = "ffmpeg") -> list[str]:
         out_pat = str(self._out_dir() / "%Y-%m-%d_%H-%M-%S.mp4")
         return [
-            "ffmpeg", "-hide_banner", "-loglevel", "warning",
+            ffmpeg_exe or "ffmpeg", "-hide_banner", "-loglevel", "warning",
             "-rtsp_transport", "tcp",
             "-i", src_url,
             "-c", "copy",
@@ -83,7 +83,8 @@ class Recorder24h:
         while not self._stop.is_set():
             self._enforce_min_free()
             src = self._source_fn()
-            if not src or not shutil.which("ffmpeg"):
+            ffmpeg_exe = find_ffmpeg()
+            if not src or not ffmpeg_exe:
                 self.running = False
                 self.last_error = "FFmpeg atau sumber RTSP belum tersedia"
                 self._stop.wait(5.0)
@@ -98,13 +99,15 @@ class Recorder24h:
                     self.last_error = f"Menunggu kamera/hub RTSP ({e})"
                     self._stop.wait(5.0)
                     continue
-                if u.hostname == "127.0.0.1" and not hub.upstream_reachable(timeout=1.5):
-                    self.running = False
-                    self.last_error = "Menunggu port RTSP kamera fisik terbuka"
-                    self._stop.wait(5.0)
-                    continue
+                if u.hostname == "127.0.0.1":
+                    stats = hub.stream_stats()
+                    if (stats.get("producers") or 0) < 1 and not hub.upstream_reachable(timeout=1.5):
+                        self.running = False
+                        self.last_error = "Menunggu port RTSP kamera fisik terbuka"
+                        self._stop.wait(5.0)
+                        continue
             try:
-                cmd = self.build_cmd(src)
+                cmd = self.build_cmd(src, ffmpeg_exe)
                 self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="ignore")
                 self.running = True
                 self.last_error = ""

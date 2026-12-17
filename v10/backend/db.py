@@ -240,6 +240,36 @@ def list_audit(limit: int = 80, db_path: pathlib.Path | None = None) -> list[dic
     return [dict(r) for r in rows]
 
 
+def compute_analytics(days: int = 7, db_path: pathlib.Path | None = None) -> dict:
+    """Ringkas statistik kejadian 7 hari & distribusi per jam untuk grafik Analitik."""
+    init_db(db_path)
+    since = (datetime.datetime.now() - datetime.timedelta(days=max(1, days))).strftime("%Y-%m-%d 00:00:00")
+    by_day: dict[str, dict[str, int]] = {}
+    by_hour = [0] * 24
+    total = suspicious = 0
+    with _lock:
+        with _connect(db_path) as con:
+            rows = con.execute("SELECT ts, suspicious, category FROM events WHERE ts >= ?", (since,)).fetchall()
+    for r in rows:
+        total += 1
+        is_sus = bool(r["suspicious"])
+        if is_sus:
+            suspicious += 1
+        ts = str(r["ts"] or "")
+        day = ts[:10]
+        if day:
+            slot = by_day.setdefault(day, {"total": 0, "suspicious": 0})
+            slot["total"] += 1
+            if is_sus:
+                slot["suspicious"] += 1
+        if len(ts) >= 13 and ts[11:13].isdigit():
+            hr = int(ts[11:13])
+            if 0 <= hr <= 23:
+                by_hour[hr] += 1
+    daily = [{"day": k, "total": v["total"], "suspicious": v["suspicious"]} for k, v in sorted(by_day.items())]
+    return {"total": total, "suspicious": suspicious, "daily": daily, "hourly": by_hour}
+
+
 def export_audit_csv(limit: int = 500, db_path: pathlib.Path | None = None) -> bytes:
     rows = list_audit(limit=limit, db_path=db_path)
     buf = io.StringIO()

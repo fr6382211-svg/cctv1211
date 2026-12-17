@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import pathlib
+import shutil
 import socket
 import tempfile
 import threading
@@ -70,6 +71,36 @@ def atomic_write(path: pathlib.Path, data: bytes):
                 pass
 
 
+def find_ffmpeg() -> str:
+    """Cari binary ffmpeg.exe di PATH, folder proyek, WinGet, maupun imageio-ffmpeg."""
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    candidates = [
+        BASE_DIR / "ffmpeg" / "bin" / "ffmpeg.exe",
+        BASE_DIR / "ffmpeg" / "ffmpeg.exe",
+        pathlib.Path(r"C:\ffmpeg\bin\ffmpeg.exe"),
+        pathlib.Path(r"C:\Program Files\ffmpeg\bin\ffmpeg.exe"),
+        pathlib.Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe",
+    ]
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    winget_pkgs = pathlib.Path.home() / "AppData" / "Local" / "Microsoft" / "WinGet" / "Packages"
+    if winget_pkgs.is_dir():
+        for pkg in winget_pkgs.glob("Gyan.FFmpeg*"):
+            for exe in pkg.rglob("ffmpeg.exe"):
+                return str(exe)
+    try:
+        import imageio_ffmpeg  # type: ignore
+        exe = imageio_ffmpeg.get_ffmpeg_exe()
+        if exe and pathlib.Path(exe).is_file():
+            return exe
+    except Exception:
+        pass
+    return ""
+
+
 class Settings:
     def __init__(self):
         self.reload()
@@ -108,6 +139,11 @@ class Settings:
         self.SUSPICIOUS_START = os.getenv("SUSPICIOUS_START", "22:00").strip() or "22:00"
         self.SUSPICIOUS_END = os.getenv("SUSPICIOUS_END", "05:00").strip() or "05:00"
         self.PLATE_OCR_ENABLED = _b("PLATE_OCR_ENABLED", True)
+        self.INSTANT_ALARM = _b("INSTANT_ALARM", False)
+        self.DAILY_REPORT_ENABLED = _b("DAILY_REPORT_ENABLED", True)
+        self.DAILY_REPORT_TIME = os.getenv("DAILY_REPORT_TIME", "07:00").strip()[:5] or "07:00"
+        self.ROI = os.getenv("ROI", "0,0,1,1").strip() or "0,0,1,1"
+        self.DANGER_ROI = os.getenv("DANGER_ROI", "").strip()
 
         # Auth & RBAC (Supabase + local fallback)
         self.WEB_USER = os.getenv("WEB_USER", "admin").strip() or "admin"

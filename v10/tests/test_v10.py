@@ -11,12 +11,45 @@ import urllib.error
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+try:
+    import fastapi  # noqa: F401
+except ModuleNotFoundError:
+    import types
+    pm = types.ModuleType("pydantic")
+    pm.BaseModel = type("BaseModel", (), {"__init__": lambda self, **kw: [setattr(self, k, v) for k, v in kw.items()] and None})
+    sys.modules["pydantic"] = pm
+    fa = types.ModuleType("fastapi")
+    class HTTPException(Exception):
+        def __init__(self, status_code: int, detail: str = ""):
+            self.status_code = status_code
+            self.detail = detail
+    class _App:
+        def add_middleware(self, *a, **kw): pass
+        def get(self, *a, **kw): return lambda fn: fn
+        def post(self, *a, **kw): return lambda fn: fn
+    fa.FastAPI = lambda *a, **kw: _App()
+    fa.Depends = lambda x=None: x
+    fa.HTTPException = HTTPException
+    fa.Request = object
+    fa.Response = object
+    sys.modules["fastapi"] = fa
+    mc = types.ModuleType("fastapi.middleware.cors")
+    mc.CORSMiddleware = object
+    sys.modules["fastapi.middleware"] = types.ModuleType("fastapi.middleware")
+    sys.modules["fastapi.middleware.cors"] = mc
+    fr = types.ModuleType("fastapi.responses")
+    fr.FileResponse = object
+    fr.StreamingResponse = object
+    sys.modules["fastapi.responses"] = fr
+
 from v10.backend import db
 from v10.backend.ai import deepseek_pool, plate_ocr
 from v10.backend.ai.worker import AIWorker
+from v10.backend.api import app as api_mod
 from v10.backend.services import auth as auth_svc
 from v10.backend.services import ptz as ptz_svc
-from v10.backend.settings import cfg
+from v10.backend.services import tg_bot as tg_svc
+from v10.backend.settings import cfg, find_ffmpeg
 from v10.backend.video.hub import VideoHub
 from v10.backend.video.watchdog import CameraWatchdog
 
@@ -147,6 +180,66 @@ def test_live_deepseek_2_keys():
     print(f"[OK] Uji LIVE 2/2 API Key DeepSeek ({res['model']}) lulus")
 
 
+def test_v11_telegram_ffmpeg_analytics_and_rbac():
+    # 1) find_ffmpeg helper returns str without raising
+    assert isinstance(find_ffmpeg(), str)
+
+    # 2) Analytics computation on temporary SQLite
+    with tempfile.TemporaryDirectory() as td:
+        dbp = pathlib.Path(td) / "an_v11.db"
+        db.init_db(dbp)
+        db.insert_event("e1", "Orang", "person", suspicious=True, reasons=["Jam Malam"], db_path=dbp)
+        db.insert_event("e2", "Motor", "vehicle", suspicious=False, plate_number="B 9999 ZZ", db_path=dbp)
+        an = db.compute_analytics(days=7, db_path=dbp)
+        assert an["total"] == 2 and an["suspicious"] == 1 and len(an["hourly"]) == 24, an
+
+    # 3) Require_admin RBAC enforcement (viewer HTTP 403 vs admin allowed)
+    from fastapi import HTTPException
+    try:
+        api_mod.require_admin({"email": "ayah1@gmail.com", "role": "viewer"})
+        raise AssertionError("Viewer should get HTTP 403")
+    except HTTPException as exc:
+        assert exc.status_code == 403
+    adm = api_mod.require_admin({"email": "cctv@fathur.id", "role": "admin"})
+    assert adm["role"] == "admin"
+
+    # 4) Telegram Bot 2-way command router (mocked transport, zero external spam)
+    sent_texts = []
+    sent_photos = []
+    old_upd = cfg.update_env
+    old_alarm = cfg.INSTANT_ALARM
+    cfg.update_env = lambda u: setattr(cfg, "INSTANT_ALARM", u.get("INSTANT_ALARM") == "1")
+    try:
+        tg_svc.tg_bot.handle_command("/help", send_text_fn=lambda t: sent_texts.append(t))
+        assert "/foto" in sent_texts[-1] and "/alarm" in sent_texts[-1]
+
+        tg_svc.tg_bot.handle_command(
+            "/foto",
+            send_text_fn=lambda t: sent_texts.append(t),
+            send_photo_fn=lambda img, cap: sent_photos.append((img, cap)),
+            grab_photo_fn=lambda: b"\xff\xd8\xff\xd9",
+        )
+        assert len(sent_photos) == 1 and "Live CCTV" in sent_photos[0][1]
+
+        tg_svc.tg_bot.handle_command("/status", send_text_fn=lambda t: sent_texts.append(t))
+        assert "Status CCTV Satpam v11" in sent_texts[-1]
+
+        tg_svc.tg_bot.handle_command("/alarm on", send_text_fn=lambda t: sent_texts.append(t))
+        assert cfg.INSTANT_ALARM is True
+        tg_svc.tg_bot.handle_command("/alarm off", send_text_fn=lambda t: sent_texts.append(t))
+        assert cfg.INSTANT_ALARM is False
+
+        tg_svc.tg_bot.handle_command("/plat", send_text_fn=lambda t: sent_texts.append(t))
+        assert isinstance(sent_texts[-1], str) and len(sent_texts[-1]) > 0
+    finally:
+        cfg.update_env = old_upd
+        cfg.INSTANT_ALARM = old_alarm
+
+    ver = api_mod.app_version()
+    assert ver["version"] == "11.0" and ver["version_code"] == 12, ver
+    print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
+
+
 if __name__ == "__main__":
     test_ast_all_v10_python()
     test_unified_sqlite_and_ai_worker()
@@ -154,5 +247,6 @@ if __name__ == "__main__":
     test_video_hub_single_connection_config()
     test_watchdog_simulated_camera_recovery()
     test_plate_ocr_rbac_and_ptz()
+    test_v11_telegram_ffmpeg_analytics_and_rbac()
     test_live_deepseek_2_keys()
-    print("\nALL V10 BACKEND VERIFICATION CHECKS PASSED!")
+    print("\nALL V11 BACKEND VERIFICATION CHECKS PASSED!")

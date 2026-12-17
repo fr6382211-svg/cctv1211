@@ -5,15 +5,17 @@
 - Ringkasan DeepSeek dimasukkan ke ai_queue (background non-blocking)"""
 from __future__ import annotations
 
+import collections
 import datetime
 import os
 import pathlib
+import subprocess
 import threading
 import time
 import uuid
 from .. import db
 from ..ai import plate_ocr
-from ..settings import cfg
+from ..settings import cfg, find_ffmpeg
 from .hub import hub
 
 _COCO_MAP = {
@@ -36,9 +38,12 @@ class DetectorEngine:
         self._thread: threading.Thread | None = None
         self.last_frame_ts = 0.0
         self.last_person_ts = 0.0
+        self.latest_jpg: bytes = b""
+        self.latest_jpg_ts: float = 0.0
         self.fps = 0.0
         self.online = False
         self.last_error = ""
+        self._pre_frames: collections.deque = collections.deque(maxlen=60)
 
     def is_stream_online(self) -> bool:
         return self.online and (time.time() - self.last_frame_ts) < 15.0
@@ -51,10 +56,47 @@ class DetectorEngine:
         s, e = cfg.SUSPICIOUS_START, cfg.SUSPICIOUS_END
         return (now_hhmm >= s or now_hhmm <= e) if s > e else (s <= now_hhmm <= e)
 
-    def handle_detection(self, label: str, category: str, jpg_bytes: bytes | None = None, crop_img=None) -> dict:
+    def _save_clip_async(self, uid: str, frames: list):
+        if not frames:
+            return
+        def _run():
+            try:
+                import cv2
+                klip_dir = cfg.DATA_DIR / "klip"
+                klip_dir.mkdir(parents=True, exist_ok=True)
+                raw_p = klip_dir / f"{uid}_raw.mp4"
+                out_p = klip_dir / f"{uid}.mp4"
+                h, w = frames[0].shape[:2]
+                vw = cv2.VideoWriter(str(raw_p), cv2.VideoWriter_fourcc(*"mp4v"), 12.0, (w, h))
+                if vw.isOpened():
+                    for fr in frames:
+                        if fr.shape[1] == w and fr.shape[0] == h:
+                            vw.write(fr)
+                    vw.release()
+                else:
+                    vw.release()
+                    return
+                ff = find_ffmpeg()
+                if ff:
+                    subprocess.run(
+                        [ff, "-y", "-loglevel", "error", "-i", str(raw_p), "-c:v", "libx264", "-preset", "ultrafast", "-movflags", "+faststart", str(out_p)],
+                        timeout=30, capture_output=True,
+                    )
+                    if out_p.is_file() and out_p.stat().st_size > 0:
+                        raw_p.unlink(missing_ok=True)
+                        return
+                raw_p.rename(out_p)
+            except Exception:
+                pass
+        threading.Thread(target=_run, daemon=True, name=f"v10-clip-{uid[:8]}").start()
+
+    def handle_detection(self, label: str, category: str, jpg_bytes: bytes | None = None, crop_img=None, save_clip: bool = True) -> dict:
         uid = f"{datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}_{uuid.uuid4().hex[:6]}"
         reasons: list[str] = []
         suspicious = False
+        if category == "person" and cfg.INSTANT_ALARM:
+            suspicious = True
+            reasons.append("Mode Siaga Penuh")
         if category == "person" and self._is_night_hours():
             suspicious = True
             reasons.append("Jam Malam")
@@ -75,6 +117,12 @@ class DetectorEngine:
             fp.write_bytes(jpg_bytes)
             photo_rel = f"foto/{uid}.jpg"
 
+        clip_rel = ""
+        if save_clip and len(self._pre_frames) >= 4:
+            clip_frames = list(self._pre_frames)
+            clip_rel = f"klip/{uid}.mp4"
+            self._save_clip_async(uid, clip_frames)
+
         ev = db.insert_event(
             uid=uid,
             label=label,
@@ -82,6 +130,7 @@ class DetectorEngine:
             suspicious=suspicious,
             reasons=reasons,
             photo_path=photo_rel,
+            clip_path=clip_rel,
             camera_id=cfg.CAMERA_ID,
             plate_number=plate,
         )
@@ -150,10 +199,12 @@ class DetectorEngine:
                     self.online = False
                     self._stop.wait(5.0)
                     continue
-                if u.hostname == "127.0.0.1" and not hub.upstream_reachable(timeout=1.5):
-                    self.online = False
-                    self._stop.wait(5.0)
-                    continue
+                if u.hostname == "127.0.0.1":
+                    stats = hub.stream_stats()
+                    if (stats.get("producers") or 0) < 1 and not hub.upstream_reachable(timeout=1.5):
+                        self.online = False
+                        self._stop.wait(5.0)
+                        continue
             cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
             if not cap.isOpened():
                 cap.release()
@@ -170,6 +221,12 @@ class DetectorEngine:
                     break
                 now = time.time()
                 self.last_frame_ts = now
+                self._pre_frames.append(frame)
+                if now - self.latest_jpg_ts >= 0.45:
+                    ok_live, enc_live = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                    if ok_live:
+                        self.latest_jpg = enc_live.tobytes()
+                        self.latest_jpg_ts = now
                 if prev_t > 0 and 0.01 <= (now - prev_t) <= 1.0:
                     self.fps = round(0.85 * self.fps + 0.15 * (1.0 / (now - prev_t)), 1)
                 prev_t = now

@@ -14,7 +14,7 @@ import uvicorn
 from . import db
 from .ai.worker import ai_worker
 from .api.app import app
-from .services import notifier, ptz, storage
+from .services import notifier, ptz, storage, tg_bot, tunnel
 from .settings import cfg
 from .video.detector import detector
 from .video.hub import hub
@@ -25,7 +25,7 @@ from .video.watchdog import watchdog
 def boot_services():
     db.init_db()
     hub_ok = hub.start(cfg.RTSP_URL)
-    print(f"[v10] go2rtc Video Hub: {'AKTIF' if hub_ok else 'OFFLINE (fallback RTSP langsung)'}", flush=True)
+    print(f"[v11] go2rtc Video Hub: {'AKTIF' if hub_ok else 'OFFLINE (fallback RTSP langsung)'}", flush=True)
     ai_worker.start()
     detector._notifier_fn = notifier.send_alert_async
     watchdog._is_online_fn = detector.is_stream_online
@@ -35,7 +35,10 @@ def boot_services():
     watchdog.start()
     ptz.ptz_patrol.start()
     storage.start_sync_thread()
-    db.record_audit("system", "system", "v10_boot", f"port={cfg.V10_PORT}, hub={hub_ok}")
+    tunnel.tunnel.start()
+    tg_bot.tg_bot.start()
+    tg_bot.tg_bot.start_daily_report()
+    db.record_audit("system", "system", "v11_boot", f"port={cfg.V10_PORT}, hub={hub_ok}")
 
 
 def main():

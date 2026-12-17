@@ -295,6 +295,84 @@ def r2_upload_bytes(data: bytes, key: str, content_type: str = "application/octe
         return False, str(e)
 
 
+def r2_summary() -> dict:
+    return {
+        "configured": r2_configured(),
+        "mode": cfg.R2_BACKUP_MODE,
+        "endpoint": cfg.R2_ENDPOINT,
+        "bucket": cfg.R2_BUCKET,
+        "public_url": cfg.R2_PUBLIC_URL,
+        "quota_gb": float(cfg.R2_QUOTA_GB),
+        "has_keys": bool(cfg.R2_ACCESS_KEY_ID and cfg.R2_SECRET_ACCESS_KEY),
+    }
+
+
+def r2_test_connection() -> tuple[bool, str]:
+    if not (cfg.R2_ENDPOINT and cfg.R2_BUCKET and cfg.R2_ACCESS_KEY_ID and cfg.R2_SECRET_ACCESS_KEY):
+        return False, "Lengkapi Endpoint, Bucket, Access Key, & Secret Key R2 terlebih dahulu."
+    sample = f"CCTV Satpam v11 R2 OK ({datetime.datetime.now().isoformat()})\n".encode("utf-8")
+    old_mode = cfg.R2_BACKUP_MODE
+    cfg.R2_BACKUP_MODE = "suspicious"
+    try:
+        ok, msg = r2_upload_bytes(sample, "_healthcheck/v11.txt", "text/plain")
+        return (True, f"Koneksi Cloudflare R2 bucket '{cfg.R2_BUCKET}' berhasil!") if ok else (False, msg)
+    finally:
+        cfg.R2_BACKUP_MODE = old_mode
+
+
+def cleanup_drive_quota(force: bool = False) -> dict:
+    q = get_quota()
+    if not q.get("ok"):
+        return {"ok": False, "deleted": 0, "error": q.get("error", "Kuota tidak tersedia")}
+    if not force and q["pct"] < cfg.GDRIVE_QUOTA_KEEP_PCT:
+        return {"ok": True, "deleted": 0, "pct": q["pct"], "message": "Kuota Drive masih aman."}
+    tok, err = _get_token()
+    if not tok:
+        return {"ok": False, "deleted": 0, "error": err}
+    deleted = freed_b = 0
+    for sub in ("rekaman", "clips"):
+        fid = _target_folder(tok, sub)
+        if not fid:
+            continue
+        query = urllib.parse.quote(f"'{fid}' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'")
+        try:
+            req = urllib.request.Request(f"https://www.googleapis.com/drive/v3/files?q={query}&orderBy=createdTime%20asc&pageSize=20&fields=files(id,size)", headers={"Authorization": f"Bearer {tok}"})
+            with urllib.request.urlopen(req, timeout=15.0) as r:
+                oldest = json.loads(r.read().decode("utf-8", "ignore")).get("files") or []
+        except Exception:
+            oldest = []
+        for f in oldest:
+            try:
+                dreq = urllib.request.Request(f"https://www.googleapis.com/drive/v3/files/{f['id']}", headers={"Authorization": f"Bearer {tok}"}, method="DELETE")
+                with urllib.request.urlopen(dreq, timeout=15.0) as dr:
+                    if dr.status in (200, 204):
+                        deleted += 1
+                        freed_b += int(f.get("size") or 0)
+            except Exception:
+                pass
+            if deleted >= 15:
+                break
+        if deleted >= 15:
+            break
+    return {"ok": True, "deleted": deleted, "freed_mb": round(freed_b / (1024 * 1024), 2)}
+
+
+def list_local_recordings(limit: int = 60) -> list[dict]:
+    rec_dir = cfg.DATA_DIR / "rekaman"
+    if not rec_dir.is_dir():
+        return []
+    files = sorted([p for p in rec_dir.glob("*.mp4") if p.is_file()], key=lambda p: p.stat().st_mtime, reverse=True)[:max(1, min(120, limit))]
+    out = []
+    for p in files:
+        st = p.stat()
+        out.append({
+            "name": p.name,
+            "size_mb": round(st.st_size / (1024 * 1024), 2),
+            "mtime": datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+        })
+    return out
+
+
 def start_sync_thread():
     def _loop():
         time.sleep(25)

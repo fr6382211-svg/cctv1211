@@ -42,19 +42,44 @@ class PTZPatrolService:
         })
         return d
 
-    def run_cycle_once(self) -> dict:
-        # Gunakan modul ptz_onvif root bila tersedia agar kompatibel penuh dengan EZVIZ ONVIF
+    def move(self, direction: str, duration: float = 0.8) -> dict:
+        d = (direction or "right").strip().lower()
+        if d not in ("left", "right", "up", "down", "zoom_in", "zoom_out"):
+            return {"ok": False, "message": f"Arah PTZ tidak dikenal: {direction}"}
         try:
             import ptz_onvif as legacy_ptz
-            ok, msg = legacy_ptz.move("right", duration=cfg.PTZ_PATROL_STEP_SEC)
-            self.state["last_time"] = datetime.datetime.now().strftime("%H:%M:%S")
-            self.state["last_msg"] = msg if ok else f"PTZ: {msg}"
-            if ok:
-                self.state["cycles"] += 1
-            return {"ok": ok, "message": self.state["last_msg"]}
+            ok, msg = legacy_ptz.move(d, duration=max(0.2, min(5.0, float(duration))))
+            return {"ok": bool(ok), "message": str(msg or f"PTZ {d}")}
         except Exception as e:
-            self.state["last_msg"] = f"PTZ belum siap: {e}"
-            return {"ok": False, "message": self.state["last_msg"]}
+            return {"ok": False, "message": f"PTZ belum siap: {e}"}
+
+    def stop(self) -> dict:
+        try:
+            import ptz_onvif as legacy_ptz
+            ok, msg = legacy_ptz.stop()
+            return {"ok": bool(ok), "message": str(msg or "PTZ berhenti")}
+        except Exception as e:
+            return {"ok": False, "message": f"PTZ belum siap: {e}"}
+
+    def update_patrol(self, enabled: bool, time_start: str, time_end: str, interval_min: int, mode: str, step_sec: float) -> dict:
+        m = mode if mode in ("sweep", "presets", "step") else "sweep"
+        cfg.update_env({
+            "PTZ_PATROL_ENABLED": "1" if enabled else "0",
+            "PTZ_PATROL_START": (time_start or "21:00")[:5],
+            "PTZ_PATROL_END": (time_end or "05:00")[:5],
+            "PTZ_PATROL_INTERVAL_MIN": str(max(5, min(180, int(interval_min or 25)))),
+            "PTZ_PATROL_MODE": m,
+            "PTZ_PATROL_STEP_SEC": str(max(0.3, min(5.0, float(step_sec or 1.2)))),
+        })
+        return self.status()
+
+    def run_cycle_once(self) -> dict:
+        res = self.move("right", duration=cfg.PTZ_PATROL_STEP_SEC)
+        self.state["last_time"] = datetime.datetime.now().strftime("%H:%M:%S")
+        self.state["last_msg"] = res["message"] if res["ok"] else f"PTZ: {res['message']}"
+        if res["ok"]:
+            self.state["cycles"] += 1
+        return {"ok": res["ok"], "message": self.state["last_msg"]}
 
     def start(self):
         if self._thread and self._thread.is_alive():

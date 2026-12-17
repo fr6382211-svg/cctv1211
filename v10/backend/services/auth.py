@@ -126,3 +126,43 @@ def verify_token(token: str) -> dict | None:
     except Exception:
         pass
     return None
+
+
+def list_roles() -> dict:
+    return {
+        "admin_email": cfg.ADMIN_EMAIL,
+        "viewer_emails": list(cfg.VIEWER_EMAILS),
+    }
+
+
+def create_viewer_account(email: str, password: str) -> tuple[bool, str]:
+    """Buat akun keluarga View-Only di Supabase Auth dan tambahkan ke VIEWER_EMAILS."""
+    em = (email or "").strip().lower()
+    if "@" not in em or len(password or "") < 6:
+        return False, "Gunakan email valid & password minimal 6 karakter."
+    if em == cfg.ADMIN_EMAIL:
+        return False, "Email ini sudah menjadi Admin."
+    if cfg.SUPABASE_URL and cfg.SUPABASE_SECRET_KEY:
+        try:
+            req = urllib.request.Request(
+                f"{cfg.SUPABASE_URL}/auth/v1/admin/users",
+                data=json.dumps({"email": em, "password": password, "email_confirm": True}).encode("utf-8"),
+                headers={
+                    "apikey": cfg.SUPABASE_SECRET_KEY,
+                    "Authorization": f"Bearer {cfg.SUPABASE_SECRET_KEY}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            urllib.request.urlopen(req, timeout=15.0).read()
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "ignore")
+            if "already" not in body.lower():
+                return False, f"Supabase HTTP {e.code}: {body[:120]}"
+        except Exception as e:
+            return False, str(e)
+    cur = list(cfg.VIEWER_EMAILS)
+    if em not in cur:
+        cur.append(em)
+        cfg.update_env({"VIEWER_EMAILS": ",".join(cur)})
+    return True, f"Akun View-Only '{em}' aktif! Menu Atur otomatis terkunci untuk akun ini."

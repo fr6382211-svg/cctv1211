@@ -12,8 +12,11 @@ from pydantic import BaseModel
 from .. import db
 from ..ai import deepseek_pool
 from ..services import auth as auth_svc
+from ..services import notifier as notifier_svc
 from ..services import ptz as ptz_svc
 from ..services import storage as storage_svc
+from ..services import tg_bot as tg_bot_svc
+from ..services import tunnel as tunnel_svc
 from ..settings import BASE_DIR, V10_DIR, cfg
 from ..video.detector import detector
 from ..video.hub import hub
@@ -86,22 +89,72 @@ class WebRTCOfferReq(BaseModel):
     sdp: str
 
 
+class PTZMoveReq(BaseModel):
+    direction: str = "right"
+    duration: float = 0.8
+
+
+class PatrolConfigReq(BaseModel):
+    enabled: bool = True
+    time_start: str = "21:00"
+    time_end: str = "05:00"
+    interval_min: int = 25
+    mode: str = "sweep"
+    step_sec: float = 1.2
+
+
+class AlarmReq(BaseModel):
+    enabled: bool
+
+
+class CreateViewerReq(BaseModel):
+    email: str
+    password: str
+
+
+class StorageConfigReq(BaseModel):
+    gdrive_mode: str = "all_with_24h"
+    gdrive_delete_local: bool = True
+    gdrive_quota_gb: float = 100.0
+    gdrive_quota_keep_pct: int = 85
+    gdrive_folder_name: str = "CCTV-Satpam"
+    r2_mode: str = "suspicious"
+    r2_endpoint: str = ""
+    r2_bucket: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    r2_public_url: str = ""
+
+
+class NotifyConfigReq(BaseModel):
+    telegram_token: str = ""
+    telegram_chat_id: str = ""
+    discord_webhook_url: str = ""
+    fonnte_token: str = ""
+    wa_target: str = ""
+    daily_report_enabled: bool = True
+    daily_report_time: str = "07:00"
+
+
+class CameraConfigReq(BaseModel):
+    rtsp_url: str = ""
+
+
 # --- Public & Auth ---
 @app.get("/api/app-version")
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "10.0",
-        "version_code": 11,
+        "version": "11.0",
+        "version_code": 12,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(apk.stat().st_size / 1024, 1) if apk.is_file() else 0,
         "highlights": [
-            "Arsitektur v10 dari Nol: go2rtc 1-Koneksi Kamera EZVIZ (bebas putus-sambung & delay < 1 detik WebRTC)",
-            "Penjaga Kamera Berlapis + Pencari Wi-Fi (ARP/LAN) + DeepSeek AI Advisor otomatis",
-            "Pool DeepSeek Tahan Banting (2 API Key x 5 Model + antrean non-blocking + cadangan lokal)",
-            "Frontend Svelte 5 + TypeScript + Tailwind CSS modern, cepat, & terbundel di APK Standalone",
-            "Google Drive Cloud-First (upload semua + auto-hapus lokal + pemutar video Drive) & R2 10 GB",
+            "CCTV Satpam v11: Perekam 24 Jam (auto-deteksi FFmpeg) + Klip Event MP4 + go2rtc 1-Koneksi EZVIZ",
+            "Bot Telegram 2-Arah Interaktif (/foto, /status, /terakhir, /ringkas, /alarm, /putar, /cari, /sync, /plat)",
+            "Akses Luar Rumah Tanpa Vercel via Direct Cloudflare Tunnel + Dual-Link Auto-Failover",
+            "Pool DeepSeek 2 API Key x 5 Model + Kontrol PTZ 4-Arah + Analitik 7 Hari + R2 10 GB + Akun View-Only",
         ],
     }
 
@@ -141,7 +194,9 @@ def webrtc_offer_ep(req: WebRTCOfferReq, user: dict = Depends(require_auth)):
 
 @app.get("/api/live.jpg")
 def live_jpg_ep(user: dict = Depends(require_auth)):
-    jpg = hub.snapshot_jpeg(timeout=3.0)
+    if detector.latest_jpg and (time.time() - detector.latest_jpg_ts) < 5.0:
+        return Response(content=detector.latest_jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    jpg = hub.snapshot_jpeg(timeout=3.0) or detector.latest_jpg
     if not jpg:
         raise HTTPException(503, "Snapshot kamera belum tersedia.")
     return Response(content=jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
@@ -171,10 +226,57 @@ def ptz_patrol_test_ep(user: dict = Depends(require_admin)):
     return ptz_svc.ptz_patrol.run_cycle_once()
 
 
-# --- Events & Plates ---
+@app.post("/api/ptz/move")
+def ptz_move_ep(req: PTZMoveReq, user: dict = Depends(require_admin)):
+    db.record_audit(user["email"], user["role"], "ptz_move", f"{req.direction} ({req.duration}s)")
+    return ptz_svc.ptz_patrol.move(req.direction, req.duration)
+
+
+@app.post("/api/ptz/stop")
+def ptz_stop_ep(user: dict = Depends(require_admin)):
+    return ptz_svc.ptz_patrol.stop()
+
+
+@app.post("/api/ptz/patrol-config")
+def ptz_patrol_cfg_ep(req: PatrolConfigReq, user: dict = Depends(require_admin)):
+    st = ptz_svc.ptz_patrol.update_patrol(req.enabled, req.time_start, req.time_end, req.interval_min, req.mode, req.step_sec)
+    db.record_audit(user["email"], user["role"], "ptz_patrol_config", f"{req.time_start}-{req.time_end} ({req.interval_min}m)")
+    return {"ok": True, "patrol": st}
+
+
+@app.post("/api/alarm")
+def alarm_toggle_ep(req: AlarmReq, user: dict = Depends(require_admin)):
+    cfg.update_env({"INSTANT_ALARM": "1" if req.enabled else "0"})
+    db.record_audit(user["email"], user["role"], "alarm_toggle", f"enabled={req.enabled}")
+    return {"ok": True, "instant_alarm": cfg.INSTANT_ALARM}
+
+
+# --- Events, Media & Analytics ---
 @app.get("/api/events")
 def events_ep(limit: int = 50, suspicious_only: bool = False, q: str = "", user: dict = Depends(require_auth)):
     return {"ok": True, "events": db.list_events(limit=limit, suspicious_only=suspicious_only, q=q)}
+
+
+@app.get("/api/analytics")
+def analytics_ep(days: int = 7, user: dict = Depends(require_auth)):
+    return {"ok": True, **db.compute_analytics(days=days)}
+
+
+@app.get("/api/media/{kind}/{filename}")
+def media_file_ep(kind: str, filename: str, user: dict = Depends(require_auth)):
+    if kind not in ("foto", "klip", "rekaman"):
+        raise HTTPException(400, "Tipe media tidak valid.")
+    safe_name = filename.replace("/", "").replace("\\", "").replace("..", "")
+    target = (cfg.DATA_DIR / kind / safe_name).resolve()
+    if not str(target).startswith(str((cfg.DATA_DIR / kind).resolve())) or not target.is_file():
+        raise HTTPException(404, "File media belum tersedia.")
+    ctype = "image/jpeg" if kind == "foto" else "video/mp4"
+    return FileResponse(str(target), media_type=ctype)
+
+
+@app.get("/api/recordings/local")
+def local_recordings_ep(limit: int = 60, user: dict = Depends(require_auth)):
+    return {"ok": True, "files": storage_svc.list_local_recordings(limit=limit)}
 
 
 @app.get("/api/plates")
@@ -229,6 +331,114 @@ def gdrive_sync_ep(user: dict = Depends(require_admin)):
     return storage_svc.sync_local_to_drive()
 
 
+@app.post("/api/gdrive/cleanup")
+def gdrive_cleanup_ep(user: dict = Depends(require_admin)):
+    db.record_audit(user["email"], user["role"], "gdrive_cleanup", "Pembersihan kuota Google Drive")
+    return storage_svc.cleanup_drive_quota(force=True)
+
+
+@app.post("/api/r2/test")
+def r2_test_ep(user: dict = Depends(require_admin)):
+    ok, msg = storage_svc.r2_test_connection()
+    return {"ok": ok, "message": msg}
+
+
+@app.get("/api/config/all")
+def config_all_ep(user: dict = Depends(require_admin)):
+    return {
+        "rtsp_url": cfg.RTSP_URL,
+        "instant_alarm": cfg.INSTANT_ALARM,
+        "gdrive": {
+            "mode": cfg.GDRIVE_BACKUP_MODE,
+            "delete_local": cfg.GDRIVE_DELETE_LOCAL_AFTER_UPLOAD,
+            "quota_gb": cfg.GDRIVE_QUOTA_GB,
+            "quota_keep_pct": cfg.GDRIVE_QUOTA_KEEP_PCT,
+            "folder_name": cfg.GDRIVE_FOLDER_NAME,
+        },
+        "r2": storage_svc.r2_summary(),
+        "notify": {
+            "has_telegram": bool(cfg.TELEGRAM_TOKEN and cfg.TELEGRAM_CHAT_ID),
+            "telegram_chat_id": cfg.TELEGRAM_CHAT_ID,
+            "discord_webhook_url": cfg.DISCORD_WEBHOOK_URL,
+            "wa_target": cfg.WA_TARGET,
+            "has_fonnte": bool(cfg.FONNTE_TOKEN),
+            "daily_report_enabled": cfg.DAILY_REPORT_ENABLED,
+            "daily_report_time": cfg.DAILY_REPORT_TIME,
+        },
+        "roles": auth_svc.list_roles(),
+    }
+
+
+@app.post("/api/config/camera")
+def config_camera_ep(req: CameraConfigReq, user: dict = Depends(require_admin)):
+    url = req.rtsp_url.strip()
+    if not url.lower().startswith("rtsp://"):
+        raise HTTPException(400, "URL harus diawali rtsp://")
+    cfg.update_env({"RTSP_URL": url})
+    hub.reload_source(url)
+    db.record_audit(user["email"], user["role"], "camera_config", "Update RTSP URL")
+    return {"ok": True}
+
+
+@app.post("/api/config/storage")
+def config_storage_ep(req: StorageConfigReq, user: dict = Depends(require_admin)):
+    updates = {
+        "GDRIVE_BACKUP_MODE": req.gdrive_mode if req.gdrive_mode in ("off", "suspicious", "all_clips", "all_with_24h") else "all_with_24h",
+        "GDRIVE_DELETE_LOCAL_AFTER_UPLOAD": "1" if req.gdrive_delete_local else "0",
+        "GDRIVE_QUOTA_GB": str(max(5.0, float(req.gdrive_quota_gb or 100.0))),
+        "GDRIVE_QUOTA_KEEP_PCT": str(max(50, min(98, int(req.gdrive_quota_keep_pct or 85)))),
+        "GDRIVE_FOLDER_NAME": req.gdrive_folder_name.strip() or "CCTV-Satpam",
+        "R2_BACKUP_MODE": req.r2_mode if req.r2_mode in ("off", "suspicious", "all_clips") else "suspicious",
+        "R2_ENDPOINT": req.r2_endpoint.strip().rstrip("/"),
+        "R2_BUCKET": req.r2_bucket.strip(),
+        "R2_PUBLIC_URL": req.r2_public_url.strip().rstrip("/"),
+    }
+    if req.r2_access_key_id.strip():
+        updates["R2_ACCESS_KEY_ID"] = req.r2_access_key_id.strip()
+    if req.r2_secret_access_key.strip():
+        updates["R2_SECRET_ACCESS_KEY"] = req.r2_secret_access_key.strip()
+    cfg.update_env(updates)
+    db.record_audit(user["email"], user["role"], "storage_config", f"gdrive={updates['GDRIVE_BACKUP_MODE']}, r2={updates['R2_BACKUP_MODE']}")
+    return {"ok": True}
+
+
+@app.post("/api/config/notify")
+def config_notify_ep(req: NotifyConfigReq, user: dict = Depends(require_admin)):
+    updates = {
+        "TELEGRAM_CHAT_ID": req.telegram_chat_id.strip(),
+        "DISCORD_WEBHOOK_URL": req.discord_webhook_url.strip(),
+        "WA_TARGET": req.wa_target.strip(),
+        "DAILY_REPORT_ENABLED": "1" if req.daily_report_enabled else "0",
+        "DAILY_REPORT_TIME": (req.daily_report_time or "07:00")[:5],
+    }
+    if req.telegram_token.strip():
+        updates["TELEGRAM_TOKEN"] = req.telegram_token.strip()
+    if req.fonnte_token.strip():
+        updates["FONNTE_TOKEN"] = req.fonnte_token.strip()
+    cfg.update_env(updates)
+    db.record_audit(user["email"], user["role"], "notify_config", "Update integrasi Telegram/Discord/WA")
+    return {"ok": True}
+
+
+@app.post("/api/notify/test")
+def notify_test_ep(user: dict = Depends(require_admin)):
+    return {"ok": True, "results": notifier_svc.send_test_all()}
+
+
+@app.get("/api/users/roles")
+def users_roles_ep(user: dict = Depends(require_admin)):
+    return auth_svc.list_roles()
+
+
+@app.post("/api/users/create-viewer")
+def users_create_viewer_ep(req: CreateViewerReq, user: dict = Depends(require_admin)):
+    ok, msg = auth_svc.create_viewer_account(req.email, req.password)
+    if not ok:
+        raise HTTPException(400, msg)
+    db.record_audit(user["email"], user["role"], "create_viewer", req.email.strip().lower())
+    return {"ok": True, "message": msg, "roles": auth_svc.list_roles()}
+
+
 # --- DeepSeek AI Pool ---
 @app.get("/api/ai/status")
 def ai_status_ep(user: dict = Depends(require_admin)):
@@ -279,12 +489,13 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(time.time() - _BOOT_TS))
     return {
-        "version": "10.0",
+        "version": "11.0",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",
         "disk_free_gb": round(du.free / (1024 ** 3), 1),
         "disk_total_gb": round(du.total / (1024 ** 3), 1),
+        "instant_alarm": cfg.INSTANT_ALARM,
         "hub": hub.stream_stats(),
         "detector_online": detector.is_stream_online(),
         "fps": detector.fps,
@@ -292,6 +503,8 @@ def status_ep(user: dict = Depends(require_auth)):
         "watchdog": watchdog.snapshot(),
         "patrol": ptz_svc.ptz_patrol.status(),
         "ai": deepseek_pool.get_status(),
+        "tunnel": tunnel_svc.tunnel.status(),
+        "tg_bot_active": tg_bot_svc.tg_bot.running,
         "gdrive_configured": storage_svc.gdrive_configured(),
         "r2_configured": storage_svc.r2_configured(),
     }
