@@ -215,13 +215,14 @@ class Settings:
         self.R2_PUBLIC_URL = os.getenv("R2_PUBLIC_URL", "").strip().rstrip("/")
         self.R2_QUOTA_GB = max(1.0, _f("R2_QUOTA_GB", 10.0))
 
-        # PTZ Patrol 21:00-05:00
+        # PTZ Patrol (default: 24 jam tiap 30 menit + kirim foto 3 kanal)
         self.PTZ_PATROL_ENABLED = _b("PTZ_PATROL_ENABLED", True)
-        self.PTZ_PATROL_START = os.getenv("PTZ_PATROL_START", "21:00").strip()[:5] or "21:00"
-        self.PTZ_PATROL_END = os.getenv("PTZ_PATROL_END", "05:00").strip()[:5] or "05:00"
-        self.PTZ_PATROL_INTERVAL_MIN = max(5, min(180, _i("PTZ_PATROL_INTERVAL_MIN", 25)))
+        self.PTZ_PATROL_START = os.getenv("PTZ_PATROL_START", "00:00").strip()[:5] or "00:00"
+        self.PTZ_PATROL_END = os.getenv("PTZ_PATROL_END", "23:59").strip()[:5] or "23:59"
+        self.PTZ_PATROL_INTERVAL_MIN = max(5, min(180, _i("PTZ_PATROL_INTERVAL_MIN", 30)))
         self.PTZ_PATROL_MODE = os.getenv("PTZ_PATROL_MODE", "sweep").strip().lower()
         self.PTZ_PATROL_STEP_SEC = max(0.3, min(5.0, _f("PTZ_PATROL_STEP_SEC", 1.2)))
+        self.PTZ_PATROL_SEND_PHOTO = _b("PTZ_PATROL_SEND_PHOTO", True)
 
         # Notifications
         self.TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()

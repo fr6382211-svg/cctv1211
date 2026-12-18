@@ -10,12 +10,13 @@ Urutan startup yang terjamin stabil:
 8. Start FastAPI Server (WebRTC + REST API + Frontend Svelte 5)"""
 from __future__ import annotations
 
+import os
 import uvicorn
 from . import db
 from .ai.worker import ai_worker
 from .api.app import app
 from .services import notifier, ptz, storage, tg_bot, timelapse, tunnel
-from .settings import cfg
+from .settings import IS_VERCEL, cfg
 from .video.detector import detector
 from .video.hub import hub
 from .video.recorder import recorder
@@ -24,12 +25,23 @@ from .video.watchdog import watchdog
 
 def boot_services():
     db.init_db()
+    if not IS_VERCEL and os.getenv("PTZ_PATROL_30M_PHOTO_MIGRATED") != "1":
+        cfg.update_env({
+            "PTZ_PATROL_ENABLED": "1",
+            "PTZ_PATROL_START": "00:00",
+            "PTZ_PATROL_END": "23:59",
+            "PTZ_PATROL_INTERVAL_MIN": "30",
+            "PTZ_PATROL_SEND_PHOTO": "1",
+            "PTZ_PATROL_30M_PHOTO_MIGRATED": "1",
+        })
     hub_ok = hub.start(cfg.RTSP_URL)
     print(f"[v11] go2rtc Video Hub: {'AKTIF' if hub_ok else 'OFFLINE (fallback RTSP langsung)'}", flush=True)
     ai_worker.start()
     detector._notifier_fn = notifier.send_alert_async
     watchdog._is_online_fn = detector.is_stream_online
     ptz.ptz_patrol._is_person_active_fn = detector.is_person_active
+    ptz.ptz_patrol._grab_photo_fn = lambda: hub.snapshot_jpeg(timeout=4.0) or detector.latest_jpg or None
+    ptz.ptz_patrol._send_photo_fn = notifier.send_patrol_photo_all
     recorder.start()
     detector.start()
     watchdog.start()

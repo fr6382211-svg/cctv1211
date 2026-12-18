@@ -179,9 +179,14 @@ def test_plate_ocr_rbac_and_ptz():
     tok = auth_svc._local_token("cctv@fathur.id")
     assert auth_svc._verify_local_token(tok)["role"] == "admin"
 
-    assert ptz_svc.ptz_patrol.in_window("23:30") is True
-    assert ptz_svc.ptz_patrol.in_window("03:15") is True
-    assert ptz_svc.ptz_patrol.in_window("14:00") is False
+    old_s, old_e = cfg.PTZ_PATROL_START, cfg.PTZ_PATROL_END
+    cfg.PTZ_PATROL_START, cfg.PTZ_PATROL_END = "21:00", "05:00"
+    try:
+        assert ptz_svc.ptz_patrol.in_window("23:30") is True
+        assert ptz_svc.ptz_patrol.in_window("03:15") is True
+        assert ptz_svc.ptz_patrol.in_window("14:00") is False
+    finally:
+        cfg.PTZ_PATROL_START, cfg.PTZ_PATROL_END = old_s, old_e
     print("[OK] OCR normalizer, RBAC Admin/Viewer, dan jadwal Patroli PTZ 21:00-05:00 lulus")
 
 
@@ -247,7 +252,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "12.4" and ver["version_code"] == 16, ver
+    assert ver["version"] == "12.5" and ver["version_code"] == 17, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -424,6 +429,68 @@ def test_v12_3_telegram_app_parity_and_sync():
     print("[OK] v12.3 Telegram Command Center (Panel Kontrol, Callback, PTZ, Analitik, Audit CSV, AI Chat) lulus")
 
 
+def test_v12_5_ptz_30m_photo_3channels():
+    from v10.backend.services import notifier as notif_svc
+
+    assert callable(getattr(ptz_svc, "onvif_move", None))
+    assert callable(getattr(ptz_svc, "onvif_list_presets", None))
+    assert callable(getattr(ptz_svc, "onvif_goto_preset", None))
+
+    old_s, old_e, old_iv, old_sp = cfg.PTZ_PATROL_START, cfg.PTZ_PATROL_END, cfg.PTZ_PATROL_INTERVAL_MIN, cfg.PTZ_PATROL_SEND_PHOTO
+    old_post = notif_svc._post_multipart
+    old_tg, old_cid, old_dc, old_ft, old_wa = (
+        cfg.TELEGRAM_TOKEN, cfg.TELEGRAM_CHAT_ID, cfg.DISCORD_WEBHOOK_URL, cfg.FONNTE_TOKEN, cfg.WA_TARGET
+    )
+    old_upd = cfg.update_env
+    cfg.PTZ_PATROL_START, cfg.PTZ_PATROL_END, cfg.PTZ_PATROL_INTERVAL_MIN, cfg.PTZ_PATROL_SEND_PHOTO = "00:00", "23:59", 30, True
+    cfg.TELEGRAM_TOKEN, cfg.TELEGRAM_CHAT_ID = "123:TEST", "852786"
+    cfg.DISCORD_WEBHOOK_URL = "https://discord.com/api/webhooks/1/test"
+    cfg.FONNTE_TOKEN, cfg.WA_TARGET = "fonnte-test", "08123456789"
+    posted_urls = []
+
+    def _mock_upd(u: dict):
+        for k, v in u.items():
+            if k == "PTZ_PATROL_INTERVAL_MIN":
+                cfg.PTZ_PATROL_INTERVAL_MIN = int(v)
+            elif k in ("PTZ_PATROL_START", "PTZ_PATROL_END", "PTZ_PATROL_MODE"):
+                setattr(cfg, k, v)
+            elif k in ("PTZ_PATROL_ENABLED", "PTZ_PATROL_SEND_PHOTO"):
+                setattr(cfg, k, v == "1")
+
+    def _mock_mp(url, fields, file_field, filename, file_bytes, mime="image/jpeg", headers=None, timeout=20.0):
+        posted_urls.append((url, file_field, len(file_bytes)))
+        return b'{"status": true, "ok": true}'
+
+    cfg.update_env = _mock_upd
+    notif_svc._post_multipart = _mock_mp
+    try:
+        assert ptz_svc.ptz_patrol.in_window("12:35") is True
+        res_send = notif_svc.send_patrol_photo_all(b"\xff\xd8\xff\xe0MOCK_JPG\xff\xd9", "Patroli 30 Menit")
+        assert res_send["telegram"] and res_send["discord"] and res_send["whatsapp"], res_send
+        assert len(posted_urls) == 3
+
+        svc = ptz_svc.PTZPatrolService(
+            grab_photo_fn=lambda: b"\xff\xd8\xff\xe0PATROL_JPG\xff\xd9",
+            send_photo_fn=lambda jpg, cap: notif_svc.send_patrol_photo_all(jpg, cap),
+        )
+        svc._rotate_sweep = lambda: (True, "Sapuan Kiri → Kanan → Tengah selesai")
+        cyc = svc.run_cycle_once(send_photo=True)
+        assert cyc["ok"] and cyc["ptz_ok"] and cyc["photo_captured"]
+        assert cyc["channels"] == {"telegram": True, "discord": True, "whatsapp": True}
+
+        msgs = []
+        tg_svc.tg_bot.handle_command("/patroli 30", send_text_fn=msgs.append)
+        assert "30 menit" in msgs[-1]
+        tg_svc.tg_bot.handle_command("/patroli 24jam", send_text_fn=msgs.append)
+        assert "00:00–23:59" in msgs[-1]
+    finally:
+        cfg.PTZ_PATROL_START, cfg.PTZ_PATROL_END, cfg.PTZ_PATROL_INTERVAL_MIN, cfg.PTZ_PATROL_SEND_PHOTO = old_s, old_e, old_iv, old_sp
+        cfg.TELEGRAM_TOKEN, cfg.TELEGRAM_CHAT_ID, cfg.DISCORD_WEBHOOK_URL, cfg.FONNTE_TOKEN, cfg.WA_TARGET = old_tg, old_cid, old_dc, old_ft, old_wa
+        notif_svc._post_multipart = old_post
+        cfg.update_env = old_upd
+    print("[OK] v12.5 Patroli 30 Menit (24 Jam) + Foto 3 Kanal (Telegram, Discord, WA) lulus")
+
+
 if __name__ == "__main__":
     test_ast_all_v10_python()
     test_unified_sqlite_and_ai_worker()
@@ -436,5 +503,6 @@ if __name__ == "__main__":
     test_v12_1_live_stream_and_switch_bat()
     test_v12_2_insets_and_remote_access()
     test_v12_3_telegram_app_parity_and_sync()
+    test_v12_5_ptz_30m_photo_3channels()
     test_live_deepseek_2_keys()
     print("\nALL V12 BACKEND VERIFICATION CHECKS PASSED!")

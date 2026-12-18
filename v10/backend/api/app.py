@@ -99,11 +99,12 @@ class PTZMoveReq(BaseModel):
 
 class PatrolConfigReq(BaseModel):
     enabled: bool = True
-    time_start: str = "21:00"
-    time_end: str = "05:00"
-    interval_min: int = 25
+    time_start: str = "00:00"
+    time_end: str = "23:59"
+    interval_min: int = 30
     mode: str = "sweep"
     step_sec: float = 1.2
+    send_photo: bool = True
 
 
 class AlarmReq(BaseModel):
@@ -155,8 +156,8 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "12.4",
-        "version_code": 16,
+        "version": "12.5",
+        "version_code": 17,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(apk.stat().st_size / 1024, 1) if apk.is_file() else 0,
@@ -284,8 +285,8 @@ def camera_heal_ep(request: Request, user: dict = Depends(require_admin)):
 
 @app.post("/api/ptz/patrol-test")
 def ptz_patrol_test_ep(user: dict = Depends(require_admin)):
-    db.record_audit(user["email"], user["role"], "ptz_patrol_test", "Tes putar kamera PTZ")
-    return ptz_svc.ptz_patrol.run_cycle_once()
+    db.record_audit(user["email"], user["role"], "ptz_patrol_test", "Tes putar kamera PTZ + kirim foto 3 kanal")
+    return ptz_svc.ptz_patrol.run_cycle_once(send_photo=True)
 
 
 @app.post("/api/ptz/move")
@@ -301,9 +302,15 @@ def ptz_stop_ep(user: dict = Depends(require_admin)):
 
 @app.post("/api/ptz/patrol-config")
 def ptz_patrol_cfg_ep(req: PatrolConfigReq, user: dict = Depends(require_admin)):
-    st = ptz_svc.ptz_patrol.update_patrol(req.enabled, req.time_start, req.time_end, req.interval_min, req.mode, req.step_sec)
-    db.record_audit(user["email"], user["role"], "ptz_patrol_config", f"{req.time_start}-{req.time_end} ({req.interval_min}m)")
-    notifier_svc.notify_app_sync_async(user["email"], "Patroli Malam PTZ", f"{'AKTIF' if req.enabled else 'NONAKTIF'} ({req.time_start}–{req.time_end}, tiap {req.interval_min}m)")
+    st = ptz_svc.ptz_patrol.update_patrol(
+        req.enabled, req.time_start, req.time_end, req.interval_min, req.mode, req.step_sec, send_photo=req.send_photo
+    )
+    db.record_audit(user["email"], user["role"], "ptz_patrol_config", f"{req.time_start}-{req.time_end} ({req.interval_min}m, foto={req.send_photo})")
+    notifier_svc.notify_app_sync_async(
+        user["email"],
+        "Patroli Putar PTZ",
+        f"{'AKTIF' if req.enabled else 'NONAKTIF'} ({req.time_start}–{req.time_end}, tiap {req.interval_min}m, foto 3 kanal={'ON' if req.send_photo else 'OFF'})",
+    )
     return {"ok": True, "patrol": st}
 
 
@@ -534,7 +541,8 @@ def config_notify_ep(req: NotifyConfigReq, user: dict = Depends(require_admin)):
 
 @app.post("/api/notify/test")
 def notify_test_ep(user: dict = Depends(require_admin)):
-    return {"ok": True, "results": notifier_svc.send_test_all()}
+    jpg = (detector.latest_jpg if detector.latest_jpg else None) or hub.snapshot_jpeg(timeout=2.5) or b""
+    return {"ok": True, "results": notifier_svc.send_test_all(jpg_bytes=jpg)}
 
 
 @app.post("/api/telegram/send-menu")
@@ -608,7 +616,7 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(time.time() - _BOOT_TS))
     return {
-        "version": "12.4",
+        "version": "12.5",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",

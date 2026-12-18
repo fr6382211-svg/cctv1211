@@ -180,11 +180,11 @@ class TelegramBotService:
         tun_url = tunnel.tunnel.get_url()
         lan = cfg.lan_ips()
         lines = [
-            "🛡️ CCTV Satpam v12.3 — Command Center",
+            "🛡️ CCTV Satpam v12.5 — Command Center",
             f"• Kamera EZVIZ: {'🟢 Online' if detector.is_stream_online() else '🔴 Standby/Offline'} ({detector.fps} FPS)",
             f"• go2rtc Hub: {'🟢 Aktif (1 Koneksi)' if hub.is_api_up(0.5) else '🔴 Offline'} | Perekam: {'🟢 Aktif' if recorder.running else '⏸️ Menunggu'}",
             f"• Siaga Penuh: {'🔔 ON' if cfg.INSTANT_ALARM else 'OFF'} | Privasi: {'🙈 ON' if cfg.PRIVACY_MODE else 'OFF'}",
-            f"• Patroli PTZ ({cfg.PTZ_PATROL_START}-{cfg.PTZ_PATROL_END}): {'🟢 ON' if cfg.PTZ_PATROL_ENABLED else 'OFF'}",
+            f"• Patroli PTZ ({cfg.PTZ_PATROL_START}-{cfg.PTZ_PATROL_END} · {cfg.PTZ_PATROL_INTERVAL_MIN}m): {'🟢 ON' if cfg.PTZ_PATROL_ENABLED else 'OFF'} | Foto 3 Kanal: {'📸 ON' if cfg.PTZ_PATROL_SEND_PHOTO else 'OFF'}",
             f"• Disk Bebas: {round(du.free / (1024**3), 1)} / {round(du.total / (1024**3), 1)} GB | Timelapse: {timelapse.timelapse.frames_today_count()} frame",
             f"• DeepSeek 2×5: {ai_m['calls_ok']} OK ({ai_m['last_model'] or cfg.DEEPSEEK_MODEL})",
         ]
@@ -458,7 +458,7 @@ class TelegramBotService:
             elif arg in ("stop", "henti"):
                 res = ptz.ptz_patrol.stop()
             elif arg in ("patroli", "tes", ""):
-                res = ptz.ptz_patrol.run_cycle_once()
+                res = ptz.ptz_patrol.run_cycle_once(send_photo=True)
             else:
                 res = {"ok": False, "message": "Gunakan `/putar kiri|kanan|atas|bawah|stop|patroli`."}
             db.record_audit("telegram", "admin", "ptz_move", f"arg={arg or 'patroli'}: {res.get('message')}")
@@ -467,16 +467,35 @@ class TelegramBotService:
             return msg
 
         if cmd == "/patroli":
+            arg2 = parts[2].lower() if len(parts) > 2 else ""
             if arg in ("on", "1", "aktif", "nyala"):
                 ptz.ptz_patrol.update_patrol(True, cfg.PTZ_PATROL_START, cfg.PTZ_PATROL_END, cfg.PTZ_PATROL_INTERVAL_MIN, cfg.PTZ_PATROL_MODE, cfg.PTZ_PATROL_STEP_SEC)
-                db.record_audit("telegram", "admin", "ptz_patrol_config", "Patroli malam ON via Telegram")
-                msg = f"🔄 Patroli PTZ Malam AKTIF ({cfg.PTZ_PATROL_START}–{cfg.PTZ_PATROL_END}, tiap {cfg.PTZ_PATROL_INTERVAL_MIN} menit)."
+                db.record_audit("telegram", "admin", "ptz_patrol_config", "Patroli PTZ ON via Telegram")
+                msg = f"🔄 Patroli PTZ AKTIF ({cfg.PTZ_PATROL_START}–{cfg.PTZ_PATROL_END}, tiap {cfg.PTZ_PATROL_INTERVAL_MIN} menit · Foto 3 Kanal: {'ON' if cfg.PTZ_PATROL_SEND_PHOTO else 'OFF'})."
             elif arg in ("off", "0", "mati"):
                 ptz.ptz_patrol.update_patrol(False, cfg.PTZ_PATROL_START, cfg.PTZ_PATROL_END, cfg.PTZ_PATROL_INTERVAL_MIN, cfg.PTZ_PATROL_MODE, cfg.PTZ_PATROL_STEP_SEC)
-                db.record_audit("telegram", "admin", "ptz_patrol_config", "Patroli malam OFF via Telegram")
-                msg = "⏸️ Patroli PTZ Malam DIMATIKAN."
+                db.record_audit("telegram", "admin", "ptz_patrol_config", "Patroli PTZ OFF via Telegram")
+                msg = "⏸️ Patroli PTZ DIMATIKAN."
+            elif arg == "24jam":
+                ptz.ptz_patrol.update_patrol(True, "00:00", "23:59", cfg.PTZ_PATROL_INTERVAL_MIN, cfg.PTZ_PATROL_MODE, cfg.PTZ_PATROL_STEP_SEC, send_photo=True)
+                msg = f"🔄 Patroli PTZ 24 Jam AKTIF (00:00–23:59, tiap {cfg.PTZ_PATROL_INTERVAL_MIN} menit + Foto ke Tele/Discord/WA)."
+            elif arg == "malam":
+                ptz.ptz_patrol.update_patrol(True, "21:00", "05:00", cfg.PTZ_PATROL_INTERVAL_MIN, cfg.PTZ_PATROL_MODE, cfg.PTZ_PATROL_STEP_SEC)
+                msg = f"🌙 Patroli PTZ Malam AKTIF (21:00–05:00, tiap {cfg.PTZ_PATROL_INTERVAL_MIN} menit)."
+            elif arg == "foto":
+                en_pic = arg2 not in ("off", "0", "mati")
+                ptz.ptz_patrol.update_patrol(cfg.PTZ_PATROL_ENABLED, cfg.PTZ_PATROL_START, cfg.PTZ_PATROL_END, cfg.PTZ_PATROL_INTERVAL_MIN, cfg.PTZ_PATROL_MODE, cfg.PTZ_PATROL_STEP_SEC, send_photo=en_pic)
+                msg = f"📸 Kirim foto 3 kanal saat patroli: {'AKTIF' if en_pic else 'MATI'}."
+            elif arg.isdigit():
+                mins = max(5, min(180, int(arg)))
+                ptz.ptz_patrol.update_patrol(True, cfg.PTZ_PATROL_START, cfg.PTZ_PATROL_END, mins, cfg.PTZ_PATROL_MODE, cfg.PTZ_PATROL_STEP_SEC)
+                msg = f"⏱️ Jeda Patroli PTZ diubah menjadi tiap {mins} menit ({cfg.PTZ_PATROL_START}–{cfg.PTZ_PATROL_END})."
             else:
-                msg = f"🔄 Patroli PTZ ({cfg.PTZ_PATROL_START}–{cfg.PTZ_PATROL_END}): {'ON' if cfg.PTZ_PATROL_ENABLED else 'OFF'}. Gunakan `/patroli on` atau `/patroli off`."
+                msg = (
+                    f"🔄 Patroli PTZ ({cfg.PTZ_PATROL_START}–{cfg.PTZ_PATROL_END}, tiap {cfg.PTZ_PATROL_INTERVAL_MIN}m): "
+                    f"{'ON' if cfg.PTZ_PATROL_ENABLED else 'OFF'} | Foto 3 Kanal: {'ON' if cfg.PTZ_PATROL_SEND_PHOTO else 'OFF'}.\n"
+                    "Gunakan `/patroli on|off`, `/patroli 30`, `/patroli 24jam`, `/patroli malam`, atau `/putar patroli`."
+                )
             _send_txt(msg, self._settings_markup())
             return msg
 

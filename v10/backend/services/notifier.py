@@ -100,30 +100,51 @@ def answer_callback_query(callback_query_id: str, text: str = "") -> bool:
         return False
 
 
+def _post_multipart(
+    url: str,
+    fields: dict[str, str],
+    file_field: str,
+    filename: str,
+    file_bytes: bytes,
+    mime: str = "image/jpeg",
+    headers: dict[str, str] | None = None,
+    timeout: float = 20.0,
+) -> bytes:
+    b = uuid.uuid4().hex
+    parts: list[bytes] = []
+    for k, v in fields.items():
+        parts.append(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8"))
+    if file_bytes and file_field:
+        clean_fn = (filename or "file.bin").replace('"', "")
+        parts.append(
+            f'--{b}\r\nContent-Disposition: form-data; name="{file_field}"; filename="{clean_fn}"\r\n'
+            f"Content-Type: {mime}\r\n\r\n".encode("utf-8")
+            + file_bytes
+            + b"\r\n"
+        )
+    parts.append(f"--{b}--\r\n".encode("utf-8"))
+    hdrs = {"Content-Type": f"multipart/form-data; boundary={b}", "User-Agent": "CCTVSatpam-v12"}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, data=b"".join(parts), headers=hdrs, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
 def send_telegram_photo(
     jpg_bytes: bytes, caption: str = "", chat_id: str = "", reply_markup: dict | None = None
 ) -> bool:
     cid = (chat_id or cfg.TELEGRAM_CHAT_ID or "").strip()
     if not (cfg.TELEGRAM_TOKEN and cid and jpg_bytes):
         return False
+    fields = {"chat_id": cid, "caption": caption[:1000]}
+    if reply_markup:
+        fields["reply_markup"] = json.dumps(reply_markup)
     try:
-        b = uuid.uuid4().hex
-        def _fld(name: str, val: str) -> bytes:
-            return f'--{b}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{val}\r\n'.encode("utf-8")
-        body = _fld("chat_id", cid) + _fld("caption", caption[:1000])
-        if reply_markup:
-            body += _fld("reply_markup", json.dumps(reply_markup))
-        body += (
-            f'--{b}\r\nContent-Disposition: form-data; name="photo"; filename="cctv.jpg"\r\n'
-            f'Content-Type: image/jpeg\r\n\r\n'
-        ).encode("utf-8") + jpg_bytes + f"\r\n--{b}--\r\n".encode("utf-8")
-        req = urllib.request.Request(
+        _post_multipart(
             f"https://api.telegram.org/bot{cfg.TELEGRAM_TOKEN}/sendPhoto",
-            data=body,
-            headers={"Content-Type": f"multipart/form-data; boundary={b}"},
-            method="POST",
+            fields, "photo", "cctv.jpg", jpg_bytes, "image/jpeg", timeout=18.0,
         )
-        urllib.request.urlopen(req, timeout=18.0).read()
         return True
     except Exception:
         return False
@@ -136,26 +157,16 @@ def send_telegram_video(
     if not (cfg.TELEGRAM_TOKEN and cid and video_path and video_path.is_file()):
         return False
     try:
-        if video_path.stat().st_size > 48 * 1024 * 1024 or video_path.stat().st_size == 0:
+        sz = video_path.stat().st_size
+        if sz > 48 * 1024 * 1024 or sz == 0:
             return False
-        b = uuid.uuid4().hex
-        def _fld(name: str, val: str) -> bytes:
-            return f'--{b}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{val}\r\n'.encode("utf-8")
-        body = _fld("chat_id", cid) + _fld("caption", caption[:1000]) + _fld("supports_streaming", "true")
+        fields = {"chat_id": cid, "caption": caption[:1000], "supports_streaming": "true"}
         if reply_markup:
-            body += _fld("reply_markup", json.dumps(reply_markup))
-        fname = video_path.name.replace('"', "")
-        body += (
-            f'--{b}\r\nContent-Disposition: form-data; name="video"; filename="{fname}"\r\n'
-            f'Content-Type: video/mp4\r\n\r\n'
-        ).encode("utf-8") + video_path.read_bytes() + f"\r\n--{b}--\r\n".encode("utf-8")
-        req = urllib.request.Request(
+            fields["reply_markup"] = json.dumps(reply_markup)
+        _post_multipart(
             f"https://api.telegram.org/bot{cfg.TELEGRAM_TOKEN}/sendVideo",
-            data=body,
-            headers={"Content-Type": f"multipart/form-data; boundary={b}"},
-            method="POST",
+            fields, "video", video_path.name, video_path.read_bytes(), "video/mp4", timeout=45.0,
         )
-        urllib.request.urlopen(req, timeout=45.0).read()
         return True
     except Exception:
         return False
@@ -166,25 +177,79 @@ def send_telegram_document(file_bytes: bytes, filename: str, caption: str = "", 
     if not (cfg.TELEGRAM_TOKEN and cid and file_bytes):
         return False
     try:
-        b = uuid.uuid4().hex
-        def _fld(name: str, val: str) -> bytes:
-            return f'--{b}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{val}\r\n'.encode("utf-8")
-        body = _fld("chat_id", cid) + _fld("caption", caption[:1000])
-        fname = (filename or "dokumen.txt").replace('"', "")
-        body += (
-            f'--{b}\r\nContent-Disposition: form-data; name="document"; filename="{fname}"\r\n'
-            f'Content-Type: application/octet-stream\r\n\r\n'
-        ).encode("utf-8") + file_bytes + f"\r\n--{b}--\r\n".encode("utf-8")
-        req = urllib.request.Request(
+        _post_multipart(
             f"https://api.telegram.org/bot{cfg.TELEGRAM_TOKEN}/sendDocument",
-            data=body,
-            headers={"Content-Type": f"multipart/form-data; boundary={b}"},
-            method="POST",
+            {"chat_id": cid, "caption": caption[:1000]},
+            "document", filename or "dokumen.txt", file_bytes, "application/octet-stream", timeout=25.0,
         )
-        urllib.request.urlopen(req, timeout=25.0).read()
         return True
     except Exception:
         return False
+
+
+def send_discord_message(
+    title: str, description: str, suspicious: bool = False, jpg_bytes: bytes = b""
+) -> tuple[bool, str]:
+    url = (cfg.DISCORD_WEBHOOK_URL or "").strip()
+    if not url:
+        return False, "Discord Webhook belum diisi"
+    embed: dict = {
+        "title": title[:250],
+        "description": description[:1800],
+        "color": 0xEF4444 if suspicious else 0x10B981,
+        "footer": {"text": f"CCTV Satpam · {cfg.CAMERA_ID}"},
+    }
+    try:
+        if jpg_bytes:
+            embed["image"] = {"url": "attachment://cctv.jpg"}
+            pj = json.dumps({"username": "CCTV Satpam", "embeds": [embed]}, ensure_ascii=False)
+            _post_multipart(url, {"payload_json": pj}, "files[0]", "cctv.jpg", jpg_bytes, "image/jpeg", timeout=15.0)
+        else:
+            req = urllib.request.Request(
+                url,
+                data=json.dumps({"username": "CCTV Satpam", "embeds": [embed]}, ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type": "application/json", "User-Agent": "CCTVSatpam-v12"},
+                method="POST",
+            )
+            urllib.request.urlopen(req, timeout=12.0).read()
+        return True, "Discord terkirim"
+    except Exception as e:
+        return False, str(e)
+
+
+def send_whatsapp_fonnte(message: str, jpg_bytes: bytes = b"") -> tuple[bool, str]:
+    tok = (cfg.FONNTE_TOKEN or "").strip()
+    target = (cfg.WA_TARGET or "").strip()
+    if not (tok and target):
+        return False, "Token Fonnte/WA belum diisi"
+    if jpg_bytes:
+        try:
+            raw = _post_multipart(
+                "https://api.fonnte.com/send",
+                {"target": target, "message": message[:2500], "countryCode": "62"},
+                "file", "cctv.jpg", jpg_bytes, "image/jpeg",
+                headers={"Authorization": tok}, timeout=18.0,
+            )
+            resp = json.loads(raw.decode("utf-8", "ignore"))
+            if resp.get("status") is not False:
+                return True, "WhatsApp foto terkirim"
+        except Exception:
+            pass
+    try:
+        data = urllib.parse.urlencode({"target": target, "message": message[:2500], "countryCode": "62"}).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api.fonnte.com/send",
+            data=data,
+            headers={"Authorization": tok, "User-Agent": "CCTVSatpam-v12"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=12.0) as r:
+            resp = json.loads(r.read().decode("utf-8", "ignore"))
+            if resp.get("status") is False:
+                return False, str(resp.get("reason") or resp)
+        return True, "WhatsApp teks terkirim"
+    except Exception as e:
+        return False, str(e)
 
 
 def notify_app_sync_async(actor_email: str, action: str, detail: str = ""):
@@ -198,6 +263,44 @@ def notify_app_sync_async(actor_email: str, action: str, detail: str = ""):
         daemon=True,
         name="v12-tg-sync",
     ).start()
+
+
+def send_patrol_photo_all(jpg_bytes: bytes | None, caption: str) -> dict:
+    """Kirim foto + laporan patroli 30 menit ke Telegram, Discord, dan WhatsApp secara paralel."""
+    res = {"telegram": False, "discord": False, "whatsapp": False, "details": {}}
+    img = jpg_bytes or b""
+
+    def _tg():
+        if not (cfg.TELEGRAM_TOKEN and cfg.TELEGRAM_CHAT_ID):
+            res["details"]["telegram"] = "Telegram belum diisi"
+            return
+        kb = alert_quick_markup()
+        ok = bool(img) and send_telegram_photo(img, caption, reply_markup=kb)
+        if not ok:
+            ok = send_telegram_text(caption, reply_markup=kb)
+        res["telegram"] = ok
+        res["details"]["telegram"] = "OK" if ok else "Gagal"
+
+    def _dc():
+        ok, msg = send_discord_message("🔄 Patroli Lokasi CCTV", caption, suspicious=False, jpg_bytes=img)
+        res["discord"] = ok
+        res["details"]["discord"] = msg
+
+    def _wa():
+        ok, msg = send_whatsapp_fonnte(caption, jpg_bytes=img)
+        res["whatsapp"] = ok
+        res["details"]["whatsapp"] = msg
+
+    threads = [
+        threading.Thread(target=_tg, daemon=True, name="v12-patrol-tg"),
+        threading.Thread(target=_dc, daemon=True, name="v12-patrol-dc"),
+        threading.Thread(target=_wa, daemon=True, name="v12-patrol-wa"),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=20.0)
+    return res
 
 
 def send_alert_async(event: dict, jpg_bytes: bytes | None = None):
@@ -215,57 +318,25 @@ def _dispatch(event: dict, jpg_bytes: bytes | None):
     reasons = event.get("reasons") or []
     r_line = f"\nAlasan: {', '.join(reasons)}" if reasons else ""
     text = f"{title}\nWaktu: {event.get('ts', '')}\nKamera: {cfg.CAMERA_ID}{r_line}"
+    img = jpg_bytes or b""
 
     if cfg.TELEGRAM_TOKEN and cfg.TELEGRAM_CHAT_ID:
         kb = alert_quick_markup()
-        sent_photo = bool(jpg_bytes) and send_telegram_photo(jpg_bytes, text, reply_markup=kb)
-        if not sent_photo:
+        if not (img and send_telegram_photo(img, text, reply_markup=kb)):
             send_telegram_text(text, reply_markup=kb)
 
     if cfg.DISCORD_WEBHOOK_URL:
-        try:
-            req = urllib.request.Request(
-                cfg.DISCORD_WEBHOOK_URL,
-                data=json.dumps({"content": text}).encode("utf-8"),
-                headers={"Content-Type": "application/json", "User-Agent": "CCTVSatpam-v11"},
-                method="POST",
-            )
-            urllib.request.urlopen(req, timeout=10.0).read()
-        except Exception:
-            pass
+        send_discord_message(title, f"Waktu: {event.get('ts', '')}\nKamera: {cfg.CAMERA_ID}{r_line}", suspicious=bool(event.get("suspicious")), jpg_bytes=img)
 
     if cfg.FONNTE_TOKEN and cfg.WA_TARGET:
-        try:
-            data = urllib.parse.urlencode({"target": cfg.WA_TARGET, "message": text}).encode("utf-8")
-            req = urllib.request.Request("https://api.fonnte.com/send", data=data, headers={"Authorization": cfg.FONNTE_TOKEN}, method="POST")
-            urllib.request.urlopen(req, timeout=10.0).read()
-        except Exception:
-            pass
+        send_whatsapp_fonnte(text, jpg_bytes=img)
 
 
-def send_test_all() -> dict:
-    msg = "🔔 Tes Notifikasi CCTV Satpam v11 berhasil! Semua jalur siap."
-    res = {"telegram": False, "discord": False, "whatsapp": False}
+def send_test_all(jpg_bytes: bytes = b"") -> dict:
+    msg = "🔔 Tes Notifikasi CCTV Satpam v12.5 berhasil! Telegram, Discord & WhatsApp siap."
+    ok_tg = False
     if cfg.TELEGRAM_TOKEN and cfg.TELEGRAM_CHAT_ID:
-        res["telegram"] = send_telegram_text(msg)
-    if cfg.DISCORD_WEBHOOK_URL:
-        try:
-            req = urllib.request.Request(
-                cfg.DISCORD_WEBHOOK_URL,
-                data=json.dumps({"content": msg}).encode("utf-8"),
-                headers={"Content-Type": "application/json", "User-Agent": "CCTVSatpam-v11"},
-                method="POST",
-            )
-            urllib.request.urlopen(req, timeout=10.0).read()
-            res["discord"] = True
-        except Exception:
-            pass
-    if cfg.FONNTE_TOKEN and cfg.WA_TARGET:
-        try:
-            data = urllib.parse.urlencode({"target": cfg.WA_TARGET, "message": msg}).encode("utf-8")
-            req = urllib.request.Request("https://api.fonnte.com/send", data=data, headers={"Authorization": cfg.FONNTE_TOKEN}, method="POST")
-            urllib.request.urlopen(req, timeout=10.0).read()
-            res["whatsapp"] = True
-        except Exception:
-            pass
-    return res
+        ok_tg = (bool(jpg_bytes) and send_telegram_photo(jpg_bytes, msg)) or send_telegram_text(msg)
+    ok_dc, _ = send_discord_message("🔔 Tes Notifikasi CCTV Satpam", msg, jpg_bytes=jpg_bytes)
+    ok_wa, _ = send_whatsapp_fonnte(msg, jpg_bytes=jpg_bytes)
+    return {"telegram": ok_tg, "discord": ok_dc, "whatsapp": ok_wa}

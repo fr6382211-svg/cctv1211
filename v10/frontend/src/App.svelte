@@ -84,12 +84,13 @@
   let healMsg = $state('');
   let rtspUrl = $state('');
 
-  // Patrol PTZ settings
+  // Patrol PTZ settings (default 24 jam tiap 30 menit + kirim foto 3 kanal)
   let patEnabled = $state(true);
-  let patStart = $state('21:00');
-  let patEnd = $state('05:00');
-  let patInterval = $state(25);
+  let patStart = $state('00:00');
+  let patEnd = $state('23:59');
+  let patInterval = $state(30);
   let patMode = $state('sweep');
+  let patSendPhoto = $state(true);
 
   // Storage (Google Drive + Cloudflare R2)
   let gdMode = $state('all_with_24h');
@@ -466,10 +467,11 @@
     }
     if (status?.patrol) {
       patEnabled = status.patrol.enabled !== false;
-      patStart = status.patrol.time_start || '21:00';
-      patEnd = status.patrol.time_end || '05:00';
-      patInterval = Number(status.patrol.interval_min || 25);
+      patStart = status.patrol.time_start || '00:00';
+      patEnd = status.patrol.time_end || '23:59';
+      patInterval = Number(status.patrol.interval_min || 30);
       patMode = status.patrol.mode || 'sweep';
+      patSendPhoto = status.patrol.send_photo !== false;
     }
   }
 
@@ -618,9 +620,10 @@
       body: JSON.stringify({
         enabled: patEnabled, time_start: patStart, time_end: patEnd,
         interval_min: patInterval, mode: patMode, step_sec: 1.2,
+        send_photo: patSendPhoto,
       }),
     });
-    toast(r.ok ? 'Jadwal Patroli PTZ disimpan!' : 'Gagal menyimpan patroli', !r.ok);
+    toast(r.ok ? 'Jadwal Patroli & Foto 3 Kanal disimpan!' : 'Gagal menyimpan patroli', !r.ok);
     refreshStatus();
   }
 
@@ -961,10 +964,10 @@
               </div>
             </div>
 
-            <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-2">
-              <div class="flex items-center justify-between">
+            <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-2.5">
+              <div class="flex items-center justify-between gap-2">
                 <h2 class="text-sm font-bold">Kontrol Putar Kamera (PTZ)</h2>
-                <span class="text-[11px] text-slate-400">Patroli: {status?.patrol?.time_start || '21:00'}–{status?.patrol?.time_end || '05:00'}</span>
+                <span class="text-[11px] text-emerald-300">Patroli {status?.patrol?.time_start || '00:00'}–{status?.patrol?.time_end || '23:59'} · {status?.patrol?.interval_min || 30}m</span>
               </div>
               <div class="flex items-center justify-center gap-2 pt-1">
                 <button onclick={() => movePTZ('left')} class="p-2.5 rounded-xl bg-white/10 hover:bg-emerald-500/25"><ArrowLeft size={16} /></button>
@@ -973,6 +976,9 @@
                 <button onclick={() => movePTZ('down')} class="p-2.5 rounded-xl bg-white/10 hover:bg-emerald-500/25"><ArrowDown size={16} /></button>
                 <button onclick={() => movePTZ('right')} class="p-2.5 rounded-xl bg-white/10 hover:bg-emerald-500/25"><ArrowRight size={16} /></button>
               </div>
+              <button onclick={async () => { toast('Memutar kamera & mengirim foto ke Tele, Discord & WA...'); const r = await apiFetch('/api/ptz/patrol-test', { method: 'POST' }); const d = await r.json(); toast(d.message || 'Patroli selesai', !d.ok); refreshStatus(); }} class="w-full py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 text-xs font-semibold hover:bg-emerald-500/30">
+                🔄 Putar Cek Lokasi + Kirim Foto (Tele/Discord/WA)
+              </button>
             </div>
           </section>
         {/if}
@@ -1219,21 +1225,30 @@
           </div>
         </section>
 
-        <!-- 2. Jadwal Patroli Putar Kamera (21:00-05:00) -->
+        <!-- 2. Jadwal Patroli Putar Kamera (30 Menit + Kirim Foto 3 Kanal) -->
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-3">
-          <h2 class="font-bold text-sm">Patroli Putar Kamera Otomatis (PTZ 21:00–05:00)</h2>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="font-bold text-sm">Patroli Putar Kamera &amp; Foto 3 Kanal</h2>
+            <div class="flex gap-1.5 text-[11px]">
+              <button type="button" onclick={() => { patEnabled = true; patStart = '00:00'; patEnd = '23:59'; patInterval = 30; patSendPhoto = true; }} class="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 font-semibold">24 Jam (Tiap 30m)</button>
+              <button type="button" onclick={() => { patEnabled = true; patStart = '21:00'; patEnd = '05:00'; patInterval = 30; }} class="px-2.5 py-1 rounded-lg bg-white/10 text-slate-300 font-semibold">Malam (21–05)</button>
+            </div>
+          </div>
           <label class="flex items-center gap-2 text-xs">
-            <input type="checkbox" bind:checked={patEnabled} /> Aktifkan Patroli Otomatis
+            <input type="checkbox" bind:checked={patEnabled} /> Aktifkan Putar Otomatis (cek lokasi sekitar)
+          </label>
+          <label class="flex items-center gap-2 text-xs text-emerald-300">
+            <input type="checkbox" bind:checked={patSendPhoto} /> Kirim foto lokasi ke Telegram, Discord &amp; WhatsApp setiap selesai memutar
           </label>
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
             <div><label for="pat-st" class="block text-slate-400 mb-1">Jam Mulai</label><input id="pat-st" bind:value={patStart} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
             <div><label for="pat-en" class="block text-slate-400 mb-1">Jam Selesai</label><input id="pat-en" bind:value={patEnd} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
             <div><label for="pat-iv" class="block text-slate-400 mb-1">Jeda (menit)</label><input id="pat-iv" type="number" min="5" max="180" bind:value={patInterval} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
-            <div><label for="pat-md" class="block text-slate-400 mb-1">Mode</label><select id="pat-md" bind:value={patMode} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2"><option value="sweep">Sweep</option><option value="step">Step</option><option value="presets">Presets</option></select></div>
+            <div><label for="pat-md" class="block text-slate-400 mb-1">Mode</label><select id="pat-md" bind:value={patMode} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2"><option value="sweep">Sweep (Kiri-Kanan)</option><option value="step">Step</option><option value="presets">Presets</option></select></div>
           </div>
-          <div class="flex gap-2">
+          <div class="flex flex-wrap gap-2">
             <button onclick={savePatrol} class="flex-1 py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-sm">Simpan Jadwal Patroli</button>
-            <button onclick={async () => { const r = await apiFetch('/api/ptz/patrol-test', { method: 'POST' }); const d = await r.json(); toast(d.message || 'Tes PTZ selesai', !d.ok); }} class="px-4 py-2 rounded-xl bg-white/10 text-xs font-semibold">Tes Putar</button>
+            <button onclick={async () => { toast('Memutar kamera & mengirim foto ke 3 kanal...'); const r = await apiFetch('/api/ptz/patrol-test', { method: 'POST' }); const d = await r.json(); toast(d.message || 'Tes PTZ selesai', !d.ok); refreshStatus(); }} class="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold">Tes Putar + Kirim 3 Kanal</button>
           </div>
         </section>
 
@@ -1310,6 +1325,7 @@
             <div><label for="tg-c" class="block text-slate-400 mb-1">Telegram Chat ID</label><input id="tg-c" bind:value={tgChatId} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
             <div><label for="wa-t" class="block text-slate-400 mb-1">Fonnte Token</label><input id="wa-t" type="password" bind:value={fonnteTok} placeholder="Kosongkan jika tetap" class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
             <div><label for="wa-n" class="block text-slate-400 mb-1">Nomor WhatsApp</label><input id="wa-n" bind:value={waTarget} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
+            <div class="sm:col-span-2"><label for="dc-w" class="block text-slate-400 mb-1">Discord Webhook URL</label><input id="dc-w" type="url" bind:value={discordUrl} placeholder="https://discord.com/api/webhooks/..." class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
           </div>
           <div class="flex flex-wrap items-center gap-3 text-xs">
             <label class="flex items-center gap-2"><input type="checkbox" bind:checked={dailyEnabled} /> Laporan Harian DeepSeek ke Telegram</label>
