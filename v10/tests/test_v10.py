@@ -252,7 +252,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "14.4" and ver["version_code"] == 19, ver
+    assert ver["version"] == "14.5" and ver["version_code"] == 19, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -708,6 +708,11 @@ def test_v14_2_ezviz_cloud():
         assert audio_svc.get_tmp_talk_clip(ck)[0] == b"FAKE_AUDIO"
         audio_svc.delete_tmp_talk_clip(ck)
         assert audio_svc.get_tmp_talk_clip(ck) is None
+
+        # 7) v14.5: EZVIZ_CLOUD_SIREN defaults to False (no lingering TIT beeps after /stop)
+        assert cfg.EZVIZ_CLOUD_SIREN is False
+        ok_ezs, msg_ezs = siren_svc.siren._trigger_ezviz_cloud_siren()
+        assert ok_ezs is False and "anti-beep" in msg_ezs.lower(), msg_ezs
     finally:
         (cfg.EZVIZ_ENABLED, cfg.EZVIZ_ACCOUNT, cfg.EZVIZ_PASSWORD, cfg.EZVIZ_REGION, cfg.EZVIZ_SERIAL) = old_env
         cfg.update_env = old_upd

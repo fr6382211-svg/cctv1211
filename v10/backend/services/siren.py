@@ -403,6 +403,11 @@ class SirenService:
         return ok, msg
 
     def _trigger_ezviz_cloud_siren(self) -> tuple[bool, str]:
+        if not cfg.EZVIZ_CLOUD_SIREN:
+            with self._lock:
+                self._state["ezviz_siren_active"] = False
+                self._state["ezviz_siren_msg"] = "Khusus lampu sorot (anti-beep TIT)"
+            return False, "Khusus lampu sorot (anti-beep TIT)"
         try:
             from .ezviz_cloud import ezviz_cloud
             if not ezviz_cloud.is_configured():

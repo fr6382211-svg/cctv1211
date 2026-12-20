@@ -249,6 +249,7 @@ class Settings:
 
         # EZVIZ Cloud API (pyezvizapi) untuk kontrol lampu sorot & sirine bawaan kamera (v14.2)
         self.EZVIZ_ENABLED = _b("EZVIZ_ENABLED", True)
+        self.EZVIZ_CLOUD_SIREN = _b("EZVIZ_CLOUD_SIREN", False)
         self.EZVIZ_ACCOUNT = os.getenv("EZVIZ_ACCOUNT", "").strip()
         self.EZVIZ_PASSWORD = os.getenv("EZVIZ_PASSWORD", "").strip()
         self.EZVIZ_REGION = os.getenv("EZVIZ_REGION", "apiisgp.ezvizlife.com").strip() or "apiisgp.ezvizlife.com"
