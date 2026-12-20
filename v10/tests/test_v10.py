@@ -252,7 +252,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "14.3" and ver["version_code"] == 19, ver
+    assert ver["version"] == "14.4" and ver["version_code"] == 19, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -689,7 +689,10 @@ def test_v14_2_ezviz_cloud():
         try:
             ok_push, _ = siren_svc.siren._push_camera_siren_once()
             assert ok_push is True and pushed_urls
-            assert pushed_urls[-1][0] == f"http://127.0.0.1:{cfg.V10_PORT}/api/siren/sound.mp3"
+            assert pushed_urls[-1][0] in (
+                f"http://127.0.0.1:{cfg.V10_PORT}/api/siren/loud.wav",
+                f"http://127.0.0.1:{cfg.V10_PORT}/api/siren/sound.mp3",
+            )
             assert " " not in pushed_urls[-1][0]
             # Reject raw space-containing paths honestly
             old_up = hub.is_api_up

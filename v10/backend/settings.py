@@ -235,6 +235,7 @@ class Settings:
         self.SIREN_AUTO_ENABLED = _b("SIREN_AUTO_ENABLED", True)
         self.SIREN_LIGHT_AUTO = _b("SIREN_LIGHT_AUTO", True)
         self.SIREN_PUSH_CAMERA = _b("SIREN_PUSH_CAMERA", True)
+        self.SIREN_PLAY_SERVER = _b("SIREN_PLAY_SERVER", True)
         self.SIREN_REPEAT_NOTIFY_SEC = max(15, min(300, _i("SIREN_REPEAT_NOTIFY_SEC", 45)))
         nv = os.getenv("NIGHT_VISION_MODE", "auto").strip().lower()
         self.NIGHT_VISION_MODE = nv if nv in ("auto", "enhance", "ir", "color", "off") else "auto"

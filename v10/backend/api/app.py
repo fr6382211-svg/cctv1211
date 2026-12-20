@@ -200,14 +200,14 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "14.3",
+        "version": "14.4",
         "version_code": 19,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(apk.stat().st_size / 1024, 1) if apk.is_file() else 0,
         "highlights": [
-            "CCTV Satpam v14.3: Perbaikan Kritis Sirine & Audio 2-Arah go2rtc (HTTP lokal bebas spasi -> hilang HTTP 400)",
-            "EZVIZ Cloud API: pemicu sirine langsung (switch_sound_alarm) + lampu sorot fisik otomatis",
+            "CCTV Satpam v14.4: Rombak Total Sirine 4-Kanal (Speaker Laptop Server winsound loop instan + WAV 8kHz keras ke Speaker Kamera go2rtc + Lampu/Sirine EZVIZ Cloud + APK)",
+            "EZVIZ Cloud API: lampu sorot fisik & sirine bawaan kamera terverifikasi aktif",
             "Sirine Darurat Khusus Berbunyi Terus-Menerus Sampai Dimatikan Admin/User (App & Telegram)",
             "Mode Penglihatan Malam (Auto / Enhance / IR / Full Color) + Aksi Orang Malam (Auto-Siaga / Biasa)",
             "Patroli Putar PTZ Otomatis Tiap 30 Menit + Kirim Foto ke Telegram, Discord & WhatsApp",
@@ -475,6 +475,14 @@ def siren_sound_ep():
     if not p.is_file():
         raise HTTPException(404, "File audio sirine tidak ditemukan.")
     return FileResponse(str(p), media_type="audio/mpeg", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/api/siren/loud.wav")
+def siren_loud_wav_ep():
+    p = siren_svc.ensure_loud_wav()
+    if not p or not p.is_file():
+        raise HTTPException(404, "File WAV sirine belum siap.")
+    return FileResponse(str(p), media_type="audio/wav", headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/api/audio/tmp-talk/{clip_name}")
@@ -887,7 +895,7 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(time.time() - _BOOT_TS))
     return {
-        "version": "14.3",
+        "version": "14.4",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",

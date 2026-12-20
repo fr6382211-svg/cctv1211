@@ -22,6 +22,61 @@ from ..video.watchdog import parse_rtsp, tcp_open
 
 SIREN_MP3_PATH = V10_DIR / "backend" / "assets" / "siren_custom.mp3"
 _ISAPI_PORTS = (80, 8080, 8000)
+_WAV_LOCK = threading.Lock()
+
+
+def ensure_loud_wav() -> pathlib.Path | None:
+    """Konversi siren_custom.mp3 -> siren_loud_8k.wav (8kHz mono, volume +7dB) sekali saja.
+    Dipakai oleh winsound (speaker laptop server, instan & loop murni) dan go2rtc backchannel (PCMU/8000 tanpa delay decode)."""
+    if not SIREN_MP3_PATH.is_file():
+        return None
+    out = cfg.DATA_DIR / "siren_loud_8k.wav"
+    with _WAV_LOCK:
+        if out.is_file() and out.stat().st_size > 10_000 and out.stat().st_mtime >= SIREN_MP3_PATH.stat().st_mtime:
+            return out
+        ff = find_ffmpeg()
+        if not ff:
+            return None
+        try:
+            cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = cfg.DATA_DIR / ".siren_loud_8k.tmp.wav"
+            cmd = [
+                ff, "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(SIREN_MP3_PATH),
+                "-vn", "-af", "volume=2.2,alimiter=limit=0.95",
+                "-ar", "8000", "-ac", "1", "-c:a", "pcm_s16le",
+                str(tmp),
+            ]
+            r = subprocess.run(cmd, timeout=20, capture_output=True)
+            if r.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 10_000:
+                tmp.replace(out)
+                return out
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
+    return None
+
+
+def _start_server_speaker_loop(wav_path: pathlib.Path | None) -> tuple[bool, str]:
+    """Putar sirine looping instan di speaker laptop server (Windows winsound stdlib, 0 dependensi)."""
+    if not cfg.SIREN_PLAY_SERVER:
+        return False, "Nonaktif (SIREN_PLAY_SERVER=0)"
+    if not wav_path or not wav_path.is_file():
+        return False, "File WAV sirine belum siap (FFmpeg tidak ditemukan)"
+    try:
+        import winsound  # type: ignore
+        winsound.PlaySound(str(wav_path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_LOOP)
+        return True, "BERBUNYI (looping speaker laptop server)"
+    except Exception as e:
+        return False, f"Speaker server tidak tersedia ({str(e)[:80]})"
+
+
+def _stop_server_speaker():
+    try:
+        import winsound  # type: ignore
+        winsound.PlaySound(None, 0)
+    except Exception:
+        pass
 
 
 def _http_digest_put(url: str, xml_body: str, user: str, password: str, timeout: float = 3.5) -> tuple[bool, str]:
@@ -155,6 +210,8 @@ class SirenService:
             "light_last_msg": "Standby",
             "cam_siren_active": False,
             "cam_siren_msg": "Standby",
+            "server_siren_active": False,
+            "server_siren_msg": "Standby",
             "ezviz_siren_active": False,
             "ezviz_siren_msg": "",
             "repeat_count": 0,
@@ -272,6 +329,8 @@ class SirenService:
             self._state["stopped_by"] = by[:60]
             self._state["stopped_at"] = now_s
             self._state["cam_siren_active"] = False
+            self._state["server_siren_active"] = False
+            self._state["server_siren_msg"] = "Dimatikan"
 
         if turn_off_auto_light and was_auto_light and cfg.CAMERA_LIGHT_MODE != "on" and not IS_VERCEL:
             fn = hardware_light_fn or set_camera_light
@@ -305,6 +364,7 @@ class SirenService:
         return {"ok": True, "was_active": was_active, "siren": self.status()}
 
     def _kill_cam_siren(self):
+        _stop_server_speaker()
         try:
             from ..video.hub import hub
             hub.stop_audio_to_camera()
@@ -324,11 +384,13 @@ class SirenService:
 
     def _push_camera_siren_once(self) -> tuple[bool, str]:
         """Kirim audio sirine khusus ke speaker fisik kamera via go2rtc backchannel (PCMU/8000 atau AAC).
-        Menggunakan URL HTTP lokal (tanpa spasi) agar go2rtc tidak menolak dengan 'source with spaces may be insecure'."""
+        Memprioritaskan WAV 8kHz keras (/api/siren/loud.wav, bebas spasi & tanpa delay transcode)."""
         if not (cfg.SIREN_PUSH_CAMERA and SIREN_MP3_PATH.is_file()):
             return False, "Sirine kamera nonaktif atau file MP3 tidak ditemukan."
         from ..video.hub import hub
-        local_url = f"http://127.0.0.1:{cfg.V10_PORT}/api/siren/sound.mp3"
+        wav = ensure_loud_wav()
+        ep = "/api/siren/loud.wav" if wav else "/api/siren/sound.mp3"
+        local_url = f"http://127.0.0.1:{cfg.V10_PORT}{ep}"
         used_codec = "pcmu"
         ok, msg = hub.play_audio_to_camera(local_url, codec="pcmu", is_file=True)
         if not ok:
@@ -337,7 +399,7 @@ class SirenService:
         label = "PCMU/8000" if used_codec == "pcmu" else "AAC/16000"
         with self._lock:
             self._state["cam_siren_active"] = bool(ok)
-            self._state["cam_siren_msg"] = f"Diputar ke speaker kamera ({label}): {msg}" if ok else f"Gagal ke speaker kamera: {msg}"
+            self._state["cam_siren_msg"] = f"Diputar ke speaker kamera ({label}, {'WAV' if wav else 'MP3'})" if ok else f"Gagal ke speaker kamera: {msg}"
         return ok, msg
 
     def _trigger_ezviz_cloud_siren(self) -> tuple[bool, str]:
@@ -366,7 +428,8 @@ class SirenService:
                     f"• Alasan: {st['reason']}\n"
                     f"• Mode: {st['mode'].upper()} | Dipicu: {st['triggered_by']}\n"
                     f"• Waktu Mulai: {st['started_at']}\n"
-                    f"• Speaker CCTV: {st.get('cam_siren_msg') or 'Memproses...'}\n"
+                    f"• Speaker Server (Laptop): {st.get('server_siren_msg') or 'Standby'}\n"
+                    f"• Speaker Kamera CCTV: {st.get('cam_siren_msg') or 'Memproses...'}\n"
                     f"• Sirine EZVIZ Cloud: {st.get('ezviz_siren_msg') or '-'}\n"
                     f"• Lampu CCTV: {'💡 MENYALA' if st['light_active'] else st.get('light_last_msg', 'Standby')}\n\n"
                     "Sirine akan TERUS BERBUNYI sampai Anda menekannya mati!"
@@ -395,6 +458,12 @@ class SirenService:
         last_notify = time.time()
         last_cam_push = 0.0
         last_ezviz_push = 0.0
+        # 1) Mulai sirine looping INSTAN di speaker laptop server (winsound)
+        wav = ensure_loud_wav()
+        ok_srv, msg_srv = _start_server_speaker_loop(wav)
+        with self._lock:
+            self._state["server_siren_active"] = bool(ok_srv)
+            self._state["server_siren_msg"] = msg_srv
         while not self._stop_evt.is_set():
             with self._lock:
                 if not self._state["active"]:
