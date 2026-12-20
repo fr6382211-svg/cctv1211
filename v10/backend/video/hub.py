@@ -13,6 +13,7 @@ import socket
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -243,6 +244,46 @@ class VideoHub:
         self.write_config(source_rtsp or self._source_url or cfg.RTSP_URL)
         self.stop()
         return self.start(source_rtsp or self._source_url or cfg.RTSP_URL)
+
+    def play_audio_to_camera(self, audio_src: str, codec: str = "pcmu", is_file: bool = True) -> tuple[bool, str]:
+        """Putar audio (sirine / suara bicara) langsung ke speaker kamera lewat go2rtc backchannel API."""
+        if not self.is_api_up(1.0):
+            return False, "go2rtc belum berjalan."
+        clean_src = (audio_src or "").strip().replace("\\", "/")
+        if not clean_src:
+            return False, "Sumber audio kosong."
+        if not clean_src.startswith("ffmpeg:"):
+            suffix = f"#audio={codec}" + ("#input=file" if is_file else "")
+            src_spec = f"ffmpeg:{clean_src}{suffix}"
+        else:
+            src_spec = clean_src
+        q = urllib.parse.urlencode({"dst": self.stream_name, "src": src_spec})
+        req = urllib.request.Request(f"{self.api_base()}/api/streams?{q}", method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=8.0) as r:
+                body = r.read().decode("utf-8", "ignore")
+                return r.status in (200, 201, 204), (body.strip()[:160] or f"OK ({codec})")
+        except urllib.error.HTTPError as e:
+            err = ""
+            try:
+                err = e.read().decode("utf-8", "ignore")[:180]
+            except Exception:
+                pass
+            return False, f"go2rtc HTTP {e.code}: {err or e.reason}"
+        except Exception as e:
+            return False, str(e)
+
+    def stop_audio_to_camera(self) -> tuple[bool, str]:
+        """Hentikan pemutaran audio/sirine pada backchannel speaker kamera di go2rtc."""
+        if not self.is_api_up(0.8):
+            return False, "go2rtc belum berjalan."
+        q = urllib.parse.urlencode({"dst": self.stream_name, "src": ""})
+        req = urllib.request.Request(f"{self.api_base()}/api/streams?{q}", method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=5.0) as r:
+                return r.status in (200, 201, 204), "Dihentikan"
+        except Exception as e:
+            return False, str(e)
 
     def exchange_webrtc_sdp(self, sdp_offer: str, stream: str = "") -> tuple[bool, str]:
         """Tukar WebRTC SDP offer -> answer langsung ke go2rtc (<1 detik latensi + audio 2-arah)."""

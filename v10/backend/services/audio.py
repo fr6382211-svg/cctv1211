@@ -208,7 +208,7 @@ def capture_clean_audio_clip(
 
 
 def build_talk_push_cmd(audio_path: pathlib.Path, rtsp_url: str, ffmpeg_exe: str = "ffmpeg") -> list[str]:
-    """Susun perintah FFmpeg kirim suara push-to-talk ke backchannel RTSP kamera (PCM alaw/8kHz)."""
+    """Susun perintah FFmpeg kirim suara push-to-talk ke backchannel RTSP kamera (PCMU / pcm_mulaw 8kHz)."""
     return [
         ffmpeg_exe or "ffmpeg",
         "-hide_banner",
@@ -225,7 +225,7 @@ def build_talk_push_cmd(audio_path: pathlib.Path, rtsp_url: str, ffmpeg_exe: str
         "-ac",
         "1",
         "-c:a",
-        "pcm_alaw",
+        "pcm_mulaw",
         "-rtsp_transport",
         "tcp",
         "-f",
@@ -235,17 +235,12 @@ def build_talk_push_cmd(audio_path: pathlib.Path, rtsp_url: str, ffmpeg_exe: str
 
 
 def send_talk_audio_to_camera(audio_bytes: bytes, ext: str = ".webm", rtsp_url: str = "") -> dict:
-    """Putar suara pengguna (dari HP atau Voice Note Telegram) ke speaker kamera CCTV."""
+    """Putar suara pengguna (dari HP atau Voice Note Telegram) ke speaker kamera CCTV lewat go2rtc backchannel (PCMU/8000)."""
     if not cfg.TWO_WAY_AUDIO_ENABLED:
         return {"ok": False, "message": "Komunikasi dua arah sedang dimatikan di menu Atur."}
     if not audio_bytes:
         return {"ok": False, "message": "Data audio kosong."}
-    ff = find_ffmpeg()
-    if not ff:
-        return {"ok": False, "message": "FFmpeg belum tersedia di laptop server untuk push-to-talk."}
-    target = (rtsp_url or cfg.RTSP_URL or "").strip()
-    if not target:
-        return {"ok": False, "message": "URL RTSP kamera belum diatur."}
+    from ..video.hub import hub
 
     with _talk_lock:
         talk_state["active"] = True
@@ -253,25 +248,38 @@ def send_talk_audio_to_camera(audio_bytes: bytes, ext: str = ".webm", rtsp_url: 
         suffix = ext if ext.startswith(".") else f".{ext or 'webm'}"
         tmp_path: pathlib.Path | None = None
         try:
-            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tf:
+            tmp_dir = cfg.DATA_DIR / "tmp_talk"
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=str(tmp_dir), delete=False, suffix=suffix) as tf:
                 tf.write(audio_bytes)
                 tmp_path = pathlib.Path(tf.name)
-            # Coba push ke RTSP kamera dengan flag backchannel melalui go2rtc / kamera langsung
-            targets = [f"rtsp://127.0.0.1:{cfg.GO2RTC_RTSP_PORT}/cam_main", target]
+
+            # Jalur UTAMA: go2rtc native backchannel API (PCMU/8000 -> cocok dengan kamera EZVIZ!)
             last_err = ""
-            for dst in targets:
-                cmd = build_talk_push_cmd(tmp_path, dst, ff)
-                r = subprocess.run(cmd, timeout=25, capture_output=True)
+            if hub.is_api_up(0.8):
+                for codec in ("pcmu", "aac"):
+                    ok, msg = hub.play_audio_to_camera(str(tmp_path), codec=codec, is_file=True)
+                    if ok:
+                        # Beri jeda singkat agar go2rtc selesai membaca file sementara
+                        time.sleep(2.5)
+                        talk_state["last_ok"] = True
+                        talk_state["last_msg"] = f"Suara diputar ke speaker CCTV ({codec.upper()})!"
+                        return {"ok": True, "message": talk_state["last_msg"]}
+                    last_err = msg
+
+            # Jalur CADANGAN: FFmpeg push langsung ke kamera RTSP (pcm_mulaw / PCMU/8000)
+            ff = find_ffmpeg()
+            target = (rtsp_url or cfg.RTSP_URL or "").strip()
+            if ff and target:
+                r = subprocess.run(build_talk_push_cmd(tmp_path, target, ff), timeout=25, capture_output=True)
                 if r.returncode == 0:
                     talk_state["last_ok"] = True
                     talk_state["last_msg"] = "Suara berhasil diputar ke speaker CCTV!"
                     return {"ok": True, "message": talk_state["last_msg"]}
-                last_err = (r.stderr or b"").decode("utf-8", "ignore").strip()[:160]
+                last_err = (r.stderr or b"").decode("utf-8", "ignore").strip()[:160] or last_err
+
             talk_state["last_ok"] = False
-            talk_state["last_msg"] = (
-                "Kamera belum menerima audio push RTSP — gunakan tombol Interkom WebRTC (live 2-arah) "
-                f"atau pastikan speaker/backchannel aktif di aplikasi kamera. ({last_err})"
-            )
+            talk_state["last_msg"] = f"Kamera menolak audio push ({last_err or 'backchannel sibuk'})."
             return {"ok": False, "message": talk_state["last_msg"]}
         except Exception as e:
             talk_state["last_ok"] = False

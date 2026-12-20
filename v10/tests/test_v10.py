@@ -252,7 +252,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "14.0" and ver["version_code"] == 19, ver
+    assert ver["version"] == "14.1" and ver["version_code"] == 19, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -508,7 +508,7 @@ def test_v13_0_audio_intercom_and_denoise():
     assert "-c:v" in clean_cmd and "copy" in clean_cmd and "aac" in clean_cmd and "+faststart" in clean_cmd
 
     talk_cmd = audio_svc.build_talk_push_cmd(pathlib.Path("voice.ogg"), "rtsp://127.0.0.1:8554/cam_main", "ffmpeg")
-    assert "pcm_alaw" in talk_cmd and "8000" in talk_cmd and "rtsp" in talk_cmd
+    assert "pcm_mulaw" in talk_cmd and "8000" in talk_cmd and "rtsp" in talk_cmd
 
     with tempfile.TemporaryDirectory() as td:
         old_dir = cfg.DATA_DIR
@@ -607,6 +607,10 @@ def test_v14_0_siren_light_and_night_vision():
         tg_svc.tg_bot.handle_command("/malam biasa", send_text_fn=msgs.append)
         assert cfg.NIGHT_PERSON_ACTION == "normal"
 
+        # 5) go2rtc backchannel push API (PCMU/8000)
+        from v10.backend.video.hub import hub
+        assert callable(getattr(hub, "play_audio_to_camera", None))
+        assert callable(getattr(hub, "stop_audio_to_camera", None))
         assert any(btn.get("callback_data") == "cb:siren_stop" for row in notif_svc.siren_stop_markup()["inline_keyboard"] for btn in row)
     finally:
         siren_svc.siren.stop_alarm(by="test_cleanup", turn_off_auto_light=False, notify_fn=lambda _: None)

@@ -21,7 +21,7 @@ from ..settings import IS_VERCEL, V10_DIR, cfg, find_ffmpeg
 from ..video.watchdog import parse_rtsp, tcp_open
 
 SIREN_MP3_PATH = V10_DIR / "backend" / "assets" / "siren_custom.mp3"
-_ISAPI_PORTS = (80, 8000, 8080)
+_ISAPI_PORTS = (80, 8080, 8000)
 
 
 def _http_digest_put(url: str, xml_body: str, user: str, password: str, timeout: float = 3.5) -> tuple[bool, str]:
@@ -79,7 +79,8 @@ def set_camera_light(on: bool, rtsp_url: str = "") -> tuple[bool, str]:
             f'<?xml version="1.0" encoding="UTF-8"?><IrcutFilter><IrcutFilterType>{"day" if on else "auto"}</IrcutFilterType></IrcutFilter>',
         ),
     ]
-    last_err = "Port HTTP/ISAPI kamera (80/8000/8080) tidak terbuka"
+    last_err = "Port HTTP/ISAPI kamera (80/8080) tidak terbuka"
+    saw_10054 = False
     for port in _ISAPI_PORTS:
         if not tcp_open(host, port, timeout=0.6):
             continue
@@ -87,7 +88,12 @@ def set_camera_light(on: bool, rtsp_url: str = "") -> tuple[bool, str]:
             ok, msg = _http_digest_put(f"http://{host}:{port}{ep}", xml_body, user, pwd, timeout=3.0)
             if ok:
                 return True, f"Lampu CCTV {'MENYALA' if on else 'DIMATIKAN'} (port {port})"
+            if "10054" in msg and port == 8000:
+                saw_10054 = True
+                break
             last_err = f"port {port}: {msg}"
+    if saw_10054:
+        return False, "Port 8000 kamera adalah SDK biner EZVIZ (bukan HTTP ISAPI), sehingga lampu fisik hanya bisa dikontrol lewat aplikasi EZVIZ/Cloud API."
     return False, f"Lampu CCTV lokal tidak merespons ({last_err})"
 
 
@@ -130,6 +136,7 @@ class SirenService:
             "light_auto_turned_on": False,
             "light_last_msg": "Standby",
             "cam_siren_active": False,
+            "cam_siren_msg": "Standby",
             "repeat_count": 0,
         }
 
@@ -164,15 +171,15 @@ class SirenService:
         fn = hardware_fn or set_camera_light
         ok, msg = (False, "Mode Vercel") if IS_VERCEL else fn(on)
         with self._lock:
-            self._state["light_active"] = bool(on)
+            self._state["light_active"] = bool(on and ok)
             self._state["light_last_msg"] = msg
             if by != "auto_alarm":
                 self._state["light_auto_turned_on"] = False
         try:
-            db.record_audit(by, "admin" if by != "auto_alarm" else "system", "camera_light", f"on={on} ({msg})")
+            db.record_audit(by, "admin" if by != "auto_alarm" else "system", "camera_light", f"on={on}, hw={ok} ({msg})")
         except Exception:
             pass
-        return {"ok": True, "hardware_ok": ok, "light_active": bool(on), "message": msg}
+        return {"ok": ok, "hardware_ok": ok, "light_active": bool(on and ok), "message": msg}
 
     def trigger_alarm(
         self,
@@ -205,9 +212,9 @@ class SirenService:
             fn = hardware_light_fn or set_camera_light
             ok_l, light_msg = fn(True)
             with self._lock:
-                self._state["light_active"] = True
-                self._state["light_auto_turned_on"] = True
-                self._state["light_last_msg"] = light_msg if ok_l else f"Aktif (software) · {light_msg}"
+                self._state["light_active"] = bool(ok_l)
+                self._state["light_auto_turned_on"] = bool(ok_l)
+                self._state["light_last_msg"] = light_msg
 
         try:
             db.record_audit(by, "system" if mode == "auto" else "admin", "siren_on", f"[{mode}] {reason}")
@@ -268,6 +275,11 @@ class SirenService:
         return {"ok": True, "was_active": was_active, "siren": self.status()}
 
     def _kill_cam_siren(self):
+        try:
+            from ..video.hub import hub
+            hub.stop_audio_to_camera()
+        except Exception:
+            pass
         proc = self._cam_proc
         self._cam_proc = None
         if proc and proc.poll() is None:
@@ -280,30 +292,21 @@ class SirenService:
                 except Exception:
                     pass
 
-    def _spawn_camera_siren_loop(self):
-        if not (cfg.SIREN_PUSH_CAMERA and SIREN_MP3_PATH.is_file() and cfg.RTSP_URL):
-            return
-        ff = find_ffmpeg()
-        if not ff:
-            return
-        if self._cam_proc and self._cam_proc.poll() is None:
-            return
-        dst = f"rtsp://127.0.0.1:{cfg.GO2RTC_RTSP_PORT}/cam_main"
-        cmd = [
-            ff, "-hide_banner", "-loglevel", "error",
-            "-stream_loop", "-1", "-re",
-            "-i", str(SIREN_MP3_PATH),
-            "-vn", "-af", "volume=1.6,alimiter=limit=0.95",
-            "-ar", "8000", "-ac", "1", "-c:a", "pcm_alaw",
-            "-rtsp_transport", "tcp", "-f", "rtsp", dst,
-        ]
-        try:
-            self._cam_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            with self._lock:
-                self._state["cam_siren_active"] = True
-        except Exception:
-            with self._lock:
-                self._state["cam_siren_active"] = False
+    def _push_camera_siren_once(self) -> tuple[bool, str]:
+        """Kirim audio sirine khusus ke speaker fisik kamera via go2rtc backchannel (PCMU/8000 atau AAC)."""
+        if not (cfg.SIREN_PUSH_CAMERA and SIREN_MP3_PATH.is_file()):
+            return False, "Sirine kamera nonaktif atau file MP3 tidak ditemukan."
+        from ..video.hub import hub
+        used_codec = "pcmu"
+        ok, msg = hub.play_audio_to_camera(str(SIREN_MP3_PATH), codec="pcmu", is_file=True)
+        if not ok:
+            used_codec = "aac"
+            ok, msg = hub.play_audio_to_camera(str(SIREN_MP3_PATH), codec="aac", is_file=True)
+        label = "PCMU/8000" if used_codec == "pcmu" else "AAC/16000"
+        with self._lock:
+            self._state["cam_siren_active"] = bool(ok)
+            self._state["cam_siren_msg"] = f"Diputar ke speaker kamera ({label}): {msg}" if ok else f"Gagal ke speaker kamera: {msg}"
+        return ok, msg
 
     def _notify_alarm_async(self, is_repeat: bool = False):
         def _send():
@@ -318,7 +321,8 @@ class SirenService:
                     f"• Alasan: {st['reason']}\n"
                     f"• Mode: {st['mode'].upper()} | Dipicu: {st['triggered_by']}\n"
                     f"• Waktu Mulai: {st['started_at']}\n"
-                    f"• Lampu CCTV: {'💡 MENYALA' if st['light_active'] else 'Standby'}\n\n"
+                    f"• Speaker CCTV: {st.get('cam_siren_msg') or 'Memproses...'}\n"
+                    f"• Lampu CCTV: {'💡 MENYALA' if st['light_active'] else st.get('light_last_msg', 'Standby')}\n\n"
                     "Sirine akan TERUS BERBUNYI sampai Anda menekannya mati!"
                 )
                 jpg = (detector.latest_jpg if detector.latest_jpg else None) or hub.snapshot_jpeg(timeout=2.5) or b""
@@ -331,7 +335,7 @@ class SirenService:
         def _send():
             try:
                 from . import notifier
-                txt = f"✅ Sirine darurat & lampu otomatis telah DIMATIKAN oleh: {by}.\nSistem kembali berjaga normal."
+                txt = f"✅ Sirine darurat telah DIMATIKAN oleh: {by}.\nSistem kembali berjaga normal."
                 notifier.send_telegram_text(txt, reply_markup=notifier.alert_quick_markup())
                 if cfg.DISCORD_WEBHOOK_URL:
                     notifier.send_discord_message("✅ Sirine Dimatikan", txt, suspicious=False)
@@ -343,21 +347,22 @@ class SirenService:
 
     def _alarm_loop(self):
         last_notify = time.time()
-        self._spawn_camera_siren_loop()
+        last_cam_push = 0.0
         while not self._stop_evt.is_set():
             with self._lock:
                 if not self._state["active"]:
                     break
-            # Jaga agar stream sirine ke speaker kamera terus looping bila ffmpeg keluar
-            if cfg.SIREN_PUSH_CAMERA and (self._cam_proc is None or self._cam_proc.poll() is not None):
-                self._spawn_camera_siren_loop()
             now = time.time()
+            # File siren_custom.mp3 berdurasi ~8.15 detik -> kirim ulang tiap 8.3 detik via go2rtc backchannel
+            if cfg.SIREN_PUSH_CAMERA and (now - last_cam_push >= 8.3):
+                last_cam_push = now
+                self._push_camera_siren_once()
             if now - last_notify >= cfg.SIREN_REPEAT_NOTIFY_SEC:
                 last_notify = now
                 with self._lock:
                     self._state["repeat_count"] += 1
                 self._notify_alarm_async(is_repeat=True)
-            self._stop_evt.wait(3.0)
+            self._stop_evt.wait(1.0)
         self._kill_cam_siren()
 
 
