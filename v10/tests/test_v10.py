@@ -252,7 +252,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "13.0" and ver["version_code"] == 18, ver
+    assert ver["version"] == "14.0" and ver["version_code"] == 19, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -546,6 +546,78 @@ def test_v13_0_audio_intercom_and_denoise():
     print("[OK] v13.0 Audio Anti-Noise (FFmpeg afftdn + DSP), Komunikasi 2-Arah, Izin Mic APK & Telegram /audio lulus")
 
 
+def test_v14_0_siren_light_and_night_vision():
+    from v10.backend.services import notifier as notif_svc
+    from v10.backend.services import siren as siren_svc
+
+    # 1) Uploaded custom siren MP3 present
+    sf = siren_svc.siren.siren_file()
+    assert sf.is_file() and sf.stat().st_size > 200_000, sf
+
+    # 2) Continuous siren trigger + auto-light + explicit stop
+    light_calls = []
+    notifs = []
+    old_upd = cfg.update_env
+    old_s = (cfg.SIREN_AUTO_ENABLED, cfg.SIREN_LIGHT_AUTO, cfg.NIGHT_VISION_MODE, cfg.NIGHT_PERSON_ACTION, cfg.CAMERA_LIGHT_MODE, cfg.SUSPICIOUS_START, cfg.SUSPICIOUS_END)
+    cfg.update_env = lambda u: [
+        setattr(cfg, k, (v == "1") if k in ("SIREN_AUTO_ENABLED", "SIREN_LIGHT_AUTO", "INSTANT_ALARM") else v)
+        for k, v in u.items() if hasattr(cfg, k)
+    ]
+    try:
+        r_on = siren_svc.siren.trigger_alarm(
+            reason="Maling di halaman belakang",
+            by="auto_detector",
+            mode="auto",
+            turn_on_light=True,
+            hardware_light_fn=lambda on: (light_calls.append(on), (True, f"light={on}"))[1],
+            notify_fn=lambda st: notifs.append(("on", st["active"])),
+            start_loop=False,
+        )
+        assert r_on["ok"] and siren_svc.siren.status()["active"] is True
+        assert light_calls[-1] is True and siren_svc.siren.status()["light_active"] is True
+        assert notifs[-1] == ("on", True)
+
+        # User/Viewer can also stop siren via API
+        r_stop = api_mod.siren_stop_ep(user={"email": "ayah1@gmail.com", "role": "viewer"})
+        assert r_stop["ok"] and siren_svc.siren.status()["active"] is False
+
+        # 3) Night vision detection: siaga vs normal
+        det = DetectorEngine()
+        cfg.NIGHT_VISION_MODE = "ir"
+        cfg.NIGHT_PERSON_ACTION = "siaga"
+        cfg.SIREN_AUTO_ENABLED = False  # don't spawn background loop in test
+        ev_siaga = det.handle_detection("Orang", "person", save_clip=False)
+        assert ev_siaga["suspicious"] is True and any("Mode Penglihatan Malam" in r for r in ev_siaga["reasons"]), ev_siaga
+
+        cfg.NIGHT_PERSON_ACTION = "normal"
+        cfg.SUSPICIOUS_START, cfg.SUSPICIOUS_END = "03:00", "03:01"
+        assert det.is_night_vision_active() is True
+        ev_norm = det.handle_detection("Orang", "person", save_clip=False)
+        assert not any("Auto-Siaga" in r for r in ev_norm["reasons"]), ev_norm
+
+        # 4) Telegram /sirine, /stop, /lampu, /malam
+        msgs, markups = [], []
+        tg_svc.tg_bot.handle_command("/sirine on", send_text_fn=msgs.append, reply_markup_sink=markups)
+        assert siren_svc.siren.status()["active"] is True
+        assert any(btn.get("callback_data") == "cb:siren_stop" for row in markups[-1]["inline_keyboard"] for btn in row)
+        tg_svc.tg_bot.handle_command("/stop", send_text_fn=msgs.append)
+        assert siren_svc.siren.status()["active"] is False
+        tg_svc.tg_bot.handle_command("/malam siaga", send_text_fn=msgs.append)
+        assert cfg.NIGHT_PERSON_ACTION == "siaga"
+        tg_svc.tg_bot.handle_command("/malam biasa", send_text_fn=msgs.append)
+        assert cfg.NIGHT_PERSON_ACTION == "normal"
+
+        assert any(btn.get("callback_data") == "cb:siren_stop" for row in notif_svc.siren_stop_markup()["inline_keyboard"] for btn in row)
+    finally:
+        siren_svc.siren.stop_alarm(by="test_cleanup", turn_off_auto_light=False, notify_fn=lambda _: None)
+        cfg.update_env = old_upd
+        (cfg.SIREN_AUTO_ENABLED, cfg.SIREN_LIGHT_AUTO, cfg.NIGHT_VISION_MODE, cfg.NIGHT_PERSON_ACTION, cfg.CAMERA_LIGHT_MODE, cfg.SUSPICIOUS_START, cfg.SUSPICIOUS_END) = old_s
+
+    apk_src = (ROOT / "v10" / "android_app" / "build_standalone_apk.py").read_text(encoding="utf-8")
+    assert "siren_custom.mp3" in apk_src and "ACTION_STOP_SIREN" in apk_src and "playAlarmLoop" in apk_src
+    print("[OK] v14.0 Sirine MP3 Kontinu, Lampu CCTV Auto/Manual, Mode Malam (Siaga/Biasa) & Telegram /sirine /stop /lampu /malam lulus")
+
+
 if __name__ == "__main__":
     test_ast_all_v10_python()
     test_unified_sqlite_and_ai_worker()
@@ -560,5 +632,6 @@ if __name__ == "__main__":
     test_v12_3_telegram_app_parity_and_sync()
     test_v12_5_ptz_30m_photo_3channels()
     test_v13_0_audio_intercom_and_denoise()
+    test_v14_0_siren_light_and_night_vision()
     test_live_deepseek_2_keys()
-    print("\nALL V13 BACKEND VERIFICATION CHECKS PASSED!")
+    print("\nALL V14 BACKEND VERIFICATION CHECKS PASSED!")

@@ -231,6 +231,21 @@ class Settings:
         self.AUDIO_DENOISE_RECORD = _b("AUDIO_DENOISE_RECORD", True)
         self.TWO_WAY_AUDIO_ENABLED = _b("TWO_WAY_AUDIO_ENABLED", True)
 
+        # Continuous Siren, Camera Light & Night Vision Mode (v14.0)
+        self.SIREN_AUTO_ENABLED = _b("SIREN_AUTO_ENABLED", True)
+        self.SIREN_LIGHT_AUTO = _b("SIREN_LIGHT_AUTO", True)
+        self.SIREN_PUSH_CAMERA = _b("SIREN_PUSH_CAMERA", True)
+        self.SIREN_REPEAT_NOTIFY_SEC = max(15, min(300, _i("SIREN_REPEAT_NOTIFY_SEC", 45)))
+        nv = os.getenv("NIGHT_VISION_MODE", "auto").strip().lower()
+        self.NIGHT_VISION_MODE = nv if nv in ("auto", "enhance", "ir", "color", "off") else "auto"
+        self.NIGHT_START = os.getenv("NIGHT_START", "18:00").strip()[:5] or "18:00"
+        self.NIGHT_END = os.getenv("NIGHT_END", "06:00").strip()[:5] or "06:00"
+        npa = os.getenv("NIGHT_PERSON_ACTION", "siaga").strip().lower()
+        self.NIGHT_PERSON_ACTION = npa if npa in ("siaga", "normal") else "siaga"
+        self.CAMERA_LIGHT_MODE = os.getenv("CAMERA_LIGHT_MODE", "auto").strip().lower()
+        if self.CAMERA_LIGHT_MODE not in ("auto", "on", "off"):
+            self.CAMERA_LIGHT_MODE = "auto"
+
         # Notifications
         self.TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
         self.TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()

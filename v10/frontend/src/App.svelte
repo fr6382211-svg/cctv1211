@@ -5,7 +5,7 @@
     RefreshCw, Sparkles, Wifi, Play, Download, AlertTriangle,
     Bell, BellRing, Camera, Maximize2, PictureInPicture2,
     ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Square, Users, Cloud, MessageSquare,
-    EyeOff, Film, FileText, Volume2, VolumeX, ZoomIn, Mic, MicOff, Headphones, Send
+    EyeOff, Film, FileText, Volume2, VolumeX, ZoomIn, Mic, MicOff, Headphones, Send, Moon, Lightbulb
   } from 'lucide-svelte';
   import {
     apiFetch, clearSession, getApiBase, getLanUrl, getRemoteUrl, getToken,
@@ -111,6 +111,98 @@
   let patInterval = $state(30);
   let patMode = $state('sweep');
   let patSendPhoto = $state(true);
+
+  // Sirine Darurat Kontinu, Lampu CCTV & Mode Penglihatan Malam (v14.0)
+  let sirenAutoEnabled = $state(true);
+  let sirenLightAuto = $state(true);
+  let sirenPushCamera = $state(true);
+  let nightVisionMode = $state<'auto' | 'enhance' | 'ir' | 'color' | 'off'>('auto');
+  let nightStart = $state('18:00');
+  let nightEnd = $state('06:00');
+  let nightPersonAction = $state<'siaga' | 'normal'>('siaga');
+  let cameraLightMode = $state<'auto' | 'on' | 'off'>('auto');
+  let sirenEl = $state<HTMLAudioElement | null>(null);
+  let prevSirenActive = false;
+
+  function syncSirenAudio(active: boolean) {
+    if (active && !prevSirenActive) {
+      try {
+        if (window.AndroidBridge?.playAlarmLoop) window.AndroidBridge.playAlarmLoop();
+        else if (sirenEl) { sirenEl.loop = true; sirenEl.volume = 1.0; sirenEl.play().catch(() => {}); }
+      } catch {}
+    } else if (!active && prevSirenActive) {
+      try {
+        window.AndroidBridge?.stopAlarmSound?.();
+        if (sirenEl) { sirenEl.pause(); sirenEl.currentTime = 0; }
+      } catch {}
+    }
+    prevSirenActive = active;
+  }
+
+  async function triggerManualSiren() {
+    const r = await apiFetch('/api/siren/trigger', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'Sirine manual dari Aplikasi', turn_on_light: true }),
+    });
+    if (r.ok) {
+      toast('🚨 Sirine darurat & lampu CCTV diaktifkan!');
+      refreshStatus();
+    } else toast('Gagal menyalakan sirine', true);
+  }
+
+  async function stopActiveSiren() {
+    try {
+      window.AndroidBridge?.stopAlarmSound?.();
+      if (sirenEl) { sirenEl.pause(); sirenEl.currentTime = 0; }
+    } catch {}
+    const r = await apiFetch('/api/siren/stop', { method: 'POST' });
+    if (r.ok) {
+      prevSirenActive = false;
+      toast('✅ Sirine darurat & lampu otomatis dimatikan!');
+      refreshStatus();
+    } else toast('Gagal mematikan sirine', true);
+  }
+
+  async function toggleCameraLight() {
+    const next = !status?.siren?.light_active;
+    const r = await apiFetch('/api/camera/light', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ on: next }),
+    });
+    const d = await r.json();
+    toast(d.message || (next ? '💡 Lampu CCTV dinyalakan' : '🌑 Lampu CCTV dimatikan'), !r.ok);
+    refreshStatus();
+  }
+
+  async function saveSirenNightConfig() {
+    const r = await apiFetch('/api/siren/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        auto_enabled: sirenAutoEnabled,
+        light_auto: sirenLightAuto,
+        push_camera: sirenPushCamera,
+        night_vision_mode: nightVisionMode,
+        night_start: nightStart,
+        night_end: nightEnd,
+        night_person_action: nightPersonAction,
+        camera_light_mode: cameraLightMode,
+      }),
+    });
+    toast(r.ok ? 'Pengaturan Sirine, Lampu & Mode Malam disimpan!' : 'Gagal menyimpan pengaturan', !r.ok);
+    refreshStatus();
+  }
+
+  function nightFilterStyle(): string {
+    const active = status?.night_active || nightVisionMode === 'ir' || nightVisionMode === 'enhance' || nightVisionMode === 'color';
+    if (!active || nightVisionMode === 'off') return '';
+    if (nightVisionMode === 'ir') return 'filter: grayscale(1) brightness(1.48) contrast(1.25);';
+    if (nightVisionMode === 'enhance') return 'filter: brightness(1.42) contrast(1.2) saturate(1.08);';
+    if (nightVisionMode === 'color') return 'filter: brightness(1.36) contrast(1.16) saturate(1.22);';
+    return status?.night_active ? 'filter: brightness(1.32) contrast(1.15);' : '';
+  }
 
   // Storage (Google Drive + Cloudflare R2)
   let gdMode = $state('all_with_24h');
@@ -667,6 +759,7 @@
           }
           lastTgCmdTs = tgTs;
         }
+        syncSirenAudio(Boolean(status?.siren_active || status?.siren?.active));
       }
     } catch {}
   }
@@ -753,6 +846,16 @@
       audioGain = Number(d.audio.gain || 1.4);
       audioRecClean = d.audio.denoise_record !== false;
       twoWayEnabled = d.audio.two_way_enabled !== false;
+    }
+    if (d.siren) {
+      sirenAutoEnabled = d.siren.auto_enabled !== false;
+      sirenLightAuto = d.siren.light_auto !== false;
+      sirenPushCamera = d.siren.push_camera !== false;
+      nightVisionMode = (d.siren.night_vision_mode || 'auto') as any;
+      nightStart = d.siren.night_start || '18:00';
+      nightEnd = d.siren.night_end || '06:00';
+      nightPersonAction = (d.siren.night_person_action || 'siaga') as any;
+      cameraLightMode = (d.siren.camera_light_mode || 'auto') as any;
     }
   }
 
@@ -1053,8 +1156,8 @@
           <Shield size={24} />
         </div>
         <div>
-          <h1 class="text-xl font-bold tracking-tight">CCTV Satpam v13</h1>
-          <p class="text-xs text-slate-400">Standalone · 2-Way Audio · Anti-Noise · DeepSeek 2×5</p>
+          <h1 class="text-xl font-bold tracking-tight">CCTV Satpam v14</h1>
+          <p class="text-xs text-slate-400">Sirine &amp; Lampu · Mode Malam · 2-Way Audio · Anti-Noise</p>
         </div>
       </div>
 
@@ -1093,7 +1196,7 @@
       <div class="flex items-center gap-2.5 min-w-0">
         <Shield class="text-emerald-400 shrink-0" size={22} />
         <div class="min-w-0">
-          <div class="font-bold text-sm leading-tight truncate">CCTV Satpam <span class="text-emerald-400">v13</span></div>
+          <div class="font-bold text-sm leading-tight truncate">CCTV Satpam <span class="text-emerald-400">v14</span></div>
           <div class="text-[11px] text-slate-400 truncate">{email} · <span class="uppercase font-semibold {role === 'admin' ? 'text-emerald-400' : 'text-sky-400'}">{role === 'admin' ? 'Admin' : 'View-Only'}</span></div>
         </div>
       </div>
@@ -1116,10 +1219,22 @@
     </header>
 
     <main class="flex-1 max-w-6xl w-full mx-auto p-4 pb-28 space-y-4">
+      <audio bind:this={sirenEl} src={mediaUrl('/api/siren/sound.mp3')} preload="auto" loop class="hidden"></audio>
+      {#if status?.siren_active || status?.siren?.active}
+        <div class="rounded-2xl border-2 border-rose-400 bg-rose-950/95 p-4 flex flex-wrap items-center justify-between gap-3 shadow-2xl animate-pulse">
+          <div class="space-y-0.5">
+            <div class="font-black text-base text-rose-100">🚨🚨 ALARM SIRINE DARURAT SEDANG BERBUNYI!</div>
+            <div class="text-xs text-rose-200">{status?.siren?.reason || 'Bahaya / maling terdeteksi'} · Lampu CCTV: <b>{status?.siren?.light_active ? 'MENYALA' : 'Standby'}</b></div>
+          </div>
+          <button onclick={stopActiveSiren} class="px-5 py-2.5 rounded-xl bg-white text-rose-700 font-black text-sm shadow-lg hover:bg-rose-100">
+            🛑 MATIKAN SIRINE
+          </button>
+        </div>
+      {/if}
       {#if tab === 'live'}
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 overflow-hidden shadow-xl">
           <div bind:this={videoWrapEl} class="relative aspect-video bg-black flex items-center justify-center overflow-hidden">
-            <div class="w-full h-full transition-transform duration-200 relative" style="transform: scale({liveZoom}); transform-origin: center;">
+            <div class="w-full h-full transition-transform duration-200 relative" style="transform: scale({liveZoom}); transform-origin: center; {nightFilterStyle()}">
               <video bind:this={videoEl} autoplay playsinline muted={audioMuted} crossorigin="anonymous" class="w-full h-full object-contain {webrtcActive ? '' : 'hidden'}">
                 <track kind="captions" />
               </video>
@@ -1151,6 +1266,12 @@
               {/if}
               {#if status?.privacy_mode}
                 <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-600/90 text-white">🙈 MODE PRIVASI</span>
+              {/if}
+              {#if status?.night_active || (nightVisionMode !== 'off' && nightVisionMode !== 'auto')}
+                <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-600/90 text-white flex items-center gap-1"><Moon size={11} /> MALAM ({nightVisionMode.toUpperCase()})</span>
+              {/if}
+              {#if status?.siren?.light_active}
+                <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-yellow-500/90 text-slate-950 flex items-center gap-1"><Lightbulb size={11} /> LAMPU ON</span>
               {/if}
             </div>
             <div class="absolute bottom-3 left-3 flex items-center gap-1 bg-black/75 border border-white/15 rounded-lg p-1 text-[11px]">
@@ -1270,17 +1391,20 @@
                 <p class="text-xs text-slate-400 mt-1">Siaga Penuh menandai semua orang mencurigakan; Mode Privasi menjeda deteksi &amp; Timelapse.</p>
               </div>
               <div class="grid grid-cols-2 gap-2">
+                <button onclick={() => { if (status?.siren_active || status?.siren?.active) stopActiveSiren(); else triggerManualSiren(); }} class="py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 {status?.siren_active || status?.siren?.active ? 'bg-rose-600 text-white animate-pulse' : 'bg-rose-500/20 border border-rose-500/40 text-rose-200 hover:bg-rose-500/30'}">
+                  <BellRing size={13} /> {status?.siren_active || status?.siren?.active ? '🛑 Matikan Sirine' : '🚨 Bunyikan Sirine'}
+                </button>
+                <button onclick={toggleCameraLight} class="py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 {status?.siren?.light_active ? 'bg-yellow-400 text-slate-950' : 'bg-white/10 hover:bg-white/15 text-slate-100'}">
+                  <Lightbulb size={13} /> {status?.siren?.light_active ? 'Matikan Lampu' : 'Nyalakan Lampu'}
+                </button>
                 <button onclick={toggleAlarm} class="py-2 rounded-xl font-bold text-xs {status?.instant_alarm ? 'bg-rose-500 text-white' : 'bg-white/10 hover:bg-white/15 text-slate-100'}">
                   {status?.instant_alarm ? 'Matikan Siaga' : 'Siaga Penuh'}
                 </button>
                 <button onclick={togglePrivacy} class="py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 {status?.privacy_mode ? 'bg-amber-500 text-slate-950' : 'bg-white/10 hover:bg-white/15 text-slate-100'}">
                   <EyeOff size={13} /> {status?.privacy_mode ? 'Matikan Privasi' : 'Mode Privasi'}
                 </button>
-                <button onclick={() => { try { window.AndroidBridge?.playAlarmSound?.(); toast('Sirine HP berbunyi!'); } catch { toast('Khusus APK Android'); } }} class="py-2 rounded-xl bg-white/10 hover:bg-rose-500/20 font-semibold text-xs flex items-center justify-center gap-1">
-                  <Volume2 size={13} /> Tes Sirine HP
-                </button>
-                <a href={mediaUrl('/api/report/daily.html')} target="_blank" rel="noopener" class="py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 font-semibold text-xs flex items-center justify-center gap-1">
-                  <FileText size={13} /> Laporan PDF
+                <a href={mediaUrl('/api/report/daily.html')} target="_blank" rel="noopener" class="col-span-2 py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 font-semibold text-xs flex items-center justify-center gap-1">
+                  <FileText size={13} /> Laporan Keamanan Harian (PDF)
                 </a>
               </div>
             </div>
@@ -1615,6 +1739,56 @@
             Backchannel 2-Arah: <b>{status?.audio?.stream?.has_backchannel ? 'Siap' : 'Standby'}</b>
           </div>
           <button onclick={saveAudioConfig} class="w-full py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-sm">Simpan Audio &amp; Interkom</button>
+        </section>
+
+        <!-- 2c. Sirine Darurat, Lampu CCTV & Mode Penglihatan Malam -->
+        <section class="rounded-2xl border border-rose-500/25 bg-slate-900/70 p-4 space-y-3">
+          <h2 class="font-bold text-sm flex items-center gap-2"><BellRing size={16} class="text-rose-400" /> Sirine Darurat, Lampu CCTV &amp; Mode Penglihatan Malam</h2>
+          <p class="text-xs text-slate-400">Sirine memakai audio khusus Anda dan akan <b>berbunyi terus-menerus</b> hingga dimatikan dari Aplikasi atau Telegram (<b>/stop</b>).</p>
+          <label class="flex items-center gap-2 text-xs">
+            <input type="checkbox" bind:checked={sirenAutoEnabled} /> Bunyikan Sirine Otomatis saat malam / terdeteksi maling &amp; bahaya (matikan untuk Manual Saja)
+          </label>
+          <label class="flex items-center gap-2 text-xs">
+            <input type="checkbox" bind:checked={sirenLightAuto} /> Nyalakan Lampu Sorot CCTV otomatis saat sirine berbunyi
+          </label>
+          <label class="flex items-center gap-2 text-xs">
+            <input type="checkbox" bind:checked={sirenPushCamera} /> Putar sirine juga ke speaker kamera CCTV (FFmpeg backchannel)
+          </label>
+          <div class="grid sm:grid-cols-2 gap-3 text-xs pt-1">
+            <div>
+              <label for="nv-m" class="block text-slate-400 mb-1">Mode Penglihatan Malam</label>
+              <select id="nv-m" bind:value={nightVisionMode} class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2">
+                <option value="auto">Otomatis (Sesuai Jam / Gelap)</option>
+                <option value="enhance">Enhanced Low-Light (Terang)</option>
+                <option value="ir">Infrared B/W (Malam Tajam)</option>
+                <option value="color">Full Color + Lampu Sorot</option>
+                <option value="off">Nonaktif (Normal Siang)</option>
+              </select>
+            </div>
+            <div>
+              <label for="nv-act" class="block text-slate-400 mb-1">Jika Terdeteksi Orang di Mode Malam</label>
+              <select id="nv-act" bind:value={nightPersonAction} class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2">
+                <option value="siaga">🚨 Langsung Mode Siaga &amp; Sirine</option>
+                <option value="normal">📌 Seperti Biasanya (Notif Normal)</option>
+              </select>
+            </div>
+            <div><label for="nv-st" class="block text-slate-400 mb-1">Mulai Mode Malam</label><input id="nv-st" type="time" bind:value={nightStart} class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2" /></div>
+            <div><label for="nv-en" class="block text-slate-400 mb-1">Selesai Mode Malam</label><input id="nv-en" type="time" bind:value={nightEnd} class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2" /></div>
+            <div class="sm:col-span-2">
+              <label for="cl-m" class="block text-slate-400 mb-1">Mode Lampu CCTV</label>
+              <select id="cl-m" bind:value={cameraLightMode} class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2">
+                <option value="auto">Otomatis (Mati saat standby, Menyala saat alarm)</option>
+                <option value="on">Selalu Menyala (Manual ON)</option>
+                <option value="off">Selalu Mati (Manual OFF)</option>
+              </select>
+            </div>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button onclick={saveSirenNightConfig} class="flex-1 py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-sm">Simpan Sirine &amp; Mode Malam</button>
+            <button onclick={() => { if (status?.siren_active || status?.siren?.active) stopActiveSiren(); else triggerManualSiren(); }} class="px-4 py-2 rounded-xl bg-rose-600/90 hover:bg-rose-500 text-white font-bold text-xs">
+              {status?.siren_active || status?.siren?.active ? '🛑 Matikan Sirine' : '🚨 Tes Sirine'}
+            </button>
+          </div>
         </section>
 
         <!-- 3. Pool DeepSeek 2 Key x 5 Model -->

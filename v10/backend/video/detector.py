@@ -43,6 +43,8 @@ class DetectorEngine:
         self.latest_jpg_ts: float = 0.0
         self.mjpeg_clients: int = 0
         self.fps = 0.0
+        self.frame_luma = 128.0
+        self.night_active = False
         self.online = False
         self.last_error = ""
         self._pre_frames: collections.deque = collections.deque(maxlen=60)
@@ -61,6 +63,35 @@ class DetectorEngine:
 
     def _is_night_hours(self) -> bool:
         return self._is_in_time_window(cfg.SUSPICIOUS_START, cfg.SUSPICIOUS_END)
+
+    def _is_night_vision_window(self) -> bool:
+        return self._is_in_time_window(cfg.NIGHT_START, cfg.NIGHT_END)
+
+    def is_night_vision_active(self) -> bool:
+        mode = cfg.NIGHT_VISION_MODE
+        if mode == "off":
+            return False
+        if mode in ("enhance", "ir", "color"):
+            return True
+        return self._is_night_vision_window() or (self.frame_luma < 68.0)
+
+    def _enhance_night_frame(self, frame):
+        try:
+            import cv2
+            mode = cfg.NIGHT_VISION_MODE
+            if mode == "off" or not self.night_active:
+                return frame
+            if self.frame_luma >= 95.0 and mode == "auto":
+                return frame
+            alpha = 1.45 if mode in ("ir", "enhance") else 1.35
+            beta = 26 if self.frame_luma < 60.0 else 16
+            out = cv2.convertScaleAbs(frame, alpha=alpha, beta=beta)
+            if mode == "ir":
+                gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
+                return cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+            return out
+        except Exception:
+            return frame
 
     def _is_quiet_hours(self) -> bool:
         return self._is_in_time_window(cfg.QUIET_START, cfg.QUIET_END)
@@ -133,6 +164,9 @@ class DetectorEngine:
             if self._is_night_hours():
                 suspicious = True
                 reasons.append("Jam Malam")
+            if self.is_night_vision_active() and cfg.NIGHT_PERSON_ACTION == "siaga":
+                suspicious = True
+                reasons.append("Orang di Mode Penglihatan Malam (Auto-Siaga)")
             if box_center_norm and self.point_in_danger_zone(box_center_norm[0], box_center_norm[1]):
                 suspicious = True
                 reasons.append("Masuk Zona Terlarang")
@@ -171,6 +205,21 @@ class DetectorEngine:
             camera_id=cfg.CAMERA_ID,
             plate_number=plate,
         )
+        # Picu sirine kontinu & lampu CCTV otomatis saat bahaya/maling terdeteksi di malam hari (atau siaga penuh)
+        in_danger_night = self._is_night_hours() or self.is_night_vision_active() or cfg.INSTANT_ALARM
+        if suspicious and cfg.SIREN_AUTO_ENABLED and in_danger_night and (
+            category == "person" or "Masuk Zona Terlarang" in reasons
+        ) and not (self.is_night_vision_active() and cfg.NIGHT_PERSON_ACTION == "normal" and not self._is_night_hours() and not cfg.INSTANT_ALARM):
+            try:
+                from ..services import siren as siren_svc
+                siren_svc.siren.trigger_alarm(
+                    reason=f"{label}: {', '.join(reasons) or 'Tanda Bahaya'}",
+                    by="auto_detector",
+                    mode="auto",
+                )
+            except Exception:
+                pass
+
         # Kirim notifikasi langsung (tidak pernah menunggu DeepSeek!); Hormati Jam Hening untuk non-mencurigakan
         quiet_skip = self._is_quiet_hours() and not suspicious
         if callable(self._notifier_fn) and not quiet_skip and (suspicious or category == "person"):
@@ -262,7 +311,14 @@ class DetectorEngine:
                 self._pre_frames.append(frame)
                 jpg_interval = 0.12 if self.mjpeg_clients > 0 else 0.45
                 if now - self.latest_jpg_ts >= jpg_interval:
-                    ok_live, enc_live = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                    try:
+                        gray_small = cv2.resize(frame, (64, 36))
+                        self.frame_luma = round(float(gray_small.mean()), 1)
+                    except Exception:
+                        pass
+                    self.night_active = self.is_night_vision_active()
+                    disp_frame = self._enhance_night_frame(frame)
+                    ok_live, enc_live = cv2.imencode(".jpg", disp_frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
                     if ok_live:
                         self.latest_jpg = enc_live.tobytes()
                         self.latest_jpg_ts = now

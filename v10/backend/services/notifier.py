@@ -301,6 +301,53 @@ def notify_app_sync_async(actor_email: str, action: str, detail: str = ""):
     ).start()
 
 
+def siren_stop_markup() -> dict:
+    return {
+        "inline_keyboard": [
+            [{"text": "🛑 MATIKAN SIRINE & LAMPU", "callback_data": "cb:siren_stop"}],
+            [
+                {"text": "📸 Live Foto", "callback_data": "cb:foto"},
+                {"text": "🎧 Dengar Jernih", "callback_data": "cb:dengar"},
+                {"text": "🏠 Menu", "callback_data": "cb:menu"},
+            ],
+        ]
+    }
+
+
+def send_siren_alarm_all(text: str, jpg_bytes: bytes = b"") -> dict:
+    """Kirim peringatan darurat sirine aktif ke Telegram (dengan tombol MATIKAN), Discord & WA."""
+    res = {"telegram": False, "discord": False, "whatsapp": False}
+    img = jpg_bytes or b""
+
+    def _tg():
+        if not (cfg.TELEGRAM_TOKEN and cfg.TELEGRAM_CHAT_ID):
+            return
+        kb = siren_stop_markup()
+        ok = bool(img) and send_telegram_photo(img, text, reply_markup=kb)
+        if not ok:
+            ok = send_telegram_text(text, reply_markup=kb)
+        res["telegram"] = ok
+
+    def _dc():
+        ok, _ = send_discord_message("🚨 ALARM SIRINE DARURAT AKTIF!", text, suspicious=True, jpg_bytes=img)
+        res["discord"] = ok
+
+    def _wa():
+        ok, _ = send_whatsapp_fonnte(text + "\n\nBalas /sirine off di Telegram atau buka aplikasi untuk mematikan sirine.", jpg_bytes=img)
+        res["whatsapp"] = ok
+
+    ts = [
+        threading.Thread(target=_tg, daemon=True),
+        threading.Thread(target=_dc, daemon=True),
+        threading.Thread(target=_wa, daemon=True),
+    ]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(timeout=18.0)
+    return res
+
+
 def send_patrol_photo_all(jpg_bytes: bytes | None, caption: str) -> dict:
     """Kirim foto + laporan patroli 30 menit ke Telegram, Discord, dan WhatsApp secara paralel."""
     res = {"telegram": False, "discord": False, "whatsapp": False, "details": {}}

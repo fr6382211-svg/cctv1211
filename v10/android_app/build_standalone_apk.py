@@ -38,8 +38,8 @@ KEYSTORE = pathlib.Path(r"C:\Users\ASUS\.gemini\antigravity\brain\fe8cb24e-5d41-
 MANIFEST_XML = """<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="id.cctvsatpam.v10"
-    android:versionCode="18"
-    android:versionName="13.0-Standalone">
+    android:versionCode="19"
+    android:versionName="14.0-Standalone">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -215,6 +215,8 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.IBinder;
 import java.io.BufferedReader;
@@ -225,8 +227,11 @@ import java.net.URL;
 public class AlertService extends Service {
     private static final String CH_FG = "cctv_v10_fg";
     private static final String CH_ALERT = "cctv_v10_alert";
+    public static final String ACTION_STOP_SIREN = "id.cctvsatpam.v10.STOP_SIREN";
     private volatile boolean running = false;
+    private volatile boolean localStoppedForSession = false;
     private String lastUid = "";
+    private MediaPlayer sirenPlayer;
 
     @Override
     public void onCreate() {
@@ -234,22 +239,28 @@ public class AlertService extends Service {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null) {
-                nm.createNotificationChannel(new NotificationChannel(CH_FG, "Layanan CCTV Satpam v10", NotificationManager.IMPORTANCE_LOW));
-                nm.createNotificationChannel(new NotificationChannel(CH_ALERT, "Peringatan Keamanan CCTV", NotificationManager.IMPORTANCE_HIGH));
+                nm.createNotificationChannel(new NotificationChannel(CH_FG, "Layanan CCTV Satpam", NotificationManager.IMPORTANCE_LOW));
+                nm.createNotificationChannel(new NotificationChannel(CH_ALERT, "Sirine & Peringatan Darurat", NotificationManager.IMPORTANCE_HIGH));
             }
         }
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_STOP_SIREN.equals(intent.getAction())) {
+            stopSirenLoop();
+            localStoppedForSession = true;
+            new Thread(this::postStopSirenToServer, "v14-stop-siren").start();
+            return START_STICKY;
+        }
         try {
             Notification.Builder b = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CH_FG)
                 : new Notification.Builder(this);
             PendingIntent pi = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
                 Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
-            Notification n = b.setContentTitle("CCTV Satpam v10 Aktif")
-                .setContentText("Pemantau langsung (LAN / Tunnel · Tanpa Vercel)")
+            Notification n = b.setContentTitle("CCTV Satpam v14 Aktif")
+                .setContentText("Pemantau langsung & Sirine Darurat siap")
                 .setSmallIcon(android.R.drawable.ic_menu_camera)
                 .setContentIntent(pi)
                 .build();
@@ -260,9 +271,61 @@ public class AlertService extends Service {
         }
         if (!running) {
             running = true;
-            new Thread(this::pollLoop, "v10-alert-poll").start();
+            new Thread(this::pollLoop, "v14-alert-poll").start();
         }
         return START_STICKY;
+    }
+
+    private void startSirenLoop() {
+        try {
+            if (sirenPlayer != null && sirenPlayer.isPlaying()) return;
+            stopSirenLoop();
+            sirenPlayer = MediaPlayer.create(this, R.raw.siren);
+            if (sirenPlayer != null) {
+                if (Build.VERSION.SDK_INT >= 21) {
+                    sirenPlayer.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build());
+                }
+                sirenPlayer.setLooping(true);
+                sirenPlayer.setVolume(1.0f, 1.0f);
+                sirenPlayer.start();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void stopSirenLoop() {
+        try {
+            if (sirenPlayer != null) {
+                if (sirenPlayer.isPlaying()) sirenPlayer.stop();
+                sirenPlayer.release();
+                sirenPlayer = null;
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void postStopSirenToServer() {
+        String tok = AppPrefs.getToken(this);
+        if (tok == null || tok.isEmpty()) return;
+        String base = AppPrefs.getActiveUrl(this);
+        if (!postEmpty(base + "/api/siren/stop", tok)) {
+            String alt = base.equals(AppPrefs.getLanUrl(this)) ? AppPrefs.getRemoteUrl(this) : AppPrefs.getLanUrl(this);
+            if (!alt.isEmpty()) postEmpty(alt + "/api/siren/stop", tok);
+        }
+    }
+
+    private boolean postEmpty(String fullUrl, String tok) {
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(fullUrl).openConnection();
+            c.setRequestMethod("POST");
+            c.setConnectTimeout(4000);
+            c.setReadTimeout(4000);
+            c.setRequestProperty("Authorization", "Bearer " + tok);
+            int code = c.getResponseCode();
+            c.disconnect();
+            return code >= 200 && code < 300;
+        } catch (Throwable ignored) { return false; }
     }
 
     private void pollLoop() {
@@ -271,10 +334,28 @@ public class AlertService extends Service {
                 String tok = AppPrefs.getToken(this);
                 if (tok != null && !tok.isEmpty()) {
                     String base = AppPrefs.getActiveUrl(this);
-                    String body = fetchEvents(base, tok);
+                    String stBody = fetchGet(base + "/api/siren/status", tok);
+                    if (stBody == null) {
+                        String alt = base.equals(AppPrefs.getLanUrl(this)) ? AppPrefs.getRemoteUrl(this) : AppPrefs.getLanUrl(this);
+                        if (!alt.isEmpty()) stBody = fetchGet(alt + "/api/siren/status", tok);
+                    }
+                    if (stBody != null) {
+                        boolean active = stBody.contains("\"siren_active\":true") || stBody.contains("\"active\":true");
+                        if (active) {
+                            if (!localStoppedForSession) {
+                                startSirenLoop();
+                                pushSirenAlert("🚨 ALARM SIRINE DARURAT!", "Tap MATIKAN SIRINE setelah aman.");
+                            }
+                        } else {
+                            localStoppedForSession = false;
+                            stopSirenLoop();
+                        }
+                    }
+
+                    String body = fetchGet(base + "/api/events?limit=1&suspicious_only=true", tok);
                     if (body == null) {
                         String alt = base.equals(AppPrefs.getLanUrl(this)) ? AppPrefs.getRemoteUrl(this) : AppPrefs.getLanUrl(this);
-                        if (!alt.isEmpty()) body = fetchEvents(alt, tok);
+                        if (!alt.isEmpty()) body = fetchGet(alt + "/api/events?limit=1&suspicious_only=true", tok);
                     }
                     if (body != null && body.contains("\"suspicious\":true")) {
                         int idx = body.indexOf("\"uid\":\"");
@@ -283,22 +364,21 @@ public class AlertService extends Service {
                             String uid = end > idx ? body.substring(idx + 7, end) : "";
                             if (!uid.isEmpty() && !uid.equals(lastUid)) {
                                 lastUid = uid;
-                                pushAlert("Aktivitas Mencurigakan Terdeteksi!", "Buka CCTV Satpam v10 untuk melihat live WebRTC.");
+                                pushAlert("Aktivitas Mencurigakan Terdeteksi!", "Buka CCTV Satpam v14 untuk memantau live & audio 2-arah.");
                             }
                         }
                     }
                 }
             } catch (Throwable ignored) {}
-            try { Thread.sleep(12000); } catch (InterruptedException ignored) { break; }
+            try { Thread.sleep(5000); } catch (InterruptedException ignored) { break; }
         }
     }
 
-    private String fetchEvents(String base, String tok) {
+    private String fetchGet(String fullUrl, String tok) {
         try {
-            URL u = new URL(base + "/api/events?limit=1&suspicious_only=true");
-            HttpURLConnection c = (HttpURLConnection) u.openConnection();
-            c.setConnectTimeout(4000);
-            c.setReadTimeout(4000);
+            HttpURLConnection c = (HttpURLConnection) new URL(fullUrl).openConnection();
+            c.setConnectTimeout(3500);
+            c.setReadTimeout(3500);
             c.setRequestProperty("Authorization", "Bearer " + tok);
             if (c.getResponseCode() == 200) {
                 try (BufferedReader br = new BufferedReader(new InputStreamReader(c.getInputStream()))) {
@@ -313,6 +393,24 @@ public class AlertService extends Service {
         return null;
     }
 
+    private void pushSirenAlert(String title, String text) {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        int flag = Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT : PendingIntent.FLAG_UPDATE_CURRENT;
+        PendingIntent openPi = PendingIntent.getActivity(this, 10, new Intent(this, MainActivity.class), flag);
+        Intent stopInt = new Intent(this, AlertService.class).setAction(ACTION_STOP_SIREN);
+        PendingIntent stopPi = PendingIntent.getService(this, 11, stopInt, flag);
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26
+            ? new Notification.Builder(this, CH_ALERT)
+            : new Notification.Builder(this);
+        b.setContentTitle(title).setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setOngoing(true)
+            .setContentIntent(openPi)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "MATIKAN SIRINE", stopPi);
+        nm.notify(203, b.build());
+    }
+
     private void pushAlert(String title, String text) {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm == null) return;
@@ -325,7 +423,7 @@ public class AlertService extends Service {
             .setSmallIcon(android.R.drawable.ic_dialog_alert).setAutoCancel(true).setContentIntent(pi).build());
     }
 
-    @Override public void onDestroy() { running = false; super.onDestroy(); }
+    @Override public void onDestroy() { running = false; stopSirenLoop(); super.onDestroy(); }
     @Override public IBinder onBind(Intent intent) { return null; }
 }
 """
@@ -339,6 +437,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.graphics.Insets;
+import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.os.Build;
@@ -364,6 +463,7 @@ public class MainActivity extends Activity {
     private static final int REQ_MIC_CODE = 1001;
     private WebView webView;
     private PermissionRequest pendingPermissionReq;
+    private MediaPlayer alarmPlayer;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -523,15 +623,43 @@ public class MainActivity extends Activity {
             }
         }
         @JavascriptInterface public void playAlarmSound() {
+            playAlarmLoop();
+        }
+        @JavascriptInterface public void playAlarmLoop() {
             runOnUiThread(() -> {
                 try {
-                    MediaPlayer mp = MediaPlayer.create(MainActivity.this, R.raw.siren);
-                    if (mp != null) {
-                        mp.setOnCompletionListener(MediaPlayer::release);
-                        mp.start();
+                    if (alarmPlayer != null && alarmPlayer.isPlaying()) return;
+                    stopAlarmInternal();
+                    alarmPlayer = MediaPlayer.create(MainActivity.this, R.raw.siren);
+                    if (alarmPlayer != null) {
+                        if (Build.VERSION.SDK_INT >= 21) {
+                            alarmPlayer.setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ALARM)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build());
+                        }
+                        alarmPlayer.setLooping(true);
+                        alarmPlayer.setVolume(1.0f, 1.0f);
+                        alarmPlayer.start();
                     }
                 } catch (Throwable ignored) {}
             });
+        }
+        @JavascriptInterface public void stopAlarmSound() {
+            runOnUiThread(() -> stopAlarmInternal());
+        }
+        @JavascriptInterface public boolean isAlarmPlaying() {
+            try { return alarmPlayer != null && alarmPlayer.isPlaying(); }
+            catch (Throwable ignored) { return false; }
+        }
+        private void stopAlarmInternal() {
+            try {
+                if (alarmPlayer != null) {
+                    if (alarmPlayer.isPlaying()) alarmPlayer.stop();
+                    alarmPlayer.release();
+                    alarmPlayer = null;
+                }
+            } catch (Throwable ignored) {}
         }
         @JavascriptInterface public boolean hasMicPermission() {
             if (Build.VERSION.SDK_INT < 23) return true;
@@ -544,7 +672,7 @@ public class MainActivity extends Activity {
             }
         }
         @JavascriptInterface public String getAppInfo() {
-            return "{\"version\":\"13.0-Standalone\",\"vercel\":false,\"standalone\":true}";
+            return "{\"version\":\"14.0-Standalone\",\"vercel\":false,\"standalone\":true}";
         }
     }
 }
@@ -627,7 +755,11 @@ def build():
         (res / "mipmap-xhdpi" / "ic_launcher.png").write_bytes(_make_png(96))
         (res / "mipmap-xxhdpi" / "ic_launcher.png").write_bytes(_make_png(144))
         (res / "mipmap-xxxhdpi" / "ic_launcher.png").write_bytes(_make_png(192))
-        _make_siren_wav(res / "raw" / "siren.wav")
+        custom_siren = V10_DIR / "backend" / "assets" / "siren_custom.mp3"
+        if custom_siren.is_file():
+            shutil.copy2(custom_siren, res / "raw" / "siren.mp3")
+        else:
+            _make_siren_wav(res / "raw" / "siren.wav")
         (assets / "app.html").write_text(standalone_html, encoding="utf-8")
         (tmp / "AndroidManifest.xml").write_text(MANIFEST_XML, encoding="utf-8")
 

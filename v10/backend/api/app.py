@@ -18,6 +18,7 @@ from ..services import auth as auth_svc
 from ..services import notifier as notifier_svc
 from ..services import ptz as ptz_svc
 from ..services import report as report_svc
+from ..services import siren as siren_svc
 from ..services import storage as storage_svc
 from ..services import tg_bot as tg_bot_svc
 from ..services import timelapse as timelapse_svc
@@ -121,6 +122,26 @@ class AlarmReq(BaseModel):
     enabled: bool
 
 
+class SirenTriggerReq(BaseModel):
+    reason: str = "Sirine dinyalakan manual"
+    turn_on_light: bool = True
+
+
+class CameraLightReq(BaseModel):
+    on: bool
+
+
+class SirenConfigReq(BaseModel):
+    auto_enabled: bool = True
+    light_auto: bool = True
+    push_camera: bool = True
+    night_vision_mode: str = "auto"
+    night_start: str = "18:00"
+    night_end: str = "06:00"
+    night_person_action: str = "siaga"
+    camera_light_mode: str = "auto"
+
+
 class CreateViewerReq(BaseModel):
     email: str
     password: str
@@ -166,17 +187,17 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "13.0",
-        "version_code": 18,
+        "version": "14.0",
+        "version_code": 19,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(apk.stat().st_size / 1024, 1) if apk.is_file() else 0,
         "highlights": [
-            "CCTV Satpam v13.0: Komunikasi Dua Arah (Interkom WebRTC + Push-to-Talk + Voice Note Telegram)",
-            "Audio Jernih Anti-Noise Ganda (FFmpeg afftdn + dynaudnorm di Server & Web Audio DSP di Aplikasi)",
-            "Dengar Suara Live Jernih (/api/audio/live.mp3) & Rekaman Bersih (/api/media/clean/*) + Telegram /dengar",
-            "Patroli Putar PTZ Otomatis Tiap 30 Menit (24 Jam) + Kirim Foto ke Telegram, Discord & WhatsApp",
-            "go2rtc 1-Koneksi EZVIZ + Direct Tunnel 4G Tanpa Vercel + Google Drive Cloud-First + DeepSeek 2×5",
+            "CCTV Satpam v14.0: Sirine Darurat Khusus Berbunyi Terus-Menerus Sampai Dimatikan Admin/User (App & Telegram)",
+            "Kontrol Lampu Sorot CCTV Otomatis (saat alarm malam) & Manual 1-Klik",
+            "Mode Penglihatan Malam (Auto / Enhance / IR / Full Color) + Aksi Orang Malam (Auto-Siaga / Biasa)",
+            "Komunikasi Dua Arah (WebRTC + PTT + Voice Note) & Audio Jernih Anti-Noise Ganda",
+            "Patroli Putar PTZ Otomatis Tiap 30 Menit + Kirim Foto ke Telegram, Discord & WhatsApp",
         ],
     }
 
@@ -427,6 +448,71 @@ def alarm_toggle_ep(req: AlarmReq, user: dict = Depends(require_admin)):
     return {"ok": True, "instant_alarm": cfg.INSTANT_ALARM}
 
 
+@app.get("/api/siren/status")
+def siren_status_ep(user: dict = Depends(require_auth)):
+    st = siren_svc.siren.status()
+    st["night_active"] = detector.night_active or detector.is_night_vision_active()
+    st["frame_luma"] = detector.frame_luma
+    return {"ok": True, **st}
+
+
+@app.get("/api/siren/sound.mp3")
+def siren_sound_ep():
+    p = siren_svc.siren.siren_file()
+    if not p.is_file():
+        raise HTTPException(404, "File audio sirine tidak ditemukan.")
+    return FileResponse(str(p), media_type="audio/mpeg", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.post("/api/siren/trigger")
+def siren_trigger_ep(req: SirenTriggerReq, user: dict = Depends(require_admin)):
+    res = siren_svc.siren.trigger_alarm(
+        reason=req.reason or "Sirine dinyalakan manual",
+        by=user["email"],
+        mode="manual",
+        turn_on_light=req.turn_on_light,
+    )
+    return res
+
+
+@app.post("/api/siren/stop")
+def siren_stop_ep(user: dict = Depends(require_auth)):
+    """User atau Admin dapat mematikan sirine darurat yang sedang berbunyi."""
+    return siren_svc.siren.stop_alarm(by=user["email"], turn_off_auto_light=True)
+
+
+@app.post("/api/camera/light")
+def camera_light_ep(req: CameraLightReq, user: dict = Depends(require_admin)):
+    res = siren_svc.siren.set_light(req.on, by=user["email"])
+    notifier_svc.notify_app_sync_async(user["email"], "Lampu CCTV", "💡 MENYALA" if req.on else "🌑 DIMATIKAN")
+    return res
+
+
+@app.post("/api/siren/config")
+def siren_config_ep(req: SirenConfigReq, user: dict = Depends(require_admin)):
+    nv = req.night_vision_mode if req.night_vision_mode in ("auto", "enhance", "ir", "color", "off") else "auto"
+    npa = req.night_person_action if req.night_person_action in ("siaga", "normal") else "siaga"
+    clm = req.camera_light_mode if req.camera_light_mode in ("auto", "on", "off") else "auto"
+    cfg.update_env({
+        "SIREN_AUTO_ENABLED": "1" if req.auto_enabled else "0",
+        "SIREN_LIGHT_AUTO": "1" if req.light_auto else "0",
+        "SIREN_PUSH_CAMERA": "1" if req.push_camera else "0",
+        "NIGHT_VISION_MODE": nv,
+        "NIGHT_START": (req.night_start or "18:00")[:5],
+        "NIGHT_END": (req.night_end or "06:00")[:5],
+        "NIGHT_PERSON_ACTION": npa,
+        "CAMERA_LIGHT_MODE": clm,
+    })
+    siren_svc.apply_camera_night_vision(nv)
+    if clm == "on":
+        siren_svc.siren.set_light(True, by=user["email"])
+    elif clm == "off":
+        siren_svc.siren.set_light(False, by=user["email"])
+    db.record_audit(user["email"], user["role"], "siren_config", f"auto={req.auto_enabled}, nv={nv}, action={npa}, light={clm}")
+    notifier_svc.notify_app_sync_async(user["email"], "Sirine & Mode Malam", f"Auto={req.auto_enabled}, Malam={nv}, Aksi={npa}, Lampu={clm}")
+    return {"ok": True, "siren": siren_svc.siren.status()}
+
+
 @app.post("/api/privacy")
 def privacy_toggle_ep(req: AlarmReq, user: dict = Depends(require_admin)):
     cfg.update_env({"PRIVACY_MODE": "1" if req.enabled else "0"})
@@ -603,6 +689,7 @@ def config_all_ep(user: dict = Depends(require_admin)):
         },
         "roles": auth_svc.list_roles(),
         "audio": audio_svc.get_audio_settings(),
+        "siren": siren_svc.siren.status(),
     }
 
 
@@ -734,7 +821,7 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(time.time() - _BOOT_TS))
     return {
-        "version": "13.0",
+        "version": "14.0",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",
@@ -767,6 +854,10 @@ def status_ep(user: dict = Depends(require_auth)):
             "stream": hub.stream_audio_info(),
             "recorder_denoised": recorder.audio_denoised,
         },
+        "siren": siren_svc.siren.status(),
+        "siren_active": siren_svc.siren.status()["active"],
+        "night_active": detector.night_active or detector.is_night_vision_active(),
+        "frame_luma": detector.frame_luma,
     }
 
 

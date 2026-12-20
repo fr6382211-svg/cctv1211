@@ -148,7 +148,15 @@ def insert_event(
                 VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                 (uid, ts, camera_id, label, category, int(suspicious), rs_json, photo_path, clip_path, plate_number, "pending"),
             )
-    return {"uid": uid, "ts": ts, "label": label, "suspicious": suspicious}
+    return {
+        "uid": uid,
+        "ts": ts,
+        "label": label,
+        "category": category,
+        "suspicious": suspicious,
+        "reasons": list(reasons or []),
+        "plate_number": plate_number,
+    }
 
 
 def update_event_ai(uid: str, summary: str, risk: str, provider: str, status: str = "done", db_path: pathlib.Path | None = None):

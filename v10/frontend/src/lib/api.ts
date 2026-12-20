@@ -20,6 +20,9 @@ declare global {
       clearAuthSession?: () => void;
       openServerSettings?: () => void;
       playAlarmSound?: () => void;
+      playAlarmLoop?: () => void;
+      stopAlarmSound?: () => void;
+      isAlarmPlaying?: () => boolean;
       enterPiP?: () => void;
       hasMicPermission?: () => boolean;
       requestMicPermission?: () => void;

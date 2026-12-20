@@ -28,10 +28,15 @@ from ..video.hub import hub
 from ..video.recorder import recorder
 from ..video.watchdog import watchdog
 from . import audio as audio_svc
+from . import siren as siren_svc
 from . import notifier, ptz, report, storage, timelapse, tunnel
 
 _BOT_COMMANDS = [
     {"command": "menu", "description": "Buka Panel Kontrol Interaktif (seperti Aplikasi)"},
+    {"command": "sirine", "description": "Sirine darurat: /sirine on|off|auto|manual"},
+    {"command": "stop", "description": "MATIKAN sirine & lampu darurat seketika"},
+    {"command": "lampu", "description": "Lampu CCTV: /lampu on|off|auto"},
+    {"command": "malam", "description": "Mode malam: /malam auto|ir|color|siaga|biasa"},
     {"command": "foto", "description": "Ambil foto live kamera sekarang"},
     {"command": "dengar", "description": "Rekam & dengar suara jernih CCTV 10 detik"},
     {"command": "audio", "description": "Atur filter anti-noise: /audio strong|voice|light|off"},
@@ -106,6 +111,17 @@ class TelegramBotService:
         return detector.latest_jpg or None
 
     def _menu_markup(self) -> dict:
+        s_st = siren_svc.siren.status()
+        siren_btn = (
+            {"text": "🛑 MATIKAN SIRINE!", "callback_data": "cb:siren_stop"}
+            if s_st["active"]
+            else {"text": "🚨 Bunyikan Sirine", "callback_data": "cb:siren_on"}
+        )
+        light_btn = (
+            {"text": "🌑 Lampu: OFF", "callback_data": "cb:light_off"}
+            if s_st["light_active"]
+            else {"text": "💡 Lampu: ON", "callback_data": "cb:light_on"}
+        )
         alarm_lbl = "🔔 Alarm: ON" if cfg.INSTANT_ALARM else "🔔 Alarm: OFF"
         priv_lbl = "🙈 Privasi: ON" if cfg.PRIVACY_MODE else "👁️ Privasi: OFF"
         tun_url = tunnel.tunnel.get_url()
@@ -116,6 +132,7 @@ class TelegramBotService:
         )
         return {
             "inline_keyboard": [
+                [siren_btn, light_btn],
                 [{"text": "📸 Live Foto", "callback_data": "cb:foto"}, {"text": "🎧 Dengar Jernih", "callback_data": "cb:dengar"}],
                 [{"text": "🎬 Klip Terakhir", "callback_data": "cb:klip"}, {"text": "🕹️ Kontrol PTZ", "callback_data": "cb:ptz"}],
                 [{"text": "🚨 Kejadian & Analitik", "callback_data": "cb:events"}, {"text": "☁️ Drive & Timelapse", "callback_data": "cb:drive"}],
@@ -153,10 +170,12 @@ class TelegramBotService:
         }
 
     def _settings_markup(self) -> dict:
-        pat_lbl = "🔄 Patroli Malam: ON" if cfg.PTZ_PATROL_ENABLED else "🔄 Patroli Malam: OFF"
+        pat_lbl = "🔄 Patroli: ON" if cfg.PTZ_PATROL_ENABLED else "🔄 Patroli: OFF"
+        nv_lbl = f"🌙 Malam: {cfg.NIGHT_VISION_MODE.upper()} ({cfg.NIGHT_PERSON_ACTION})"
         return {
             "inline_keyboard": [
                 [{"text": "🔔 Toggle Alarm", "callback_data": "cb:toggle_alarm"}, {"text": "🙈 Toggle Privasi", "callback_data": "cb:toggle_privasi"}],
+                [{"text": "🚨 Toggle Sirine Auto", "callback_data": "cb:toggle_siren_auto"}, {"text": nv_lbl, "callback_data": "cb:toggle_night_action"}],
                 [{"text": pat_lbl, "callback_data": "cb:toggle_patrol"}, {"text": "🔍 Cari Kamera Wi-Fi", "callback_data": "cb:heal"}],
                 [{"text": "🧪 Tes 2 Key DeepSeek", "callback_data": "cb:ai_test"}, {"text": "📜 Kirim Audit CSV", "callback_data": "cb:audit"}],
                 [{"text": "⬅️ Menu Utama", "callback_data": "cb:menu"}],
@@ -588,6 +607,68 @@ class TelegramBotService:
             _send_doc(db.export_audit_csv(limit=500), "cctv_audit.csv", "📜 Ekspor Log Audit Keamanan (CSV)")
             return msg
 
+        if cmd in ("/sirine", "/siren", "/stop", "/matikan"):
+            if cmd in ("/stop", "/matikan") or arg in ("off", "0", "mati", "stop", "berhenti"):
+                siren_svc.siren.stop_alarm(by="telegram", turn_off_auto_light=True)
+                msg = "✅ Sirine darurat & lampu otomatis telah DIMATIKAN."
+            elif arg in ("on", "1", "aktif", "nyala", "bunyi"):
+                siren_svc.siren.trigger_alarm(reason="Dibunyikan manual lewat Telegram", by="telegram", mode="manual", turn_on_light=True)
+                msg = "🚨🚨 Sirine darurat DIBUNYIKAN TERUS-MENERUS & lampu CCTV dinyalakan!\nKetik `/stop` atau tekan tombol di bawah untuk mematikan."
+            elif arg == "auto":
+                cfg.update_env({"SIREN_AUTO_ENABLED": "1"})
+                msg = "🚨 Sirine Otomatis Malam/Bahaya: **AKTIF** (berbunyi terus sampai Anda hentikan)."
+            elif arg == "manual":
+                cfg.update_env({"SIREN_AUTO_ENABLED": "0"})
+                msg = "🕹️ Sirine diubah ke mode **Manual Saja** (tidak bunyi otomatis)."
+            else:
+                st = siren_svc.siren.status()
+                msg = (
+                    f"🚨 Status Sirine Darurat\n"
+                    f"• Kondisi: {'🔴 BERBUNYI (' + st['reason'] + ')' if st['active'] else '🟢 Standby'}\n"
+                    f"• Mode: {'Otomatis Malam/Bahaya' if st['auto_enabled'] else 'Manual Saja'}\n"
+                    f"• Lampu CCTV: {'💡 MENYALA' if st['light_active'] else 'Standby'}\n"
+                    "Perintah: `/sirine on`, `/sirine off` (`/stop`), `/sirine auto`, `/sirine manual`."
+                )
+            _send_txt(msg, notifier.siren_stop_markup() if siren_svc.siren.status()["active"] else self._menu_markup())
+            return msg
+
+        if cmd in ("/lampu", "/light"):
+            if arg in ("on", "1", "nyala", "aktif"):
+                r_l = siren_svc.siren.set_light(True, by="telegram")
+                msg = f"💡 Lampu CCTV: {r_l['message']}"
+            elif arg in ("off", "0", "mati"):
+                r_l = siren_svc.siren.set_light(False, by="telegram")
+                msg = f"🌑 Lampu CCTV: {r_l['message']}"
+            elif arg == "auto":
+                cfg.update_env({"CAMERA_LIGHT_MODE": "auto", "SIREN_LIGHT_AUTO": "1"})
+                msg = "💡 Lampu CCTV disetel ke mode **AUTO** (menyala saat sirine/bahaya malam)."
+            else:
+                st = siren_svc.siren.status()
+                msg = f"💡 Status Lampu CCTV: {'MENYALA' if st['light_active'] else 'OFF'} (mode: {cfg.CAMERA_LIGHT_MODE}). Gunakan `/lampu on|off|auto`."
+            _send_txt(msg, self._menu_markup())
+            return msg
+
+        if cmd in ("/malam", "/night"):
+            if arg in ("auto", "enhance", "ir", "color", "off"):
+                cfg.update_env({"NIGHT_VISION_MODE": arg})
+                _, nmsg = siren_svc.apply_camera_night_vision(arg)
+                msg = f"🌙 Mode Penglihatan Malam disetel ke **{arg.upper()}**.\n{nmsg}"
+            elif arg in ("siaga", "alert"):
+                cfg.update_env({"NIGHT_PERSON_ACTION": "siaga"})
+                msg = "🚨 Aksi saat orang terdeteksi di mode malam: **LANGSUNG MODE SIAGA & SIRINE**."
+            elif arg in ("biasa", "normal"):
+                cfg.update_env({"NIGHT_PERSON_ACTION": "normal"})
+                msg = "📌 Aksi saat orang terdeteksi di mode malam: **NORMAL** (notifikasi biasa tanpa sirine otomatis)."
+            else:
+                msg = (
+                    f"🌙 Mode Penglihatan Malam\n"
+                    f"• Filter: **{cfg.NIGHT_VISION_MODE.upper()}** ({cfg.NIGHT_START}–{cfg.NIGHT_END})\n"
+                    f"• Orang terdeteksi malam: **{cfg.NIGHT_PERSON_ACTION.upper()}**\n"
+                    "Ubah: `/malam auto|enhance|ir|color|off` atau `/malam siaga|biasa`."
+                )
+            _send_txt(msg, self._settings_markup())
+            return msg
+
         if cmd == "/dengar":
             sec = int(arg) if arg.isdigit() else 10
             sec = max(3, min(30, sec))
@@ -682,6 +763,10 @@ class TelegramBotService:
         }
         simple_map = {
             "cb:menu": ("/menu", True),
+            "cb:siren_on": ("/sirine on", False),
+            "cb:siren_stop": ("/sirine off", False),
+            "cb:light_on": ("/lampu on", True),
+            "cb:light_off": ("/lampu off", True),
             "cb:foto": ("/foto", False),
             "cb:dengar": ("/dengar 10", False),
             "cb:klip": ("/klip", False),
@@ -744,6 +829,12 @@ class TelegramBotService:
 
         if data == "cb:toggle_patrol":
             return self.handle_command("/patroli off" if cfg.PTZ_PATROL_ENABLED else "/patroli on", prefer_edit=True, **kw)
+
+        if data == "cb:toggle_siren_auto":
+            return self.handle_command("/sirine manual" if cfg.SIREN_AUTO_ENABLED else "/sirine auto", prefer_edit=True, **kw)
+
+        if data == "cb:toggle_night_action":
+            return self.handle_command("/malam biasa" if cfg.NIGHT_PERSON_ACTION == "siaga" else "/malam siaga", prefer_edit=True, **kw)
 
         if data == "cb:cleanup":
             res = storage.cleanup_drive_quota(force=True)
