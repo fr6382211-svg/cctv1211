@@ -252,7 +252,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "14.1" and ver["version_code"] == 19, ver
+    assert ver["version"] == "14.2" and ver["version_code"] == 19, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -622,6 +622,72 @@ def test_v14_0_siren_light_and_night_vision():
     print("[OK] v14.0 Sirine MP3 Kontinu, Lampu CCTV Auto/Manual, Mode Malam (Siaga/Biasa) & Telegram /sirine /stop /lampu /malam lulus")
 
 
+def test_v14_2_ezviz_cloud():
+    from v10.backend.services import ezviz_cloud as ez_svc
+    from v10.backend.services import siren as siren_svc
+
+    # 1) Region normalization for Indonesia / Asia / EU / US / custom
+    assert ez_svc.normalize_region("id") == "apiisgp.ezvizlife.com"
+    assert ez_svc.normalize_region("asia") == "apiisgp.ezvizlife.com"
+    assert ez_svc.normalize_region("eu") == "apiieu.ezvizlife.com"
+    assert ez_svc.normalize_region("us") == "apiius.ezvizlife.com"
+    assert ez_svc.normalize_region("https://apiisgp.ezvizlife.com/") == "apiisgp.ezvizlife.com"
+
+    # 2) Safe status masking (never leaks password)
+    old_env = (cfg.EZVIZ_ENABLED, cfg.EZVIZ_ACCOUNT, cfg.EZVIZ_PASSWORD, cfg.EZVIZ_REGION, cfg.EZVIZ_SERIAL)
+    old_upd = cfg.update_env
+    old_set_light = ez_svc.ezviz_cloud.set_light
+    old_set_alarm = ez_svc.ezviz_cloud.set_alarm_sound
+    old_test = ez_svc.ezviz_cloud.test_connection
+    cfg.update_env = lambda u: [
+        setattr(cfg, k, (v == "1") if k == "EZVIZ_ENABLED" else v)
+        for k, v in u.items() if hasattr(cfg, k)
+    ]
+    try:
+        cfg.EZVIZ_ENABLED = True
+        cfg.EZVIZ_ACCOUNT = "rahasia@gmail.com"
+        cfg.EZVIZ_PASSWORD = "SuperSecretPassword123!"
+        cfg.EZVIZ_REGION = "id"
+        st = api_mod.ezviz_status_ep(user={"email": "cctv@fathur.id", "role": "admin"})
+        assert st["ok"] and st["configured"] is True and st["has_password"] is True
+        assert "SuperSecretPassword123!" not in str(st)
+        assert st["region"] == "apiisgp.ezvizlife.com"
+
+        # 3) siren.set_camera_light prefers EZVIZ Cloud when configured
+        calls = []
+        ez_svc.ezviz_cloud.set_light = lambda on, serial="": (calls.append(("light", on)), (True, f"Cloud light={on}"))[1]
+        ez_svc.ezviz_cloud.set_alarm_sound = lambda on, serial="": (calls.append(("siren", on)), (True, f"Cloud siren={on}"))[1]
+        ez_svc.ezviz_cloud.test_connection = lambda mfa_code="": {"ok": True, "mfa_required": False, "message": "OK (1 kamera)", "devices": [{"serial": "ABC123", "name": "Depan", "model": "H8c", "online": True}]}
+
+        ok_l, msg_l = siren_svc.set_camera_light(True)
+        assert ok_l is True and "Cloud light=True" in msg_l
+        assert ("light", True) in calls
+
+        # 4) Telegram /ezviz commands
+        msgs = []
+        tg_svc.tg_bot.handle_command("/ezviz status", send_text_fn=msgs.append)
+        assert "EZVIZ Cloud" in msgs[-1] and "SuperSecretPassword123!" not in msgs[-1]
+        tg_svc.tg_bot.handle_command("/ezviz test", send_text_fn=msgs.append)
+        assert "ABC123" in msgs[-1]
+        tg_svc.tg_bot.handle_command("/ezviz lampu on", send_text_fn=msgs.append)
+        assert "Cloud light=True" in msgs[-1]
+        tg_svc.tg_bot.handle_command("/ezviz sirine on", send_text_fn=msgs.append)
+        assert "Cloud siren=True" in msgs[-1] and ("siren", True) in calls
+        tg_svc.tg_bot.handle_command("/ezviz otp 123456", send_text_fn=msgs.append)
+        assert "OTP EZVIZ" in msgs[-1]
+
+        # 5) Auto-install pyezvizapi present in switch_to_v10.bat
+        bat_txt = (ROOT / "v10" / "scripts" / "switch_to_v10.bat").read_text(encoding="utf-8")
+        assert "pyezvizapi" in bat_txt
+    finally:
+        (cfg.EZVIZ_ENABLED, cfg.EZVIZ_ACCOUNT, cfg.EZVIZ_PASSWORD, cfg.EZVIZ_REGION, cfg.EZVIZ_SERIAL) = old_env
+        cfg.update_env = old_upd
+        ez_svc.ezviz_cloud.set_light = old_set_light
+        ez_svc.ezviz_cloud.set_alarm_sound = old_set_alarm
+        ez_svc.ezviz_cloud.test_connection = old_test
+    print("[OK] v14.2 EZVIZ Cloud API (pyezvizapi) untuk lampu fisik, sirine bawaan, OTP & Telegram /ezviz lulus")
+
+
 if __name__ == "__main__":
     test_ast_all_v10_python()
     test_unified_sqlite_and_ai_worker()
@@ -637,5 +703,6 @@ if __name__ == "__main__":
     test_v12_5_ptz_30m_photo_3channels()
     test_v13_0_audio_intercom_and_denoise()
     test_v14_0_siren_light_and_night_vision()
+    test_v14_2_ezviz_cloud()
     test_live_deepseek_2_keys()
-    print("\nALL V14 BACKEND VERIFICATION CHECKS PASSED!")
+    print("\nALL V14.2 BACKEND VERIFICATION CHECKS PASSED!")

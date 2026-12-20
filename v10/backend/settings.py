@@ -246,6 +246,13 @@ class Settings:
         if self.CAMERA_LIGHT_MODE not in ("auto", "on", "off"):
             self.CAMERA_LIGHT_MODE = "auto"
 
+        # EZVIZ Cloud API (pyezvizapi) untuk kontrol lampu sorot & sirine bawaan kamera (v14.2)
+        self.EZVIZ_ENABLED = _b("EZVIZ_ENABLED", True)
+        self.EZVIZ_ACCOUNT = os.getenv("EZVIZ_ACCOUNT", "").strip()
+        self.EZVIZ_PASSWORD = os.getenv("EZVIZ_PASSWORD", "").strip()
+        self.EZVIZ_REGION = os.getenv("EZVIZ_REGION", "apiisgp.ezvizlife.com").strip() or "apiisgp.ezvizlife.com"
+        self.EZVIZ_SERIAL = os.getenv("EZVIZ_SERIAL", "").strip().upper()
+
         # Notifications
         self.TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
         self.TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()

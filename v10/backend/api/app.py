@@ -15,6 +15,7 @@ from .. import db
 from ..ai import deepseek_pool
 from ..services import audio as audio_svc
 from ..services import auth as auth_svc
+from ..services import ezviz_cloud as ezviz_svc
 from ..services import notifier as notifier_svc
 from ..services import ptz as ptz_svc
 from ..services import report as report_svc
@@ -142,6 +143,18 @@ class SirenConfigReq(BaseModel):
     camera_light_mode: str = "auto"
 
 
+class EzvizConfigReq(BaseModel):
+    enabled: bool = True
+    account: str = ""
+    password: str = ""
+    region: str = "apiisgp.ezvizlife.com"
+    serial: str = ""
+
+
+class EzvizOtpReq(BaseModel):
+    code: str
+
+
 class CreateViewerReq(BaseModel):
     email: str
     password: str
@@ -187,16 +200,16 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "14.1",
+        "version": "14.2",
         "version_code": 19,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(apk.stat().st_size / 1024, 1) if apk.is_file() else 0,
         "highlights": [
-            "CCTV Satpam v14.0: Sirine Darurat Khusus Berbunyi Terus-Menerus Sampai Dimatikan Admin/User (App & Telegram)",
-            "Kontrol Lampu Sorot CCTV Otomatis (saat alarm malam) & Manual 1-Klik",
+            "CCTV Satpam v14.2: Integrasi EZVIZ Cloud API (pyezvizapi) untuk Kontrol Lampu Sorot & Sirine Bawaan Kamera Fisik",
+            "Perbaikan Backchannel Speaker Kamera EZVIZ (go2rtc PCMU/8000) untuk Sirine & Komunikasi 2-Arah",
+            "Sirine Darurat Khusus Berbunyi Terus-Menerus Sampai Dimatikan Admin/User (App & Telegram)",
             "Mode Penglihatan Malam (Auto / Enhance / IR / Full Color) + Aksi Orang Malam (Auto-Siaga / Biasa)",
-            "Komunikasi Dua Arah (WebRTC + PTT + Voice Note) & Audio Jernih Anti-Noise Ganda",
             "Patroli Putar PTZ Otomatis Tiap 30 Menit + Kirim Foto ke Telegram, Discord & WhatsApp",
         ],
     }
@@ -484,7 +497,46 @@ def siren_stop_ep(user: dict = Depends(require_auth)):
 @app.post("/api/camera/light")
 def camera_light_ep(req: CameraLightReq, user: dict = Depends(require_admin)):
     res = siren_svc.siren.set_light(req.on, by=user["email"])
-    notifier_svc.notify_app_sync_async(user["email"], "Lampu CCTV", "💡 MENYALA" if req.on else "🌑 DIMATIKAN")
+    notifier_svc.notify_app_sync_async(user["email"], "Lampu CCTV", "💡 MENYALA" if res.get("light_active") else f"Status: {res.get('message')}")
+    return res
+
+
+@app.get("/api/ezviz/status")
+def ezviz_status_ep(user: dict = Depends(require_auth)):
+    return {"ok": True, **ezviz_svc.ezviz_cloud.status()}
+
+
+@app.post("/api/ezviz/config")
+def ezviz_config_ep(req: EzvizConfigReq, user: dict = Depends(require_admin)):
+    updates = {
+        "EZVIZ_ENABLED": "1" if req.enabled else "0",
+        "EZVIZ_REGION": ezviz_svc.normalize_region(req.region),
+        "EZVIZ_SERIAL": req.serial.strip().upper(),
+    }
+    if req.account.strip():
+        updates["EZVIZ_ACCOUNT"] = req.account.strip()
+    if req.password.strip():
+        updates["EZVIZ_PASSWORD"] = req.password.strip()
+    cfg.update_env(updates)
+    ezviz_svc.ezviz_cloud.clear_session(delete_token=bool(req.account.strip() or req.password.strip()))
+    db.record_audit(user["email"], user["role"], "ezviz_config", f"enabled={req.enabled}, region={updates['EZVIZ_REGION']}")
+    return {"ok": True, "ezviz": ezviz_svc.ezviz_cloud.status()}
+
+
+@app.post("/api/ezviz/test")
+def ezviz_test_ep(user: dict = Depends(require_admin)):
+    res = ezviz_svc.ezviz_cloud.test_connection()
+    db.record_audit(user["email"], user["role"], "ezviz_test", f"ok={res.get('ok')}")
+    return res
+
+
+@app.post("/api/ezviz/otp")
+def ezviz_otp_ep(req: EzvizOtpReq, user: dict = Depends(require_admin)):
+    code = req.code.strip()
+    if not code:
+        raise HTTPException(400, "Kode OTP kosong.")
+    res = ezviz_svc.ezviz_cloud.test_connection(mfa_code=code)
+    db.record_audit(user["email"], user["role"], "ezviz_otp", f"ok={res.get('ok')}")
     return res
 
 
@@ -690,6 +742,7 @@ def config_all_ep(user: dict = Depends(require_admin)):
         "roles": auth_svc.list_roles(),
         "audio": audio_svc.get_audio_settings(),
         "siren": siren_svc.siren.status(),
+        "ezviz": ezviz_svc.ezviz_cloud.status(),
     }
 
 
@@ -821,7 +874,7 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(time.time() - _BOOT_TS))
     return {
-        "version": "14.1",
+        "version": "14.2",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",
@@ -856,6 +909,7 @@ def status_ep(user: dict = Depends(require_auth)):
         },
         "siren": siren_svc.siren.status(),
         "siren_active": siren_svc.siren.status()["active"],
+        "ezviz": ezviz_svc.ezviz_cloud.status(),
         "night_active": detector.night_active or detector.is_night_vision_active(),
         "frame_luma": detector.frame_luma,
     }

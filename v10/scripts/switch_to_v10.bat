@@ -29,6 +29,12 @@ netsh advfirewall firewall show rule name="CCTV Satpam API" >nul 2>&1 || netsh a
 netsh advfirewall firewall show rule name="CCTV Satpam WebRTC TCP" >nul 2>&1 || netsh advfirewall firewall add rule name="CCTV Satpam WebRTC TCP" dir=in action=allow protocol=TCP localport=8555 >nul 2>&1
 netsh advfirewall firewall show rule name="CCTV Satpam WebRTC UDP" >nul 2>&1 || netsh advfirewall firewall add rule name="CCTV Satpam WebRTC UDP" dir=in action=allow protocol=UDP localport=8555 >nul 2>&1
 
+echo [1c] Memeriksa library EZVIZ Cloud (pyezvizapi)...
+"venv\Scripts\python.exe" -c "import pyezvizapi" >nul 2>&1 || (
+    echo       Memasang pyezvizapi otomatis untuk kontrol lampu/sirine EZVIZ Cloud...
+    "venv\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check pyezvizapi >nul 2>&1
+)
+
 echo [2/3] Menyalakan CCTV Satpam v12 (go2rtc 1-koneksi + API + Svelte 5)...
 start "CCTV Satpam v10" /min cmd /c "%~dp0run_v10.bat"
 

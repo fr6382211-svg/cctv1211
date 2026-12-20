@@ -59,11 +59,20 @@ def _http_digest_put(url: str, xml_body: str, user: str, password: str, timeout:
 
 
 def set_camera_light(on: bool, rtsp_url: str = "") -> tuple[bool, str]:
-    """Nyalakan/matikan lampu sorot (Supplement/White Light) di kamera EZVIZ/Hikvision via ISAPI."""
+    """Nyalakan/matikan lampu sorot kamera EZVIZ: prioritas EZVIZ Cloud API (pyezvizapi), lalu fallback ISAPI lokal."""
+    from .ezviz_cloud import ezviz_cloud
+
+    cloud_err = ""
+    if ezviz_cloud.is_configured():
+        ok_c, msg_c = ezviz_cloud.set_light(on)
+        if ok_c:
+            return True, msg_c
+        cloud_err = msg_c
+
     src = (rtsp_url or cfg.RTSP_URL or "").strip()
     info = parse_rtsp(src)
     if not info["valid"]:
-        return False, "RTSP kamera belum diatur."
+        return False, cloud_err or "RTSP kamera belum diatur."
     host, user, pwd = info["host"], info["user"], info["password"]
     payloads = [
         (
@@ -92,13 +101,22 @@ def set_camera_light(on: bool, rtsp_url: str = "") -> tuple[bool, str]:
                 saw_10054 = True
                 break
             last_err = f"port {port}: {msg}"
+    if cloud_err:
+        return False, cloud_err
     if saw_10054:
-        return False, "Port 8000 kamera adalah SDK biner EZVIZ (bukan HTTP ISAPI), sehingga lampu fisik hanya bisa dikontrol lewat aplikasi EZVIZ/Cloud API."
+        return False, "Port 8000 adalah SDK biner EZVIZ (bukan HTTP ISAPI). Isi akun EZVIZ Cloud (/ezviz set <email> <password>) untuk menyalakan lampu fisik!"
     return False, f"Lampu CCTV lokal tidak merespons ({last_err})"
 
 
 def apply_camera_night_vision(mode: str, rtsp_url: str = "") -> tuple[bool, str]:
-    """Atur filter IR / penglihatan malam di kamera fisik via ISAPI (bila tersedia)."""
+    """Atur filter IR / penglihatan malam di kamera fisik via EZVIZ Cloud (prioritas) atau ISAPI lokal."""
+    from .ezviz_cloud import ezviz_cloud
+
+    if ezviz_cloud.is_configured():
+        ok_c, msg_c = ezviz_cloud.set_night_vision(mode)
+        if ok_c:
+            return True, msg_c
+
     src = (rtsp_url or cfg.RTSP_URL or "").strip()
     info = parse_rtsp(src)
     if not info["valid"]:
@@ -137,6 +155,8 @@ class SirenService:
             "light_last_msg": "Standby",
             "cam_siren_active": False,
             "cam_siren_msg": "Standby",
+            "ezviz_siren_active": False,
+            "ezviz_siren_msg": "",
             "repeat_count": 0,
         }
 
@@ -262,6 +282,16 @@ class SirenService:
                 self._state["light_last_msg"] = lmsg
 
         try:
+            from .ezviz_cloud import ezviz_cloud
+            if not IS_VERCEL and ezviz_cloud.is_configured() and self._state.get("ezviz_siren_active"):
+                ezviz_cloud.set_alarm_sound(False)
+            with self._lock:
+                self._state["ezviz_siren_active"] = False
+                self._state["ezviz_siren_msg"] = ""
+        except Exception:
+            pass
+
+        try:
             db.record_audit(by, "admin", "siren_off", f"Sirine dimatikan oleh {by}")
         except Exception:
             pass
@@ -308,6 +338,19 @@ class SirenService:
             self._state["cam_siren_msg"] = f"Diputar ke speaker kamera ({label}): {msg}" if ok else f"Gagal ke speaker kamera: {msg}"
         return ok, msg
 
+    def _trigger_ezviz_cloud_siren(self) -> tuple[bool, str]:
+        try:
+            from .ezviz_cloud import ezviz_cloud
+            if not ezviz_cloud.is_configured():
+                return False, ""
+            ok, msg = ezviz_cloud.set_alarm_sound(True)
+            with self._lock:
+                self._state["ezviz_siren_active"] = bool(ok)
+                self._state["ezviz_siren_msg"] = msg
+            return ok, msg
+        except Exception as e:
+            return False, str(e)[:120]
+
     def _notify_alarm_async(self, is_repeat: bool = False):
         def _send():
             try:
@@ -322,6 +365,7 @@ class SirenService:
                     f"• Mode: {st['mode'].upper()} | Dipicu: {st['triggered_by']}\n"
                     f"• Waktu Mulai: {st['started_at']}\n"
                     f"• Speaker CCTV: {st.get('cam_siren_msg') or 'Memproses...'}\n"
+                    f"• Sirine EZVIZ Cloud: {st.get('ezviz_siren_msg') or '-'}\n"
                     f"• Lampu CCTV: {'💡 MENYALA' if st['light_active'] else st.get('light_last_msg', 'Standby')}\n\n"
                     "Sirine akan TERUS BERBUNYI sampai Anda menekannya mati!"
                 )
@@ -348,6 +392,7 @@ class SirenService:
     def _alarm_loop(self):
         last_notify = time.time()
         last_cam_push = 0.0
+        self._trigger_ezviz_cloud_siren()
         while not self._stop_evt.is_set():
             with self._lock:
                 if not self._state["active"]:

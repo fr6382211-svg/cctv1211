@@ -28,6 +28,7 @@ from ..video.hub import hub
 from ..video.recorder import recorder
 from ..video.watchdog import watchdog
 from . import audio as audio_svc
+from . import ezviz_cloud as ezviz_svc
 from . import siren as siren_svc
 from . import notifier, ptz, report, storage, timelapse, tunnel
 
@@ -36,6 +37,7 @@ _BOT_COMMANDS = [
     {"command": "sirine", "description": "Sirine darurat: /sirine on|off|auto|manual"},
     {"command": "stop", "description": "MATIKAN sirine & lampu darurat seketika"},
     {"command": "lampu", "description": "Lampu CCTV: /lampu on|off|auto"},
+    {"command": "ezviz", "description": "EZVIZ Cloud (lampu & sirine): /ezviz status|set|test|otp"},
     {"command": "malam", "description": "Mode malam: /malam auto|ir|color|siaga|biasa"},
     {"command": "foto", "description": "Ambil foto live kamera sekarang"},
     {"command": "dengar", "description": "Rekam & dengar suara jernih CCTV 10 detik"},
@@ -645,6 +647,60 @@ class TelegramBotService:
             else:
                 st = siren_svc.siren.status()
                 msg = f"💡 Status Lampu CCTV: {'MENYALA' if st['light_active'] else 'OFF'} (mode: {cfg.CAMERA_LIGHT_MODE}). Gunakan `/lampu on|off|auto`."
+            _send_txt(msg, self._menu_markup())
+            return msg
+
+        if cmd == "/ezviz":
+            parts = arg_rest.split()
+            sub = parts[0].lower() if parts else "status"
+            if sub == "set" and len(parts) >= 3:
+                acc = parts[1].strip()
+                pwd = parts[2].strip()
+                reg = ezviz_svc.normalize_region(parts[3] if len(parts) >= 4 else "apiisgp.ezvizlife.com")
+                cfg.update_env({
+                    "EZVIZ_ENABLED": "1",
+                    "EZVIZ_ACCOUNT": acc,
+                    "EZVIZ_PASSWORD": pwd,
+                    "EZVIZ_REGION": reg,
+                })
+                ezviz_svc.ezviz_cloud.clear_session(delete_token=True)
+                res = ezviz_svc.ezviz_cloud.test_connection()
+                msg = (
+                    f"☁️ Akun EZVIZ Cloud disimpan (`{acc[:3]}***`, region `{reg}`).\n"
+                    f"• Status uji login: {'✅ ' if res.get('ok') else '⚠️ '}{res.get('message')}"
+                )
+                if res.get("mfa_required"):
+                    msg += "\n\nKirim kode OTP dari SMS/Email EZVIZ dengan: `/ezviz otp <kode>`"
+            elif sub == "otp" and len(parts) >= 2:
+                res = ezviz_svc.ezviz_cloud.test_connection(mfa_code=parts[1].strip())
+                msg = f"🔐 Verifikasi OTP EZVIZ: {'✅ ' if res.get('ok') else '⚠️ '}{res.get('message')}"
+            elif sub == "test":
+                res = ezviz_svc.ezviz_cloud.test_connection()
+                devs = "\n".join(f"  - {d['name']} (`{d['serial']}`) {'🟢' if d['online'] else '🔴'}" for d in res.get("devices", [])[:5])
+                msg = f"☁️ Tes EZVIZ Cloud: {'✅ ' if res.get('ok') else '⚠️ '}{res.get('message')}" + (f"\n{devs}" if devs else "")
+            elif sub == "lampu" and len(parts) >= 2:
+                want_on = parts[1].lower() in ("on", "1", "nyala", "aktif")
+                ok_l, lmsg = ezviz_svc.ezviz_cloud.set_light(want_on)
+                msg = f"{'💡' if ok_l else '⚠️'} {lmsg}"
+            elif sub == "sirine" and len(parts) >= 2:
+                want_on = parts[1].lower() in ("on", "1", "nyala", "aktif")
+                ok_s, smsg = ezviz_svc.ezviz_cloud.set_alarm_sound(want_on)
+                msg = f"{'🚨' if ok_s else '⚠️'} {smsg}"
+            else:
+                st = ezviz_svc.ezviz_cloud.status()
+                msg = (
+                    "☁️ Status EZVIZ Cloud API\n"
+                    f"• Library pyezvizapi: {'✅ Terpasang' if st['library_installed'] else '❌ Belum terpasang'}\n"
+                    f"• Akun: {st['account'] or 'Belum diisi'}\n"
+                    f"• Region: `{st['region']}`\n"
+                    f"• Kamera Serial: `{st['serial'] or '-'}` ({st['device_name'] or '-'})\n"
+                    f"• Koneksi: {'🟢 Terhubung' if st['connected'] else '⚪ Standby'}\n"
+                    + (f"• Error terakhir: {st['last_error']}\n" if st.get("last_error") else "")
+                    + "\nPerintah:\n"
+                    "• `/ezviz set <email> <password> [id|eu|us]`\n"
+                    "• `/ezviz test` · `/ezviz otp <kode>`\n"
+                    "• `/ezviz lampu on|off` · `/ezviz sirine on|off`"
+                )
             _send_txt(msg, self._menu_markup())
             return msg
 
