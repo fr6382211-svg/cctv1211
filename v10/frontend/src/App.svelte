@@ -5,7 +5,7 @@
     RefreshCw, Sparkles, Wifi, Play, Download, AlertTriangle,
     Bell, BellRing, Camera, Maximize2, PictureInPicture2,
     ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Square, Users, Cloud, MessageSquare,
-    EyeOff, Film, FileText, Volume2, ZoomIn
+    EyeOff, Film, FileText, Volume2, VolumeX, ZoomIn, Mic, MicOff, Headphones, Send
   } from 'lucide-svelte';
   import {
     apiFetch, clearSession, getApiBase, getLanUrl, getRemoteUrl, getToken,
@@ -47,6 +47,26 @@
   let snapTimer: ReturnType<typeof setInterval> | null = null;
   let webrtcGen = 0;
   let fallbackGen = 0;
+
+  // Studio Audio (Anti-Noise DSP) & Komunikasi Dua Arah v13.0
+  let audioMuted = $state(true);
+  let audioMode = $state<'off' | 'light' | 'strong' | 'voice'>('strong');
+  let audioGain = $state(1.4);
+  let audioRecClean = $state(true);
+  let twoWayEnabled = $state(true);
+  let cleanPlayback = $state(true);
+  let liveAudioEl = $state<HTMLAudioElement | null>(null);
+  let liveAudioSrc = $state('');
+  let talkActive = $state(false);
+  let pttRecording = $state(false);
+  let pttBusy = $state(false);
+  let micLevel = $state(0);
+  let localMicStream: MediaStream | null = null;
+  let pttRecorder: MediaRecorder | null = null;
+  let pttChunks: Blob[] = [];
+  let micMeterRaf = 0;
+  let micAudioCtx: AudioContext | null = null;
+  let dspMap = new WeakMap<HTMLMediaElement, { ctx: AudioContext; hp: BiquadFilterNode; lp: BiquadFilterNode; peak: BiquadFilterNode; gain: GainNode }>();
 
   // Events & Analytics
   let events = $state<any[]>([]);
@@ -204,14 +224,257 @@
     tab = 'live';
   }
 
+  function stopMicMeter() {
+    if (micMeterRaf) { cancelAnimationFrame(micMeterRaf); micMeterRaf = 0; }
+    if (micAudioCtx) { micAudioCtx.close().catch(() => {}); micAudioCtx = null; }
+    micLevel = 0;
+  }
+
+  function stopTalkTracks() {
+    stopMicMeter();
+    if (localMicStream) {
+      localMicStream.getTracks().forEach((t) => t.stop());
+      localMicStream = null;
+    }
+    talkActive = false;
+  }
+
   function stopLiveStreams() {
     webrtcGen++;
     fallbackGen++;
     if (webrtcWatchdog) { clearTimeout(webrtcWatchdog); webrtcWatchdog = null; }
     if (snapTimer) { clearInterval(snapTimer); snapTimer = null; }
+    stopTalkTracks();
     if (pc) { pc.close(); pc = null; }
     webrtcActive = false;
     mjpegSrc = '';
+    liveAudioSrc = '';
+  }
+
+  function applyDspToElement(el: HTMLMediaElement | null) {
+    if (!el || typeof window === 'undefined') return;
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    try {
+      let chain = dspMap.get(el);
+      if (!chain) {
+        const ctx: AudioContext = new AudioCtx();
+        const src = ctx.createMediaElementSource(el);
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        const peak = ctx.createBiquadFilter();
+        peak.type = 'peaking';
+        peak.frequency.value = 2200;
+        peak.Q.value = 1.1;
+        const comp = ctx.createDynamicsCompressor();
+        comp.threshold.value = -24;
+        comp.knee.value = 18;
+        comp.ratio.value = 4;
+        comp.attack.value = 0.005;
+        comp.release.value = 0.15;
+        const gain = ctx.createGain();
+        src.connect(hp);
+        hp.connect(lp);
+        lp.connect(peak);
+        peak.connect(comp);
+        comp.connect(gain);
+        gain.connect(ctx.destination);
+        chain = { ctx, hp, lp, peak, gain };
+        dspMap.set(el, chain);
+      }
+      if (chain.ctx.state === 'suspended') chain.ctx.resume().catch(() => {});
+      if (audioMode === 'off') {
+        chain.hp.frequency.value = 20;
+        chain.lp.frequency.value = 20000;
+        chain.peak.gain.value = 0;
+      } else if (audioMode === 'light') {
+        chain.hp.frequency.value = 90;
+        chain.lp.frequency.value = 7800;
+        chain.peak.gain.value = 1.8;
+      } else if (audioMode === 'voice') {
+        chain.hp.frequency.value = 200;
+        chain.lp.frequency.value = 4200;
+        chain.peak.gain.value = 4.2;
+      } else {
+        chain.hp.frequency.value = 120;
+        chain.lp.frequency.value = 6800;
+        chain.peak.gain.value = 3.2;
+      }
+      chain.gain.gain.value = Math.max(0.5, Math.min(3.0, audioGain));
+    } catch {}
+  }
+
+  function updateAllAudioDsp() {
+    if (!audioMuted) {
+      if (webrtcActive && videoEl) applyDspToElement(videoEl);
+      if (liveAudioEl && liveAudioSrc) applyDspToElement(liveAudioEl);
+    }
+  }
+
+  function toggleLiveAudio() {
+    audioMuted = !audioMuted;
+    if (audioMuted) {
+      if (videoEl) videoEl.muted = true;
+      liveAudioSrc = '';
+      toast('🔇 Audio CCTV dibisukan');
+      return;
+    }
+    if (webrtcActive && videoEl) {
+      videoEl.muted = false;
+      liveAudioSrc = '';
+      applyDspToElement(videoEl);
+      videoEl.play().catch(() => {});
+      toast(`🎧 Mendengar Audio Jernih WebRTC (${audioMode})`);
+    } else if (!isLegacyV9) {
+      liveAudioSrc = mediaUrl(`/api/audio/live.mp3?level=${encodeURIComponent(audioMode)}&gain=${audioGain}&t=${Date.now()}`);
+      setTimeout(() => {
+        if (liveAudioEl) {
+          applyDspToElement(liveAudioEl);
+          liveAudioEl.play().catch(() => {});
+        }
+      }, 150);
+      toast(`🎧 Audio Live Anti-Noise aktif (${audioMode})`);
+    } else {
+      toast('Update server ke v13.0 untuk audio live anti-noise', true);
+    }
+  }
+
+  function startMicMeter(stream: MediaStream) {
+    stopMicMeter();
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    try {
+      const ctx: AudioContext = new AudioCtx();
+      micAudioCtx = ctx;
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      src.connect(analyser);
+      const buf = new Uint8Array(analyser.frequencyBinCount);
+      const tick = () => {
+        if (!micAudioCtx) return;
+        analyser.getByteFrequencyData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) sum += buf[i];
+        micLevel = Math.min(100, Math.round((sum / buf.length) * 1.4));
+        micMeterRaf = requestAnimationFrame(tick);
+      };
+      tick();
+    } catch {}
+  }
+
+  async function ensureMicStream(): Promise<MediaStream | null> {
+    try {
+      if (window.AndroidBridge?.hasMicPermission && !window.AndroidBridge.hasMicPermission()) {
+        window.AndroidBridge.requestMicPermission?.();
+      }
+    } catch {}
+    if (!navigator.mediaDevices?.getUserMedia) {
+      toast('Browser/WebView tidak mendukung mikrofon', true);
+      return null;
+    }
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: false,
+      });
+    } catch {
+      toast('Izin mikrofon ditolak — aktifkan izin Mikrofon di pengaturan HP', true);
+      return null;
+    }
+  }
+
+  async function toggleTwoWayTalk() {
+    if (!twoWayEnabled) {
+      toast('Komunikasi 2-arah dimatikan di tab Atur', true);
+      return;
+    }
+    if (talkActive) {
+      stopTalkTracks();
+      toast('Interkom 2-arah dimatikan');
+      await startWebRTC(false);
+      return;
+    }
+    const stream = await ensureMicStream();
+    if (!stream) return;
+    localMicStream = stream;
+    startMicMeter(stream);
+    talkActive = true;
+    audioMuted = false;
+    toast('🎙️ Interkom 2-Arah AKTIF — silakan bicara ke CCTV');
+    await startWebRTC(true);
+  }
+
+  async function togglePushToTalkClip() {
+    if (!twoWayEnabled) {
+      toast('Komunikasi 2-arah dimatikan di tab Atur', true);
+      return;
+    }
+    if (pttRecording && pttRecorder) {
+      pttRecorder.stop();
+      return;
+    }
+    const stream = await ensureMicStream();
+    if (!stream) return;
+    pttChunks = [];
+    const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+      ? 'audio/webm;codecs=opus'
+      : MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : '';
+    try {
+      const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      pttRecorder = rec;
+      startMicMeter(stream);
+      rec.ondataavailable = (ev) => { if (ev.data.size > 0) pttChunks.push(ev.data); };
+      rec.onstop = async () => {
+        pttRecording = false;
+        stopMicMeter();
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(pttChunks, { type: rec.mimeType || 'audio/webm' });
+        if (blob.size < 200) return;
+        pttBusy = true;
+        try {
+          const r = await apiFetch('/api/audio/talk-clip', {
+            method: 'POST',
+            headers: { 'Content-Type': blob.type || 'audio/webm' },
+            body: blob,
+          });
+          const d = await r.json();
+          toast(d.message || d.detail || 'Selesai', !r.ok || !d.ok);
+        } catch {
+          toast('Gagal mengirim pesan suara ke CCTV', true);
+        }
+        pttBusy = false;
+      };
+      rec.start();
+      pttRecording = true;
+      toast('🔴 Merekam pesan suara... tekan lagi untuk kirim ke speaker CCTV');
+    } catch {
+      stopMicMeter();
+      stream.getTracks().forEach((t) => t.stop());
+      toast('Perangkat belum mendukung perekaman suara', true);
+    }
+  }
+
+  async function saveAudioConfig() {
+    const r = await apiFetch('/api/audio/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        denoise_level: audioMode,
+        gain: audioGain,
+        denoise_record: audioRecClean,
+        two_way_enabled: twoWayEnabled,
+      }),
+    });
+    if (r.ok) {
+      toast('Pengaturan Audio Anti-Noise & 2-Arah disimpan!');
+      updateAllAudioDsp();
+      refreshStatus();
+    } else toast('Gagal menyimpan pengaturan audio', true);
   }
 
   function switchTab(next: Tab) {
@@ -276,7 +539,7 @@
     snapTimer = setInterval(pollSnap, 600);
   }
 
-  async function startWebRTC() {
+  async function startWebRTC(withTalk = false) {
     if (!authed || tab !== 'live') return;
     const wgen = ++webrtcGen;
     if (webrtcWatchdog) { clearTimeout(webrtcWatchdog); webrtcWatchdog = null; }
@@ -295,12 +558,17 @@
       if (wgen === webrtcGen && !webrtcActive) {
         if (pc) { pc.close(); pc = null; }
       }
-    }, 4500);
+    }, 5500);
 
     try {
       const conn = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
       pc = conn;
       conn.addTransceiver('video', { direction: 'recvonly' });
+      if (withTalk && localMicStream) {
+        localMicStream.getAudioTracks().forEach((tr) => conn.addTrack(tr, localMicStream!));
+      } else {
+        conn.addTransceiver('audio', { direction: 'recvonly' });
+      }
       conn.ontrack = (ev) => {
         if (wgen !== webrtcGen) return;
         if (videoEl && ev.streams[0]) {
@@ -310,6 +578,9 @@
               webrtcActive = true;
               liveMode = 'webrtc';
               mjpegSrc = '';
+              liveAudioSrc = '';
+              videoEl.muted = audioMuted;
+              if (!audioMuted) applyDspToElement(videoEl);
               fallbackGen++;
               if (snapTimer) { clearInterval(snapTimer); snapTimer = null; }
             }
@@ -353,7 +624,7 @@
       const r = await apiFetch('/api/webrtc/offer', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sdp: localSdp }),
+        body: JSON.stringify({ sdp: localSdp, mode: withTalk ? 'talk' : 'view' }),
       });
       if (!r.ok) throw new Error('WebRTC belum siap');
       const d = await r.json();
@@ -362,6 +633,10 @@
     } catch {
       if (wgen === webrtcGen) {
         webrtcActive = false;
+        if (withTalk) {
+          stopTalkTracks();
+          toast('WebRTC 2-arah belum tersambung — coba tombol Kirim Pesan Suara', true);
+        }
       }
     }
   }
@@ -472,6 +747,12 @@
       patInterval = Number(status.patrol.interval_min || 30);
       patMode = status.patrol.mode || 'sweep';
       patSendPhoto = status.patrol.send_photo !== false;
+    }
+    if (d.audio) {
+      audioMode = (d.audio.denoise_level || 'strong') as any;
+      audioGain = Number(d.audio.gain || 1.4);
+      audioRecClean = d.audio.denoise_record !== false;
+      twoWayEnabled = d.audio.two_way_enabled !== false;
     }
   }
 
@@ -772,8 +1053,8 @@
           <Shield size={24} />
         </div>
         <div>
-          <h1 class="text-xl font-bold tracking-tight">CCTV Satpam v12</h1>
-          <p class="text-xs text-slate-400">Standalone · WebRTC · DeepSeek 2×5 · Google One</p>
+          <h1 class="text-xl font-bold tracking-tight">CCTV Satpam v13</h1>
+          <p class="text-xs text-slate-400">Standalone · 2-Way Audio · Anti-Noise · DeepSeek 2×5</p>
         </div>
       </div>
 
@@ -812,7 +1093,7 @@
       <div class="flex items-center gap-2.5 min-w-0">
         <Shield class="text-emerald-400 shrink-0" size={22} />
         <div class="min-w-0">
-          <div class="font-bold text-sm leading-tight truncate">CCTV Satpam <span class="text-emerald-400">v12</span></div>
+          <div class="font-bold text-sm leading-tight truncate">CCTV Satpam <span class="text-emerald-400">v13</span></div>
           <div class="text-[11px] text-slate-400 truncate">{email} · <span class="uppercase font-semibold {role === 'admin' ? 'text-emerald-400' : 'text-sky-400'}">{role === 'admin' ? 'Admin' : 'View-Only'}</span></div>
         </div>
       </div>
@@ -839,7 +1120,7 @@
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 overflow-hidden shadow-xl">
           <div bind:this={videoWrapEl} class="relative aspect-video bg-black flex items-center justify-center overflow-hidden">
             <div class="w-full h-full transition-transform duration-200 relative" style="transform: scale({liveZoom}); transform-origin: center;">
-              <video bind:this={videoEl} autoplay playsinline muted class="w-full h-full object-contain {webrtcActive ? '' : 'hidden'}">
+              <video bind:this={videoEl} autoplay playsinline muted={audioMuted} crossorigin="anonymous" class="w-full h-full object-contain {webrtcActive ? '' : 'hidden'}">
                 <track kind="captions" />
               </video>
               {#if !webrtcActive}
@@ -882,10 +1163,50 @@
               <a href={mediaUrl(isLegacyV9 ? '/live.jpg' : '/api/live.jpg')} target="_blank" rel="noopener" title="Foto Snapshot" class="p-2 rounded-lg bg-black/75 hover:bg-black border border-white/15 text-xs"><Camera size={14} /></a>
               <button onclick={() => { try { window.AndroidBridge?.enterPiP?.(); } catch {} }} title="Mode PiP" class="p-2 rounded-lg bg-black/75 hover:bg-black border border-white/15 text-xs"><PictureInPicture2 size={14} /></button>
               <button onclick={() => videoWrapEl?.requestFullscreen?.()} title="Layar Penuh" class="p-2 rounded-lg bg-black/75 hover:bg-black border border-white/15 text-xs"><Maximize2 size={14} /></button>
-              <button onclick={startWebRTC} class="px-3 py-1.5 rounded-lg bg-black/75 hover:bg-black border border-white/15 text-xs font-semibold flex items-center gap-1.5">
+              <button onclick={() => startWebRTC(talkActive)} class="px-3 py-1.5 rounded-lg bg-black/75 hover:bg-black border border-white/15 text-xs font-semibold flex items-center gap-1.5">
                 <RefreshCw size={13} /> {isLegacyV9 ? 'Refresh' : 'WebRTC'}
               </button>
             </div>
+          </div>
+
+          <!-- Hidden live denoised MP3 stream for MJPEG/non-WebRTC audio -->
+          {#if liveAudioSrc}
+            <audio bind:this={liveAudioEl} src={liveAudioSrc} autoplay crossorigin="anonymous" class="hidden"></audio>
+          {/if}
+
+          <!-- Studio Audio (Anti-Noise) & Komunikasi Dua Arah Bar -->
+          <div class="px-3 py-2.5 border-t border-white/10 bg-slate-950/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex flex-wrap items-center gap-2">
+              <button onclick={toggleLiveAudio} class="px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 border transition {audioMuted ? 'bg-white/5 border-white/15 text-slate-300' : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'}">
+                {#if audioMuted}<VolumeX size={14} /> Dengar Live{:else}<Volume2 size={14} /> Suara Aktif{/if}
+              </button>
+              {#if role === 'admin'}
+                <button onclick={toggleTwoWayTalk} class="px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 border transition {talkActive ? 'bg-rose-600 border-rose-400 text-white animate-pulse' : 'bg-sky-500/20 border-sky-500/40 text-sky-300 hover:bg-sky-500/30'}">
+                  {#if talkActive}<MicOff size={14} /> Matikan Interkom{:else}<Mic size={14} /> Bicara 2-Arah{/if}
+                </button>
+                <button disabled={pttBusy} onclick={togglePushToTalkClip} class="px-3 py-1.5 rounded-xl font-semibold flex items-center gap-1.5 border transition {pttRecording ? 'bg-rose-500 border-rose-300 text-white' : 'bg-white/10 border-white/15 text-slate-200 hover:bg-white/15'} disabled:opacity-50">
+                  <Send size={13} /> {pttBusy ? 'Mengirim...' : pttRecording ? 'Stop & Kirim' : 'Pesan Suara'}
+                </button>
+              {/if}
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="hidden sm:inline text-[11px] text-slate-400 flex items-center gap-1"><Headphones size={12} /></span>
+              <select bind:value={audioMode} onchange={() => { updateAllAudioDsp(); if (!audioMuted && !webrtcActive && !isLegacyV9) { liveAudioSrc = mediaUrl(`/api/audio/live.mp3?level=${encodeURIComponent(audioMode)}&gain=${audioGain}&t=${Date.now()}`); } }} class="rounded-lg bg-slate-900 border border-white/15 px-2 py-1 text-[11px]">
+                <option value="strong">Anti-Noise Kuat</option>
+                <option value="voice">Fokus Suara</option>
+                <option value="light">Ringan</option>
+                <option value="off">Asli</option>
+              </select>
+              <label class="flex items-center gap-1 text-[11px] text-slate-300">
+                <span>{audioGain.toFixed(1)}x</span>
+                <input type="range" min="0.8" max="3.0" step="0.1" bind:value={audioGain} oninput={updateAllAudioDsp} class="w-16 accent-emerald-400" />
+              </label>
+            </div>
+            {#if talkActive || pttRecording}
+              <div class="w-full h-1.5 rounded-full bg-white/10 overflow-hidden mt-0.5">
+                <div class="h-full bg-gradient-to-r from-emerald-400 to-sky-400 transition-all duration-75" style="width:{micLevel}%"></div>
+              </div>
+            {/if}
           </div>
 
           {#if isLegacyV9}
@@ -1047,9 +1368,16 @@
                     {/if}
                   </div>
                   {#if openClipUid === ev.uid && ev.clip_path}
-                    <video controls autoplay playsinline src={mediaUrl('/api/media/' + ev.clip_path)} class="w-full max-h-64 rounded-lg bg-black">
-                      <track kind="captions" />
-                    </video>
+                    {@const clipParts = String(ev.clip_path).split('/')}
+                    {@const clipUrl = cleanPlayback && clipParts.length === 2 ? mediaUrl(`/api/media/clean/${clipParts[0]}/${encodeURIComponent(clipParts[1])}?level=${encodeURIComponent(audioMode)}`) : mediaUrl('/api/media/' + ev.clip_path)}
+                    <div class="space-y-1.5">
+                      <video controls autoplay playsinline crossorigin="anonymous" onplay={(e) => applyDspToElement(e.currentTarget as HTMLVideoElement)} src={clipUrl} class="w-full max-h-64 rounded-lg bg-black">
+                        <track kind="captions" />
+                      </video>
+                      <button onclick={() => cleanPlayback = !cleanPlayback} class="text-[11px] px-2.5 py-1 rounded-lg border {cleanPlayback ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300' : 'bg-white/5 border-white/15 text-slate-300'}">
+                        🎧 Suara Jernih (Anti-Noise): {cleanPlayback ? 'AKTIF' : 'Asli'}
+                      </button>
+                    </div>
                   {/if}
                 </div>
               {/each}
@@ -1071,11 +1399,16 @@
           </div>
 
           {#if playingSrc}
-            <div class="rounded-xl bg-black border border-white/10 p-2">
-              <video controls autoplay playsinline src={playingSrc} class="w-full max-h-80 rounded-lg">
+            <div class="rounded-xl bg-black border border-white/10 p-2 space-y-1.5">
+              <video controls autoplay playsinline crossorigin="anonymous" onplay={(e) => applyDspToElement(e.currentTarget as HTMLVideoElement)} src={playingSrc} class="w-full max-h-80 rounded-lg">
                 <track kind="captions" />
               </video>
-              <div class="text-xs text-slate-400 mt-1 px-1">Memutar: {playingTitle}</div>
+              <div class="flex flex-wrap items-center justify-between gap-2 px-1">
+                <div class="text-xs text-slate-400">Memutar: {playingTitle}</div>
+                <button onclick={() => cleanPlayback = !cleanPlayback} class="text-[11px] px-2.5 py-1 rounded-lg border {cleanPlayback ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300' : 'bg-white/5 border-white/15 text-slate-300'}">
+                  🎧 Filter Anti-Noise: {cleanPlayback ? 'AKTIF' : 'Asli'}
+                </button>
+              </div>
             </div>
           {/if}
 
@@ -1124,7 +1457,7 @@
                       <div class="text-xs font-semibold truncate">{lr.name}</div>
                       <div class="text-[11px] text-slate-400">{lr.size_mb} MB · {lr.mtime}</div>
                     </div>
-                    <button onclick={() => { playingSrc = mediaUrl(`/api/media/rekaman/${encodeURIComponent(lr.name)}`); playingTitle = `Lokal: ${lr.name}`; }} class="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-xs font-semibold flex items-center gap-1"><Play size={12} /> Putar</button>
+                    <button onclick={() => { playingSrc = mediaUrl(cleanPlayback ? `/api/media/clean/rekaman/${encodeURIComponent(lr.name)}?level=${encodeURIComponent(audioMode)}` : `/api/media/rekaman/${encodeURIComponent(lr.name)}`); playingTitle = `Lokal${cleanPlayback ? ' (Anti-Noise)' : ''}: ${lr.name}`; }} class="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-xs font-semibold flex items-center gap-1"><Play size={12} /> Putar</button>
                   </div>
                 {/each}
               {/if}
@@ -1252,6 +1585,38 @@
           </div>
         </section>
 
+        <!-- 2b. Audio Jernih (Anti-Noise) & Komunikasi Dua Arah -->
+        <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-3">
+          <h2 class="font-bold text-sm flex items-center gap-2"><Headphones size={16} class="text-emerald-400" /> Audio Jernih (Anti-Noise) &amp; Komunikasi Dua Arah</h2>
+          <div class="grid sm:grid-cols-2 gap-3 text-xs">
+            <div>
+              <label for="au-md" class="block text-slate-400 mb-1">Profil Filter Anti-Noise (Server FFmpeg &amp; DSP HP)</label>
+              <select id="au-md" bind:value={audioMode} class="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2">
+                <option value="strong">Jernih Kuat (Anti-Noise + Stabilizer)</option>
+                <option value="voice">Fokus Suara Manusia (Hapus Angin/Hiss)</option>
+                <option value="light">Ringan (Hapus Dengung Halus)</option>
+                <option value="off">Asli (Tanpa Filter)</option>
+              </select>
+            </div>
+            <div>
+              <label for="au-gn" class="block text-slate-400 mb-1">Penguatan Suara (Gain Boost): <b>{audioGain.toFixed(1)}x</b></label>
+              <input id="au-gn" type="range" min="0.5" max="3.0" step="0.1" bind:value={audioGain} class="w-full mt-2 accent-emerald-400" />
+            </div>
+          </div>
+          <label class="flex items-center gap-2 text-xs">
+            <input type="checkbox" bind:checked={audioRecClean} /> Bersihkan noise otomatis pada rekaman 24 jam (FFmpeg afftdn, otomatis fallback jika tanpa mic)
+          </label>
+          <label class="flex items-center gap-2 text-xs">
+            <input type="checkbox" bind:checked={twoWayEnabled} /> Aktifkan Komunikasi Dua Arah (Interkom WebRTC, Pesan Suara &amp; Voice Note Telegram)
+          </label>
+          <div class="text-[11px] rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-slate-300">
+            FFmpeg: <b class="{status?.audio?.ffmpeg_ready ? 'text-emerald-300' : 'text-amber-300'}">{status?.audio?.ffmpeg_ready ? 'Siap' : 'Belum terpasang'}</b> ·
+            Audio Kamera: <b>{status?.audio?.stream?.has_audio ? 'Terdeteksi' : 'Menunggu'}</b> ·
+            Backchannel 2-Arah: <b>{status?.audio?.stream?.has_backchannel ? 'Siap' : 'Standby'}</b>
+          </div>
+          <button onclick={saveAudioConfig} class="w-full py-2 rounded-xl bg-emerald-500 text-slate-950 font-bold text-sm">Simpan Audio &amp; Interkom</button>
+        </section>
+
         <!-- 3. Pool DeepSeek 2 Key x 5 Model -->
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-3">
           <h2 class="font-bold text-sm flex items-center gap-2"><Sparkles size={16} class="text-emerald-400" /> Pool DeepSeek AI (2 API Key × 5 Model)</h2>
@@ -1319,7 +1684,7 @@
         <!-- 5. Notifikasi & Bot Telegram 2-Arah -->
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-3">
           <h2 class="font-bold text-sm flex items-center gap-2"><MessageSquare size={16} class="text-emerald-400" /> Bot Telegram 2-Arah, WhatsApp Fonnte &amp; Discord</h2>
-          <p class="text-xs text-slate-400">Ketik <b>/menu</b> (Panel Kontrol Interaktif seperti Aplikasi), <b>/link</b> (Link 4G), <b>/foto</b>, <b>/klip</b>, <b>/kejadian</b>, <b>/analitik</b>, <b>/drive</b>, <b>/timelapse</b>, <b>/laporan</b>, <b>/plat</b>, <b>/alarm on|off</b>, <b>/privasi on|off</b>, <b>/putar</b>, atau langsung ketik pertanyaan AI di Telegram.</p>
+          <p class="text-xs text-slate-400">Ketik <b>/menu</b> (Panel Kontrol Interaktif), <b>/dengar</b> (Rekam suara jernih 10d), <b>/audio strong|voice|light|off</b>, kirim <b>Voice Note</b> untuk bicara ke speaker CCTV, <b>/link</b> (Link 4G), <b>/foto</b>, <b>/klip</b>, <b>/kejadian</b>, <b>/analitik</b>, <b>/drive</b>, <b>/timelapse</b>, <b>/laporan</b>, <b>/plat</b>, <b>/patroli</b>, <b>/alarm</b>, <b>/privasi</b>, atau langsung ketik pertanyaan AI.</p>
           <div class="grid sm:grid-cols-2 gap-2 text-xs">
             <div><label for="tg-t" class="block text-slate-400 mb-1">Telegram Bot Token</label><input id="tg-t" type="password" bind:value={tgToken} placeholder="Kosongkan jika tetap" class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>
             <div><label for="tg-c" class="block text-slate-400 mb-1">Telegram Chat ID</label><input id="tg-c" bind:value={tgChatId} class="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-2" /></div>

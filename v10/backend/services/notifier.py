@@ -187,6 +187,42 @@ def send_telegram_document(file_bytes: bytes, filename: str, caption: str = "", 
         return False
 
 
+def send_telegram_audio(
+    mp3_bytes: bytes, filename: str = "suara_cctv.mp3", caption: str = "", chat_id: str = "", title: str = "Audio Jernih CCTV"
+) -> bool:
+    cid = (chat_id or cfg.TELEGRAM_CHAT_ID or "").strip()
+    if not (cfg.TELEGRAM_TOKEN and cid and mp3_bytes):
+        return False
+    try:
+        _post_multipart(
+            f"https://api.telegram.org/bot{cfg.TELEGRAM_TOKEN}/sendAudio",
+            {"chat_id": cid, "caption": caption[:1000], "title": title[:64]},
+            "audio", filename or "suara_cctv.mp3", mp3_bytes, "audio/mpeg", timeout=30.0,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def download_telegram_file(file_id: str) -> tuple[bytes, str]:
+    if not (cfg.TELEGRAM_TOKEN and file_id):
+        return b"", ""
+    try:
+        meta_url = f"https://api.telegram.org/bot{cfg.TELEGRAM_TOKEN}/getFile?file_id={urllib.parse.quote(file_id)}"
+        with urllib.request.urlopen(meta_url, timeout=12.0) as r:
+            d = json.loads(r.read().decode("utf-8", "ignore"))
+        fp = str((d.get("result") or {}).get("file_path") or "")
+        if not fp:
+            return b"", ""
+        dl_url = f"https://api.telegram.org/file/bot{cfg.TELEGRAM_TOKEN}/{fp}"
+        with urllib.request.urlopen(dl_url, timeout=25.0) as r2:
+            raw = r2.read()
+        ext = pathlib.Path(fp).suffix or ".ogg"
+        return raw, ext
+    except Exception:
+        return b"", ""
+
+
 def send_discord_message(
     title: str, description: str, suspicious: bool = False, jpg_bytes: bytes = b""
 ) -> tuple[bool, str]:

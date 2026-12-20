@@ -1,0 +1,296 @@
+"""Layanan Audio Jernih (Anti-Noise) & Komunikasi Dua Arah CCTV Satpam v13.0.
+- Filter FFmpeg DSP ringan & efektif untuk laptop server: highpass, lowpass, afftdn, dynaudnorm, alimiter
+- Stream audio live jernih (MP3 real-time untuk mode non-WebRTC / fallback)
+- Pembersih audio file rekaman/klip MP4 (-c:v copy lossless, cache di data/audio_clean)
+- Rekam cuplikan audio jernih 10 detik untuk Bot Telegram (/dengar)
+- Push-to-talk / Voice Note kirim suara ke speaker kamera via FFmpeg RTSP backchannel"""
+from __future__ import annotations
+
+import pathlib
+import subprocess
+import tempfile
+import threading
+import time
+from ..settings import cfg, find_ffmpeg
+
+DENOISE_PROFILES = {
+    "off": {
+        "label": "Asli (Tanpa Filter)",
+        "filter": "",
+    },
+    "light": {
+        "label": "Ringan (Hapus Dengung)",
+        "filter": "highpass=f=90,lowpass=f=7800,afftdn=nr=10:nf=-40,dynaudnorm=f=200:g=15",
+    },
+    "strong": {
+        "label": "Jernih Kuat (Anti-Noise)",
+        "filter": "highpass=f=120,lowpass=f=7000,afftdn=nr=20:nf=-32,dynaudnorm=f=150:g=15,alimiter=limit=0.92",
+    },
+    "voice": {
+        "label": "Fokus Suara Manusia",
+        "filter": "highpass=f=200,lowpass=f=4200,afftdn=nr=24:nf=-28,dynaudnorm=f=120:g=11,alimiter=limit=0.92",
+    },
+}
+
+_clean_lock = threading.Lock()
+_talk_lock = threading.Lock()
+talk_state = {
+    "active": False,
+    "last_ts": "",
+    "last_msg": "Siap untuk komunikasi dua arah",
+    "last_ok": True,
+}
+
+
+def normalize_level(level: str | None) -> str:
+    lv = (level or cfg.AUDIO_DENOISE_LEVEL or "strong").strip().lower()
+    return lv if lv in DENOISE_PROFILES else "strong"
+
+
+def build_denoise_filter(level: str | None = None, gain: float | None = None) -> str:
+    lv = normalize_level(level)
+    base = DENOISE_PROFILES[lv]["filter"]
+    g = cfg.AUDIO_GAIN if gain is None else float(gain)
+    g = max(0.5, min(3.0, g))
+    parts = [p for p in [base] if p]
+    if abs(g - 1.0) >= 0.05:
+        parts.append(f"volume={g:.2f}")
+    if parts and "alimiter" not in parts[-1]:
+        parts.append("alimiter=limit=0.95")
+    return ",".join(parts)
+
+
+def build_go2rtc_opus_filter() -> str:
+    af = build_denoise_filter(cfg.AUDIO_DENOISE_LEVEL, cfg.AUDIO_GAIN)
+    if af:
+        return f"-c:a libopus -ar 48000 -ac 1 -b:a 48k -application voip -af {af}"
+    return "-c:a libopus -ar 48000 -ac 1 -b:a 48k -application voip"
+
+
+def build_live_audio_cmd(
+    src_url: str,
+    ffmpeg_exe: str = "ffmpeg",
+    level: str | None = None,
+    gain: float | None = None,
+) -> list[str]:
+    af = build_denoise_filter(level, gain)
+    cmd = [
+        ffmpeg_exe or "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-rtsp_transport",
+        "tcp",
+        "-i",
+        src_url,
+        "-vn",
+    ]
+    if af:
+        cmd.extend(["-af", af])
+    cmd.extend([
+        "-c:a", "libmp3lame",
+        "-b:a", "64k",
+        "-ar", "24000",
+        "-ac", "1",
+        "-flush_packets", "1",
+        "-f", "mp3",
+        "pipe:1",
+    ])
+    return cmd
+
+
+def build_clean_media_cmd(
+    in_path: pathlib.Path,
+    out_path: pathlib.Path,
+    ffmpeg_exe: str = "ffmpeg",
+    level: str | None = None,
+    gain: float | None = None,
+) -> list[str]:
+    af = build_denoise_filter(level, gain)
+    cmd = [
+        ffmpeg_exe or "ffmpeg",
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(in_path),
+        "-c:v",
+        "copy",
+    ]
+    if af:
+        cmd.extend(["-af", af])
+    cmd.extend([
+        "-c:a", "aac",
+        "-b:a", "96k",
+        "-ar", "48000",
+        "-ac", "1",
+        "-movflags", "+faststart",
+        str(out_path),
+    ])
+    return cmd
+
+
+def clean_media_file(
+    src_path: pathlib.Path,
+    kind: str,
+    level: str | None = None,
+    gain: float | None = None,
+) -> pathlib.Path:
+    """Hasilkan salinan MP4 dengan audio jernih anti-noise (-c:v copy).
+    Jika FFmpeg tidak tersedia atau file tanpa audio, kembalikan src_path asli."""
+    ff = find_ffmpeg()
+    lv = normalize_level(level)
+    if not ff or lv == "off" or not src_path.is_file():
+        return src_path
+
+    g = max(0.5, min(3.0, cfg.AUDIO_GAIN if gain is None else float(gain)))
+    cache_dir = cfg.DATA_DIR / "audio_clean"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_key = f"{kind}_{lv}_{int(round(g * 10))}_{src_path.stem}.mp4"
+    out_path = cache_dir / cache_key
+    if out_path.is_file() and out_path.stat().st_size > 1024 and out_path.stat().st_mtime >= src_path.stat().st_mtime:
+        return out_path
+
+    with _clean_lock:
+        if out_path.is_file() and out_path.stat().st_size > 1024:
+            return out_path
+        tmp_path = out_path.with_suffix(".tmp.mp4")
+        try:
+            cmd = build_clean_media_cmd(src_path, tmp_path, ff, level=lv, gain=g)
+            r = subprocess.run(cmd, timeout=45, capture_output=True)
+            if r.returncode == 0 and tmp_path.is_file() and tmp_path.stat().st_size > 1024:
+                tmp_path.replace(out_path)
+                # Bersihkan cache lama (simpan maksimal 25 file)
+                cached = sorted(cache_dir.glob("*.mp4"), key=lambda p: p.stat().st_mtime)
+                for old in cached[:-25]:
+                    old.unlink(missing_ok=True)
+                return out_path
+        except Exception:
+            pass
+        finally:
+            if tmp_path.is_file():
+                tmp_path.unlink(missing_ok=True)
+    return src_path
+
+
+def capture_clean_audio_clip(
+    src_url: str,
+    seconds: int = 10,
+    level: str | None = None,
+) -> tuple[bool, bytes, str]:
+    """Rekam cuplikan suara jernih (MP3) langsung dari mic kamera (dipakai perintah Telegram /dengar)."""
+    ff = find_ffmpeg()
+    if not ff:
+        return False, b"", "FFmpeg belum tersedia di laptop server."
+    if not src_url:
+        return False, b"", "Sumber RTSP kamera belum tersedia."
+    sec = max(3, min(30, int(seconds or 10)))
+    af = build_denoise_filter(level, cfg.AUDIO_GAIN)
+    cmd = [
+        ff, "-hide_banner", "-loglevel", "error",
+        "-rtsp_transport", "tcp",
+        "-i", src_url,
+        "-t", str(sec),
+        "-vn",
+    ]
+    if af:
+        cmd.extend(["-af", af])
+    cmd.extend(["-c:a", "libmp3lame", "-b:a", "64k", "-ar", "24000", "-ac", "1", "-f", "mp3", "pipe:1"])
+    try:
+        r = subprocess.run(cmd, timeout=sec + 18, capture_output=True)
+        if r.returncode == 0 and len(r.stdout) > 1024:
+            return True, r.stdout, f"Rekaman suara jernih {sec} detik berhasil."
+        err = (r.stderr or b"").decode("utf-8", "ignore").strip()[:160]
+        return False, b"", f"Kamera tidak mengirim track audio ({err or 'stream kosong'})."
+    except Exception as e:
+        return False, b"", f"Gagal merekam suara kamera: {e}"
+
+
+def build_talk_push_cmd(audio_path: pathlib.Path, rtsp_url: str, ffmpeg_exe: str = "ffmpeg") -> list[str]:
+    """Susun perintah FFmpeg kirim suara push-to-talk ke backchannel RTSP kamera (PCM alaw/8kHz)."""
+    return [
+        ffmpeg_exe or "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-re",
+        "-i",
+        str(audio_path),
+        "-vn",
+        "-af",
+        "highpass=f=150,lowpass=f=3800,dynaudnorm=f=150:g=11,volume=1.35,alimiter=limit=0.95",
+        "-ar",
+        "8000",
+        "-ac",
+        "1",
+        "-c:a",
+        "pcm_alaw",
+        "-rtsp_transport",
+        "tcp",
+        "-f",
+        "rtsp",
+        rtsp_url,
+    ]
+
+
+def send_talk_audio_to_camera(audio_bytes: bytes, ext: str = ".webm", rtsp_url: str = "") -> dict:
+    """Putar suara pengguna (dari HP atau Voice Note Telegram) ke speaker kamera CCTV."""
+    if not cfg.TWO_WAY_AUDIO_ENABLED:
+        return {"ok": False, "message": "Komunikasi dua arah sedang dimatikan di menu Atur."}
+    if not audio_bytes:
+        return {"ok": False, "message": "Data audio kosong."}
+    ff = find_ffmpeg()
+    if not ff:
+        return {"ok": False, "message": "FFmpeg belum tersedia di laptop server untuk push-to-talk."}
+    target = (rtsp_url or cfg.RTSP_URL or "").strip()
+    if not target:
+        return {"ok": False, "message": "URL RTSP kamera belum diatur."}
+
+    with _talk_lock:
+        talk_state["active"] = True
+        talk_state["last_ts"] = time.strftime("%H:%M:%S")
+        suffix = ext if ext.startswith(".") else f".{ext or 'webm'}"
+        tmp_path: pathlib.Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tf:
+                tf.write(audio_bytes)
+                tmp_path = pathlib.Path(tf.name)
+            # Coba push ke RTSP kamera dengan flag backchannel melalui go2rtc / kamera langsung
+            targets = [f"rtsp://127.0.0.1:{cfg.GO2RTC_RTSP_PORT}/cam_main", target]
+            last_err = ""
+            for dst in targets:
+                cmd = build_talk_push_cmd(tmp_path, dst, ff)
+                r = subprocess.run(cmd, timeout=25, capture_output=True)
+                if r.returncode == 0:
+                    talk_state["last_ok"] = True
+                    talk_state["last_msg"] = "Suara berhasil diputar ke speaker CCTV!"
+                    return {"ok": True, "message": talk_state["last_msg"]}
+                last_err = (r.stderr or b"").decode("utf-8", "ignore").strip()[:160]
+            talk_state["last_ok"] = False
+            talk_state["last_msg"] = (
+                "Kamera belum menerima audio push RTSP — gunakan tombol Interkom WebRTC (live 2-arah) "
+                f"atau pastikan speaker/backchannel aktif di aplikasi kamera. ({last_err})"
+            )
+            return {"ok": False, "message": talk_state["last_msg"]}
+        except Exception as e:
+            talk_state["last_ok"] = False
+            talk_state["last_msg"] = f"Gagal mengirim suara: {e}"
+            return {"ok": False, "message": talk_state["last_msg"]}
+        finally:
+            talk_state["active"] = False
+            if tmp_path and tmp_path.is_file():
+                tmp_path.unlink(missing_ok=True)
+
+
+def get_audio_settings() -> dict:
+    return {
+        "denoise_level": normalize_level(cfg.AUDIO_DENOISE_LEVEL),
+        "denoise_label": DENOISE_PROFILES[normalize_level(cfg.AUDIO_DENOISE_LEVEL)]["label"],
+        "gain": round(float(cfg.AUDIO_GAIN), 2),
+        "denoise_record": bool(cfg.AUDIO_DENOISE_RECORD),
+        "two_way_enabled": bool(cfg.TWO_WAY_AUDIO_ENABLED),
+        "ffmpeg_ready": bool(find_ffmpeg()),
+        "profiles": {k: v["label"] for k, v in DENOISE_PROFILES.items()},
+        "talk": dict(talk_state),
+    }

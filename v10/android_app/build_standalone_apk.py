@@ -38,8 +38,8 @@ KEYSTORE = pathlib.Path(r"C:\Users\ASUS\.gemini\antigravity\brain\fe8cb24e-5d41-
 MANIFEST_XML = """<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="id.cctvsatpam.v10"
-    android:versionCode="17"
-    android:versionName="12.5-Standalone">
+    android:versionCode="18"
+    android:versionName="13.0-Standalone">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -50,6 +50,8 @@ MANIFEST_XML = """<?xml version="1.0" encoding="utf-8"?>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <application
         android:label="CCTV Satpam v12"
@@ -330,11 +332,14 @@ public class AlertService extends Service {
 
 MAIN_ACTIVITY_JAVA = r"""package id.cctvsatpam.v10;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.PictureInPictureParams;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.graphics.Insets;
+import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.Bundle;
@@ -356,11 +361,14 @@ import java.util.List;
 
 public class MainActivity extends Activity {
     private static final String LOCAL_ORIGIN = "https://app.cctvsatpam.local";
+    private static final int REQ_MIC_CODE = 1001;
     private WebView webView;
+    private PermissionRequest pendingPermissionReq;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF060911);
         webView = new WebView(this);
@@ -413,7 +421,22 @@ public class MainActivity extends Activity {
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public void onPermissionRequest(PermissionRequest request) {
-                runOnUiThread(() -> request.grant(request.getResources()));
+                runOnUiThread(() -> {
+                    boolean wantsMic = false;
+                    for (String res : request.getResources()) {
+                        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+                            wantsMic = true;
+                            break;
+                        }
+                    }
+                    if (wantsMic && Build.VERSION.SDK_INT >= 23
+                        && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        pendingPermissionReq = request;
+                        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC_CODE);
+                        return;
+                    }
+                    request.grant(request.getResources());
+                });
             }
         });
         webView.setWebViewClient(new WebViewClient() {
@@ -437,6 +460,20 @@ public class MainActivity extends Activity {
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
             else startService(svc);
         } catch (Throwable ignored) {}
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_MIC_CODE && pendingPermissionReq != null) {
+            PermissionRequest req = pendingPermissionReq;
+            pendingPermissionReq = null;
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                req.grant(req.getResources());
+            } else {
+                req.deny();
+            }
+        }
     }
 
     @Override
@@ -496,8 +533,18 @@ public class MainActivity extends Activity {
                 } catch (Throwable ignored) {}
             });
         }
+        @JavascriptInterface public boolean hasMicPermission() {
+            if (Build.VERSION.SDK_INT < 23) return true;
+            return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        }
+        @JavascriptInterface public void requestMicPermission() {
+            if (Build.VERSION.SDK_INT >= 23
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC_CODE));
+            }
+        }
         @JavascriptInterface public String getAppInfo() {
-            return "{\"version\":\"12.5-Standalone\",\"vercel\":false,\"standalone\":true}";
+            return "{\"version\":\"13.0-Standalone\",\"vercel\":false,\"standalone\":true}";
         }
     }
 }

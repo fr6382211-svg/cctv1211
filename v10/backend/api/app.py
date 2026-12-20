@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import subprocess
 import time
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,6 +13,7 @@ from pydantic import BaseModel
 
 from .. import db
 from ..ai import deepseek_pool
+from ..services import audio as audio_svc
 from ..services import auth as auth_svc
 from ..services import notifier as notifier_svc
 from ..services import ptz as ptz_svc
@@ -90,6 +92,14 @@ class AIConfigReq(BaseModel):
 
 class WebRTCOfferReq(BaseModel):
     sdp: str
+    mode: str = "view"
+
+
+class AudioConfigReq(BaseModel):
+    denoise_level: str = "strong"
+    gain: float = 1.4
+    denoise_record: bool = True
+    two_way_enabled: bool = True
 
 
 class PTZMoveReq(BaseModel):
@@ -156,17 +166,17 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "12.5",
-        "version_code": 17,
+        "version": "13.0",
+        "version_code": 18,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(apk.stat().st_size / 1024, 1) if apk.is_file() else 0,
         "highlights": [
-            "CCTV Satpam v12: Zona Terlarang Interaktif (ROI) + Anti Mondar-Mandir + Mode Privasi 1-Klik",
-            "Generator Timelapse Harian Otomatis (24 Jam dirangkum menjadi video MP4 cepat)",
-            "Laporan Keamanan Harian Siap Cetak / Simpan PDF + Ringkasan Eksekutif DeepSeek",
-            "Zoom Digital 1x–3x Live View + Bot Telegram 2-Arah (/foto, /timelapse, /privasi, /laporan, /alarm, /putar, /cari)",
-            "go2rtc 1-Koneksi EZVIZ + Direct Tunnel Tanpa Vercel + Google Drive Cloud-First + R2 10 GB",
+            "CCTV Satpam v13.0: Komunikasi Dua Arah (Interkom WebRTC + Push-to-Talk + Voice Note Telegram)",
+            "Audio Jernih Anti-Noise Ganda (FFmpeg afftdn + dynaudnorm di Server & Web Audio DSP di Aplikasi)",
+            "Dengar Suara Live Jernih (/api/audio/live.mp3) & Rekaman Bersih (/api/media/clean/*) + Telegram /dengar",
+            "Patroli Putar PTZ Otomatis Tiap 30 Menit (24 Jam) + Kirim Foto ke Telegram, Discord & WhatsApp",
+            "go2rtc 1-Koneksi EZVIZ + Direct Tunnel 4G Tanpa Vercel + Google Drive Cloud-First + DeepSeek 2×5",
         ],
     }
 
@@ -198,10 +208,105 @@ def me_ep(user: dict = Depends(require_auth)):
 # --- Video Hub, WebRTC & Camera Watchdog ---
 @app.post("/api/webrtc/offer")
 def webrtc_offer_ep(req: WebRTCOfferReq, user: dict = Depends(require_auth)):
+    if req.mode == "talk" and user.get("role") != "admin":
+        raise HTTPException(403, "Komunikasi dua arah khusus Admin.")
     ok, ans = hub.exchange_webrtc_sdp(req.sdp)
     if not ok:
         raise HTTPException(503, ans)
-    return {"ok": True, "sdp": ans}
+    return {"ok": True, "sdp": ans, "audio_info": hub.stream_audio_info()}
+
+
+@app.get("/api/audio/status")
+def audio_status_ep(user: dict = Depends(require_auth)):
+    return {
+        "ok": True,
+        **audio_svc.get_audio_settings(),
+        "stream": hub.stream_audio_info(),
+        "recorder_denoised": recorder.audio_denoised,
+    }
+
+
+@app.post("/api/audio/config")
+def audio_config_ep(req: AudioConfigReq, user: dict = Depends(require_admin)):
+    lv = audio_svc.normalize_level(req.denoise_level)
+    gain = max(0.5, min(3.0, float(req.gain or 1.4)))
+    cfg.update_env({
+        "AUDIO_DENOISE_LEVEL": lv,
+        "AUDIO_GAIN": f"{gain:.2f}",
+        "AUDIO_DENOISE_RECORD": "1" if req.denoise_record else "0",
+        "TWO_WAY_AUDIO_ENABLED": "1" if req.two_way_enabled else "0",
+    })
+    if hub.is_api_up(0.6):
+        hub.reload_config()
+    db.record_audit(user["email"], user["role"], "audio_config", f"denoise={lv}, gain={gain:.2f}, rec={req.denoise_record}, 2way={req.two_way_enabled}")
+    notifier_svc.notify_app_sync_async(user["email"], "Pengaturan Audio & Interkom", f"Filter={lv}, Gain={gain:.1f}x, 2-Arah={'ON' if req.two_way_enabled else 'OFF'}")
+    return {"ok": True, **audio_svc.get_audio_settings()}
+
+
+@app.get("/api/audio/live.mp3")
+async def audio_live_mp3_ep(request: Request, level: str = "", gain: float = 0.0, user: dict = Depends(require_auth)):
+    from ..settings import find_ffmpeg
+
+    ff = find_ffmpeg()
+    if not ff:
+        raise HTTPException(503, "FFmpeg belum tersedia di laptop server untuk stream audio anti-noise.")
+    src = hub.local_rtsp_url() if hub.is_api_up(0.6) else cfg.RTSP_URL
+    if not src:
+        raise HTTPException(503, "Sumber RTSP kamera belum tersedia.")
+    lv = audio_svc.normalize_level(level or cfg.AUDIO_DENOISE_LEVEL)
+    g = gain if gain > 0 else cfg.AUDIO_GAIN
+    cmd = audio_svc.build_live_audio_cmd(src, ff, level=lv, gain=g)
+
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    async def _stream():
+        try:
+            while True:
+                if request is not None and await request.is_disconnected():
+                    break
+                if proc.stdout is None:
+                    break
+                chunk = await asyncio.to_thread(proc.stdout.read, 4096)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            try:
+                proc.terminate()
+                await asyncio.to_thread(proc.wait, 2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    return StreamingResponse(
+        _stream(),
+        media_type="audio/mpeg",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/audio/talk-clip")
+async def audio_talk_clip_ep(request: Request, user: dict = Depends(require_admin)):
+    ct = (request.headers.get("content-type") or "").lower()
+    ext = ".webm"
+    if "ogg" in ct:
+        ext = ".ogg"
+    elif "mp4" in ct or "m4a" in ct:
+        ext = ".m4a"
+    elif "wav" in ct:
+        ext = ".wav"
+    elif "mpeg" in ct or "mp3" in ct:
+        ext = ".mp3"
+    data = await request.body()
+    if len(data) < 64:
+        raise HTTPException(400, "Rekaman suara terlalu pendek atau kosong.")
+    if len(data) > 8 * 1024 * 1024:
+        raise HTTPException(413, "Ukuran pesan suara terlalu besar (maks 8 MB).")
+    res = await asyncio.to_thread(audio_svc.send_talk_audio_to_camera, data, ext, cfg.RTSP_URL)
+    db.record_audit(user["email"], user["role"], "audio_talk_clip", f"ok={res.get('ok')}, bytes={len(data)}")
+    return res
 
 
 @app.get("/live.jpg")
@@ -374,6 +479,18 @@ def analytics_ep(days: int = 7, user: dict = Depends(require_auth)):
     return {"ok": True, **db.compute_analytics(days=days)}
 
 
+@app.get("/api/media/clean/{kind}/{filename}")
+def media_clean_file_ep(kind: str, filename: str, level: str = "", user: dict = Depends(require_auth)):
+    if kind not in ("klip", "rekaman", "timelapse"):
+        raise HTTPException(400, "Tipe media tidak valid untuk pembersihan audio.")
+    safe_name = filename.replace("/", "").replace("\\", "").replace("..", "")
+    src = (cfg.DATA_DIR / kind / safe_name).resolve()
+    if not str(src).startswith(str((cfg.DATA_DIR / kind).resolve())) or not src.is_file():
+        raise HTTPException(404, "File media belum tersedia.")
+    cleaned = audio_svc.clean_media_file(src, kind, level=level or cfg.AUDIO_DENOISE_LEVEL)
+    return FileResponse(str(cleaned), media_type="video/mp4", headers={"X-Audio-Denoised": "1" if cleaned != src else "0"})
+
+
 @app.get("/api/media/{kind}/{filename}")
 def media_file_ep(kind: str, filename: str, user: dict = Depends(require_auth)):
     if kind not in ("foto", "klip", "rekaman", "timelapse"):
@@ -485,6 +602,7 @@ def config_all_ep(user: dict = Depends(require_admin)):
             "daily_report_time": cfg.DAILY_REPORT_TIME,
         },
         "roles": auth_svc.list_roles(),
+        "audio": audio_svc.get_audio_settings(),
     }
 
 
@@ -616,7 +734,7 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(time.time() - _BOOT_TS))
     return {
-        "version": "12.5",
+        "version": "13.0",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",
@@ -644,6 +762,11 @@ def status_ep(user: dict = Depends(require_auth)):
         },
         "gdrive_configured": storage_svc.gdrive_configured(),
         "r2_configured": storage_svc.r2_configured(),
+        "audio": {
+            **audio_svc.get_audio_settings(),
+            "stream": hub.stream_audio_info(),
+            "recorder_denoised": recorder.audio_denoised,
+        },
     }
 
 

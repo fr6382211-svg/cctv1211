@@ -252,7 +252,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "12.5" and ver["version_code"] == 17, ver
+    assert ver["version"] == "13.0" and ver["version_code"] == 18, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -491,6 +491,61 @@ def test_v12_5_ptz_30m_photo_3channels():
     print("[OK] v12.5 Patroli 30 Menit (24 Jam) + Foto 3 Kanal (Telegram, Discord, WA) lulus")
 
 
+def test_v13_0_audio_intercom_and_denoise():
+    from v10.backend.services import audio as audio_svc
+    from v10.backend.video.recorder import Recorder24h
+
+    assert audio_svc.build_denoise_filter("off", gain=1.0) == ""
+    f_strong = audio_svc.build_denoise_filter("strong", gain=1.4)
+    assert "highpass=" in f_strong and "afftdn=" in f_strong and "dynaudnorm=" in f_strong and "volume=1.40" in f_strong
+    f_voice = audio_svc.build_denoise_filter("voice", gain=1.0)
+    assert "highpass=f=200" in f_voice and "lowpass=f=4200" in f_voice
+
+    live_cmd = audio_svc.build_live_audio_cmd("rtsp://127.0.0.1:8554/cam_main", "ffmpeg", level="strong", gain=1.3)
+    assert "-vn" in live_cmd and "libmp3lame" in live_cmd and "pipe:1" in live_cmd
+
+    clean_cmd = audio_svc.build_clean_media_cmd(pathlib.Path("in.mp4"), pathlib.Path("out.mp4"), "ffmpeg", level="voice")
+    assert "-c:v" in clean_cmd and "copy" in clean_cmd and "aac" in clean_cmd and "+faststart" in clean_cmd
+
+    talk_cmd = audio_svc.build_talk_push_cmd(pathlib.Path("voice.ogg"), "rtsp://127.0.0.1:8554/cam_main", "ffmpeg")
+    assert "pcm_alaw" in talk_cmd and "8000" in talk_cmd and "rtsp" in talk_cmd
+
+    with tempfile.TemporaryDirectory() as td:
+        old_dir = cfg.DATA_DIR
+        cfg.DATA_DIR = pathlib.Path(td)
+        try:
+            h = VideoHub("cam_main")
+            yml_txt = h.write_config("rtsp://admin:pass@192.168.1.3:554/h264_stream").read_text(encoding="utf-8")
+            assert "opus_clear:" in yml_txt and "#backchannel=0" not in yml_txt
+            rec = Recorder24h()
+            cmd_dn = rec.build_cmd("rtsp://127.0.0.1:8554/cam_main", "ffmpeg", use_audio_denoise=True)
+            assert "-af" in cmd_dn and "-c:v" in cmd_dn and "copy" in cmd_dn
+            cmd_cp = rec.build_cmd("rtsp://127.0.0.1:8554/cam_main", "ffmpeg", use_audio_denoise=False)
+            assert "-c" in cmd_cp and "copy" in cmd_cp and "-af" not in cmd_cp
+        finally:
+            cfg.DATA_DIR = old_dir
+
+    apk_src = (ROOT / "v10" / "android_app" / "build_standalone_apk.py").read_text(encoding="utf-8")
+    assert "android.permission.RECORD_AUDIO" in apk_src
+    assert "android.permission.MODIFY_AUDIO_SETTINGS" in apk_src
+    assert "hasMicPermission" in apk_src and "onRequestPermissionsResult" in apk_src
+
+    old_lvl, old_upd = cfg.AUDIO_DENOISE_LEVEL, cfg.update_env
+    cfg.update_env = lambda u: setattr(cfg, "AUDIO_DENOISE_LEVEL", u["AUDIO_DENOISE_LEVEL"]) if "AUDIO_DENOISE_LEVEL" in u else None
+    try:
+        msgs = []
+        tg_svc.tg_bot.handle_command("/audio voice", send_text_fn=msgs.append)
+        assert cfg.AUDIO_DENOISE_LEVEL == "voice" and "Fokus Suara Manusia" in msgs[-1]
+        tg_svc.tg_bot.handle_command("/audio", send_text_fn=msgs.append)
+        assert "Voice Note" in msgs[-1]
+        st = api_mod.audio_status_ep(user={"email": "cctv@fathur.id", "role": "admin"})
+        assert st["ok"] and st["denoise_level"] == "voice"
+    finally:
+        cfg.AUDIO_DENOISE_LEVEL = old_lvl
+        cfg.update_env = old_upd
+    print("[OK] v13.0 Audio Anti-Noise (FFmpeg afftdn + DSP), Komunikasi 2-Arah, Izin Mic APK & Telegram /audio lulus")
+
+
 if __name__ == "__main__":
     test_ast_all_v10_python()
     test_unified_sqlite_and_ai_worker()
@@ -504,5 +559,6 @@ if __name__ == "__main__":
     test_v12_2_insets_and_remote_access()
     test_v12_3_telegram_app_parity_and_sync()
     test_v12_5_ptz_30m_photo_3channels()
+    test_v13_0_audio_intercom_and_denoise()
     test_live_deepseek_2_keys()
-    print("\nALL V12 BACKEND VERIFICATION CHECKS PASSED!")
+    print("\nALL V13 BACKEND VERIFICATION CHECKS PASSED!")

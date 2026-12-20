@@ -224,6 +224,13 @@ class Settings:
         self.PTZ_PATROL_STEP_SEC = max(0.3, min(5.0, _f("PTZ_PATROL_STEP_SEC", 1.2)))
         self.PTZ_PATROL_SEND_PHOTO = _b("PTZ_PATROL_SEND_PHOTO", True)
 
+        # Studio Audio (Anti-Noise & Two-Way Intercom v13.0)
+        lvl = os.getenv("AUDIO_DENOISE_LEVEL", "strong").strip().lower()
+        self.AUDIO_DENOISE_LEVEL = lvl if lvl in ("off", "light", "strong", "voice") else "strong"
+        self.AUDIO_GAIN = max(0.5, min(3.0, _f("AUDIO_GAIN", 1.4)))
+        self.AUDIO_DENOISE_RECORD = _b("AUDIO_DENOISE_RECORD", True)
+        self.TWO_WAY_AUDIO_ENABLED = _b("TWO_WAY_AUDIO_ENABLED", True)
+
         # Notifications
         self.TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
         self.TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()

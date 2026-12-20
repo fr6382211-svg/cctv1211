@@ -27,11 +27,14 @@ from ..video.detector import detector
 from ..video.hub import hub
 from ..video.recorder import recorder
 from ..video.watchdog import watchdog
+from . import audio as audio_svc
 from . import notifier, ptz, report, storage, timelapse, tunnel
 
 _BOT_COMMANDS = [
     {"command": "menu", "description": "Buka Panel Kontrol Interaktif (seperti Aplikasi)"},
     {"command": "foto", "description": "Ambil foto live kamera sekarang"},
+    {"command": "dengar", "description": "Rekam & dengar suara jernih CCTV 10 detik"},
+    {"command": "audio", "description": "Atur filter anti-noise: /audio strong|voice|light|off"},
     {"command": "klip", "description": "Kirim video klip kejadian terakhir (MP4)"},
     {"command": "putar", "description": "Kontrol kamera PTZ (kiri/kanan/atas/bawah)"},
     {"command": "kejadian", "description": "Lihat daftar kejadian terbaru & mencurigakan"},
@@ -113,12 +116,12 @@ class TelegramBotService:
         )
         return {
             "inline_keyboard": [
-                [{"text": "📸 Live Foto", "callback_data": "cb:foto"}, {"text": "🎬 Klip Terakhir", "callback_data": "cb:klip"}],
-                [{"text": "🕹️ Kontrol PTZ", "callback_data": "cb:ptz"}, {"text": "🚨 Kejadian & Analitik", "callback_data": "cb:events"}],
-                [{"text": "☁️ Drive & Timelapse", "callback_data": "cb:drive"}, {"text": "🚗 Plat Nomor", "callback_data": "cb:plates"}],
+                [{"text": "📸 Live Foto", "callback_data": "cb:foto"}, {"text": "🎧 Dengar Jernih", "callback_data": "cb:dengar"}],
+                [{"text": "🎬 Klip Terakhir", "callback_data": "cb:klip"}, {"text": "🕹️ Kontrol PTZ", "callback_data": "cb:ptz"}],
+                [{"text": "🚨 Kejadian & Analitik", "callback_data": "cb:events"}, {"text": "☁️ Drive & Timelapse", "callback_data": "cb:drive"}],
+                [{"text": "🚗 Plat Nomor", "callback_data": "cb:plates"}, {"text": "🤖 Ringkas AI", "callback_data": "cb:ringkas"}],
                 [{"text": alarm_lbl, "callback_data": "cb:toggle_alarm"}, {"text": priv_lbl, "callback_data": "cb:toggle_privasi"}],
-                [{"text": "🤖 Ringkas AI", "callback_data": "cb:ringkas"}, {"text": "⚙️ Atur & Audit", "callback_data": "cb:settings"}],
-                row6,
+                [{"text": "⚙️ Atur & Audit", "callback_data": "cb:settings"}, row6[0]],
             ]
         }
 
@@ -585,6 +588,45 @@ class TelegramBotService:
             _send_doc(db.export_audit_csv(limit=500), "cctv_audit.csv", "📜 Ekspor Log Audit Keamanan (CSV)")
             return msg
 
+        if cmd == "/dengar":
+            sec = int(arg) if arg.isdigit() else 10
+            sec = max(3, min(30, sec))
+            _send_txt(f"🎧 Merekam suara jernih CCTV {sec} detik (filter anti-noise: {cfg.AUDIO_DENOISE_LEVEL})...")
+            src = hub.local_rtsp_url() if hub.is_api_up(0.6) else cfg.RTSP_URL
+            ok, mp3_b, info = audio_svc.capture_clean_audio_clip(src, seconds=sec, level=cfg.AUDIO_DENOISE_LEVEL)
+            if ok and mp3_b:
+                notifier.send_telegram_audio(
+                    mp3_b,
+                    filename=f"cctv_jernih_{sec}s.mp3",
+                    caption=f"🎧 Audio Jernih CCTV ({sec}s · filter {cfg.AUDIO_DENOISE_LEVEL})",
+                    chat_id=chat_id,
+                    title="Suara Jernih CCTV (Anti-Noise)",
+                )
+                return info
+            _send_txt(f"⚠️ {info}", self._menu_markup())
+            return info
+
+        if cmd == "/audio":
+            if arg in ("off", "light", "strong", "voice"):
+                cfg.update_env({"AUDIO_DENOISE_LEVEL": arg})
+                if hub.is_api_up(0.5):
+                    hub.reload_config()
+                db.record_audit("telegram", "admin", "audio_config", f"denoise={arg} via Telegram")
+                msg = f"🎧 Filter Anti-Noise diubah ke: {audio_svc.DENOISE_PROFILES[arg]['label']} (`{arg}`)."
+            else:
+                st = audio_svc.get_audio_settings()
+                msg = (
+                    f"🎧 Status Audio & Interkom v13.0\n"
+                    f"• Filter aktif: {st['denoise_label']} (`{st['denoise_level']}`)\n"
+                    f"• Gain / Boost: {st['gain']}x\n"
+                    f"• Rekaman anti-noise: {'ON' if st['denoise_record'] else 'OFF'}\n"
+                    f"• Komunikasi 2-arah: {'ON' if st['two_way_enabled'] else 'OFF'}\n"
+                    "Ubah filter: `/audio strong`, `/audio voice`, `/audio light`, atau `/audio off`.\n"
+                    "Kirim **Voice Note** di chat ini untuk bicara langsung ke speaker CCTV!"
+                )
+            _send_txt(msg, self._settings_markup())
+            return msg
+
         if cmd == "/tanya" or (raw and not cmd.startswith("/")):
             question = arg_rest if cmd == "/tanya" else raw
             if not question:
@@ -641,6 +683,7 @@ class TelegramBotService:
         simple_map = {
             "cb:menu": ("/menu", True),
             "cb:foto": ("/foto", False),
+            "cb:dengar": ("/dengar 10", False),
             "cb:klip": ("/klip", False),
             "cb:ptz_up": ("/putar atas", True),
             "cb:ptz_down": ("/putar bawah", True),
@@ -776,6 +819,19 @@ class TelegramBotService:
                     msg = upd.get("message") or upd.get("edited_message") or {}
                     cid = str((msg.get("chat") or {}).get("id") or "")
                     txt = str(msg.get("text") or "").strip()
+                    voice = msg.get("voice") or msg.get("audio") or {}
+                    if cid == allowed_cid and voice and voice.get("file_id"):
+                        fid = str(voice["file_id"])
+
+                        def _handle_voice(_fid=fid, _cid=cid):
+                            notifier.send_telegram_text("🎙️ Meneruskan pesan suara Anda ke speaker CCTV...", chat_id=_cid)
+                            raw_b, ext = notifier.download_telegram_file(_fid)
+                            res = audio_svc.send_talk_audio_to_camera(raw_b, ext=ext, rtsp_url=cfg.RTSP_URL)
+                            icon = "✅" if res.get("ok") else "⚠️"
+                            notifier.send_telegram_text(f"{icon} Interkom 2-Arah: {res.get('message')}", chat_id=_cid, reply_markup=self._menu_markup())
+
+                        self._dispatch_async(_handle_voice)
+                        continue
                     if cid == allowed_cid and txt:
                         self._dispatch_async(lambda _txt=txt, _cid=cid: self.handle_command(_txt, chat_id=_cid))
             except Exception as e:

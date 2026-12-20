@@ -22,6 +22,8 @@ class Recorder24h:
         self._proc: subprocess.Popen | None = None
         self.running = False
         self.last_error = ""
+        self._audio_copy_fallback_until = 0.0
+        self.audio_denoised = False
 
     def _out_dir(self) -> pathlib.Path:
         d = cfg.DATA_DIR / "rekaman"
@@ -47,19 +49,39 @@ class Recorder24h:
         except Exception:
             pass
 
-    def build_cmd(self, src_url: str, ffmpeg_exe: str = "ffmpeg") -> list[str]:
+    def build_cmd(self, src_url: str, ffmpeg_exe: str = "ffmpeg", use_audio_denoise: bool | None = None) -> list[str]:
+        from ..services import audio as audio_svc
+
         out_pat = str(self._out_dir() / "%Y-%m-%d_%H-%M-%S.mp4")
-        return [
+        want_denoise = (
+            cfg.AUDIO_DENOISE_RECORD and cfg.AUDIO_DENOISE_LEVEL != "off" and time.time() >= self._audio_copy_fallback_until
+            if use_audio_denoise is None
+            else bool(use_audio_denoise)
+        )
+        af = audio_svc.build_denoise_filter(cfg.AUDIO_DENOISE_LEVEL, cfg.AUDIO_GAIN) if want_denoise else ""
+        cmd = [
             ffmpeg_exe or "ffmpeg", "-hide_banner", "-loglevel", "warning",
             "-rtsp_transport", "tcp",
             "-i", src_url,
-            "-c", "copy",
+        ]
+        if want_denoise and af:
+            self.audio_denoised = True
+            cmd.extend([
+                "-c:v", "copy",
+                "-c:a", "aac", "-b:a", "64k", "-ar", "24000", "-ac", "1",
+                "-af", af,
+            ])
+        else:
+            self.audio_denoised = False
+            cmd.extend(["-c", "copy"])
+        cmd.extend([
             "-f", "segment",
             "-segment_time", str(cfg.SEGMENT_SECONDS),
             "-strftime", "1",
             "-reset_timestamps", "1",
             out_pat,
-        ]
+        ])
+        return cmd
 
     def start(self):
         if self._thread and self._thread.is_alive():
@@ -119,6 +141,10 @@ class Recorder24h:
                     self._stop.wait(5.0)
                 self.running = False
                 ran = time.time() - t_start
+                if self.audio_denoised and ran < 8.0:
+                    # Kamera mungkin tanpa track audio / gagal filter -> fallback aman ke -c copy 10 menit
+                    self._audio_copy_fallback_until = time.time() + 600.0
+                    self.last_error = "Beralih sementara ke mode rekaman asli (-c copy)"
                 backoff = 3.0 if ran > 30.0 else min(30.0, backoff * 1.8)
             except Exception as e:
                 self.running = False

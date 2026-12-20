@@ -16,7 +16,7 @@ import time
 import urllib.parse
 import urllib.request
 import zipfile
-from ..settings import BASE_DIR, cfg
+from ..settings import BASE_DIR, cfg, find_ffmpeg
 
 
 def _detect_lan_ip() -> str:
@@ -99,11 +99,16 @@ class VideoHub:
             return False
 
     def write_config(self, source_rtsp: str) -> pathlib.Path:
+        from ..services import audio as audio_svc
+
         cfg.DATA_DIR.mkdir(parents=True, exist_ok=True)
         yml_path = cfg.DATA_DIR / "go2rtc_v10.yaml"
         src = (source_rtsp or cfg.RTSP_URL).strip()
         self._source_url = src
         lan_ip = _detect_lan_ip()
+        ffmpeg_exe = find_ffmpeg()
+        opus_clear = audio_svc.build_go2rtc_opus_filter()
+
         lines = [
             "api:",
             f'  listen: "127.0.0.1:{cfg.GO2RTC_API_PORT}"',
@@ -117,11 +122,17 @@ class VideoHub:
         if lan_ip:
             lines.append(f'    - "{lan_ip}:{cfg.GO2RTC_WEBRTC_PORT}"')
         lines.append(f'    - "stun:{cfg.GO2RTC_WEBRTC_PORT}"')
+        lines.append("ffmpeg:")
+        if ffmpeg_exe:
+            lines.append(f'  bin: "{ffmpeg_exe.replace(chr(92), "/")}"')
+        lines.append(f'  opus_clear: "{opus_clear}"')
         lines.append("streams:")
         if src:
-            src_cfg = src
+            # URL RTSP polos tanpa fragment agar backchannel 2-arah tetap aktif pada 1 koneksi
             lines.append(f"  {self.stream_name}:")
-            lines.append(f'    - "{src_cfg}"')
+            lines.append(f'    - "{src}"')
+            if ffmpeg_exe:
+                lines.append(f'    - "ffmpeg:{self.stream_name}#audio=opus_clear"')
         else:
             lines.append("  {}")
         yml_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -199,11 +210,46 @@ class VideoHub:
         except Exception:
             return None
 
-    def exchange_webrtc_sdp(self, sdp_offer: str) -> tuple[bool, str]:
-        """Tukar WebRTC SDP offer -> answer langsung ke go2rtc (<1 detik latensi)."""
+    def stream_audio_info(self) -> dict:
+        """Periksa codec audio & dukungan backchannel dua arah dari go2rtc /api/streams."""
+        info = {"hub_up": False, "has_audio": False, "has_backchannel": False, "audio_codecs": [], "video_codecs": []}
+        if not self.is_api_up(0.8):
+            return info
+        info["hub_up"] = True
+        try:
+            with urllib.request.urlopen(f"{self.api_base()}/api/streams", timeout=2.0) as r:
+                data = json.loads(r.read().decode("utf-8", "ignore"))
+            st = data.get(self.stream_name) or {}
+            a_codecs: list[str] = []
+            v_codecs: list[str] = []
+            for p in (st.get("producers") or []):
+                for m in (p.get("medias") or []):
+                    ms = str(m).lower()
+                    if "audio" in ms:
+                        info["has_audio"] = True
+                        if "sendonly" in ms or "sendrecv" in ms or "backchannel" in ms:
+                            info["has_backchannel"] = True
+                        a_codecs.append(str(m))
+                    elif "video" in ms:
+                        v_codecs.append(str(m))
+            info["audio_codecs"] = a_codecs[:6]
+            info["video_codecs"] = v_codecs[:4]
+        except Exception:
+            pass
+        return info
+
+    def reload_config(self, source_rtsp: str = "") -> bool:
+        """Tulis ulang go2rtc_v10.yaml dan restart go2rtc agar filter audio FFmpeg aktif."""
+        self.write_config(source_rtsp or self._source_url or cfg.RTSP_URL)
+        self.stop()
+        return self.start(source_rtsp or self._source_url or cfg.RTSP_URL)
+
+    def exchange_webrtc_sdp(self, sdp_offer: str, stream: str = "") -> tuple[bool, str]:
+        """Tukar WebRTC SDP offer -> answer langsung ke go2rtc (<1 detik latensi + audio 2-arah)."""
         if not self.is_api_up(1.0):
             return False, "go2rtc belum berjalan."
-        url = f"{self.api_base()}/api/webrtc?src={urllib.parse.quote(self.stream_name)}"
+        target_stream = (stream or self.stream_name).strip() or self.stream_name
+        url = f"{self.api_base()}/api/webrtc?src={urllib.parse.quote(target_stream)}"
         req = urllib.request.Request(url, data=sdp_offer.encode("utf-8"), headers={"Content-Type": "application/sdp"}, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=8.0) as r:

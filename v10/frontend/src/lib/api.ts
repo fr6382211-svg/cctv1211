@@ -21,6 +21,8 @@ declare global {
       openServerSettings?: () => void;
       playAlarmSound?: () => void;
       enterPiP?: () => void;
+      hasMicPermission?: () => boolean;
+      requestMicPermission?: () => void;
       getAppInfo?: () => string;
     };
   }
