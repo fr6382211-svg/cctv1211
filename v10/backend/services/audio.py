@@ -107,8 +107,8 @@ def build_denoise_filter(level: str | None = None, gain: float | None = None) ->
 def build_go2rtc_opus_filter() -> str:
     af = build_denoise_filter(cfg.AUDIO_DENOISE_LEVEL, cfg.AUDIO_GAIN)
     if af:
-        return f"-c:a libopus -ar 48000 -ac 1 -b:a 48k -application voip -af {af}"
-    return "-c:a libopus -ar 48000 -ac 1 -b:a 48k -application voip"
+        return f"-c:a libopus -ar 48000 -ac 1 -b:a 48k -application voip -frame_duration 20 -af {af}"
+    return "-c:a libopus -ar 48000 -ac 1 -b:a 48k -application voip -frame_duration 20"
 
 
 def build_live_audio_cmd(
@@ -123,6 +123,16 @@ def build_live_audio_cmd(
         "-hide_banner",
         "-loglevel",
         "error",
+        "-fflags",
+        "nobuffer",
+        "-flags",
+        "low_delay",
+        "-probesize",
+        "32768",
+        "-analyzeduration",
+        "200000",
+        "-max_delay",
+        "100000",
         "-rtsp_transport",
         "tcp",
         "-i",

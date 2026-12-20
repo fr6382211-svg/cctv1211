@@ -252,7 +252,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "14.6" and ver["version_code"] == 19, ver
+    assert ver["version"] == "15.0" and ver["version_code"] == 19, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -720,6 +720,14 @@ def test_v14_2_ezviz_cloud():
             assert "Silent" in msgs[-1]
         finally:
             ez_svc.ezviz_cloud.silence_camera_beep = old_sil
+
+        # 8) v15.0: Live Audio Realtime & Anti-Delay (nobuffer + low_delay + playoutDelayHint=0 + default unmuted)
+        live_cmd = audio_svc.build_live_audio_cmd("rtsp://127.0.0.1:8554/cam_main")
+        assert "nobuffer" in live_cmd and "low_delay" in live_cmd, live_cmd
+        assert "-frame_duration 20" in audio_svc.build_go2rtc_opus_filter()
+        app_svelte = (ROOT / "v10" / "frontend" / "src" / "App.svelte").read_text(encoding="utf-8")
+        assert "let audioMuted = $state(false);" in app_svelte
+        assert "playoutDelayHint" in app_svelte and "catchUpLiveAudioDrift" in app_svelte
     finally:
         (cfg.EZVIZ_ENABLED, cfg.EZVIZ_ACCOUNT, cfg.EZVIZ_PASSWORD, cfg.EZVIZ_REGION, cfg.EZVIZ_SERIAL) = old_env
         cfg.update_env = old_upd

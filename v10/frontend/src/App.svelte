@@ -48,8 +48,9 @@
   let webrtcGen = 0;
   let fallbackGen = 0;
 
-  // Studio Audio (Anti-Noise DSP) & Komunikasi Dua Arah v13.0
-  let audioMuted = $state(true);
+  // Studio Audio (Anti-Noise DSP, Auto-Play Realtime & Anti-Delay v15.0)
+  let audioMuted = $state(false);
+  let audioAutoplayBlocked = $state(false);
   let audioMode = $state<'off' | 'light' | 'strong' | 'voice'>('strong');
   let audioGain = $state(1.4);
   let audioRecClean = $state(true);
@@ -405,8 +406,57 @@
     }
   }
 
+  function startFallbackAudioIfUnmuted() {
+    if (audioMuted || webrtcActive || isLegacyV9 || tab !== 'live') return;
+    if (!liveAudioSrc) {
+      liveAudioSrc = mediaUrl(`/api/audio/live.mp3?level=${encodeURIComponent(audioMode)}&gain=${audioGain}&t=${Date.now()}`);
+    }
+    setTimeout(() => {
+      if (liveAudioEl && !audioMuted && !webrtcActive) {
+        applyDspToElement(liveAudioEl);
+        liveAudioEl.play().then(() => { audioAutoplayBlocked = false; }).catch(() => {
+          audioAutoplayBlocked = true;
+          armAudioGestureUnlock();
+        });
+      }
+    }, 120);
+  }
+
+  function armAudioGestureUnlock() {
+    if (typeof window === 'undefined') return;
+    const unlock = () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('touchstart', unlock);
+      audioAutoplayBlocked = false;
+      if (audioMuted || tab !== 'live') return;
+      if (webrtcActive && videoEl) {
+        videoEl.muted = false;
+        applyDspToElement(videoEl);
+        videoEl.play().catch(() => {});
+      } else if (liveAudioEl && liveAudioSrc) {
+        applyDspToElement(liveAudioEl);
+        liveAudioEl.play().catch(() => {});
+      }
+    };
+    window.addEventListener('pointerdown', unlock, { once: true });
+    window.addEventListener('touchstart', unlock, { once: true });
+  }
+
+  function catchUpLiveAudioDrift() {
+    if (!liveAudioEl || audioMuted || webrtcActive) return;
+    try {
+      if (liveAudioEl.buffered && liveAudioEl.buffered.length > 0) {
+        const end = liveAudioEl.buffered.end(liveAudioEl.buffered.length - 1);
+        if (end - liveAudioEl.currentTime > 1.2) {
+          liveAudioEl.currentTime = Math.max(0, end - 0.15);
+        }
+      }
+    } catch {}
+  }
+
   function toggleLiveAudio() {
     audioMuted = !audioMuted;
+    audioAutoplayBlocked = false;
     if (audioMuted) {
       if (videoEl) videoEl.muted = true;
       liveAudioSrc = '';
@@ -418,16 +468,11 @@
       liveAudioSrc = '';
       applyDspToElement(videoEl);
       videoEl.play().catch(() => {});
-      toast(`🎧 Mendengar Audio Jernih WebRTC (${audioMode})`);
+      toast(`🎧 Suara Live Realtime Aktif (${audioMode})`);
     } else if (!isLegacyV9) {
-      liveAudioSrc = mediaUrl(`/api/audio/live.mp3?level=${encodeURIComponent(audioMode)}&gain=${audioGain}&t=${Date.now()}`);
-      setTimeout(() => {
-        if (liveAudioEl) {
-          applyDspToElement(liveAudioEl);
-          liveAudioEl.play().catch(() => {});
-        }
-      }, 150);
-      toast(`🎧 Audio Live Anti-Noise aktif (${audioMode})`);
+      liveAudioSrc = '';
+      startFallbackAudioIfUnmuted();
+      toast(`🎧 Suara Live Anti-Delay Aktif (${audioMode})`);
     } else {
       toast('Update server ke v13.0 untuk audio live anti-noise', true);
     }
@@ -605,6 +650,7 @@
     if (preferMjpeg) {
       liveMode = 'mjpeg';
       mjpegSrc = mediaUrl(`/api/live.mjpeg?t=${Date.now()}`);
+      startFallbackAudioIfUnmuted();
       return;
     }
 
@@ -663,6 +709,12 @@
       }
       conn.ontrack = (ev) => {
         if (wgen !== webrtcGen) return;
+        // Minimalkan jitter buffer WebRTC agar suara & video realtime anti-delay (<300ms)
+        try {
+          const rec: any = ev.receiver;
+          if (rec && 'playoutDelayHint' in rec) rec.playoutDelayHint = 0;
+          if (rec && 'jitterBufferTarget' in rec) rec.jitterBufferTarget = 0;
+        } catch {}
         if (videoEl && ev.streams[0]) {
           videoEl.srcObject = ev.streams[0];
           const promoteWebRTC = () => {
@@ -672,14 +724,32 @@
               mjpegSrc = '';
               liveAudioSrc = '';
               videoEl.muted = audioMuted;
-              if (!audioMuted) applyDspToElement(videoEl);
+              if (!audioMuted) {
+                applyDspToElement(videoEl);
+                videoEl.play().then(() => { audioAutoplayBlocked = false; }).catch(() => {
+                  if (videoEl) {
+                    videoEl.muted = true;
+                    videoEl.play().catch(() => {});
+                  }
+                  audioAutoplayBlocked = true;
+                  armAudioGestureUnlock();
+                });
+              }
               fallbackGen++;
               if (snapTimer) { clearInterval(snapTimer); snapTimer = null; }
             }
           };
           videoEl.onloadeddata = promoteWebRTC;
           videoEl.onplaying = promoteWebRTC;
-          videoEl.play().catch(() => {});
+          videoEl.muted = audioMuted;
+          videoEl.play().catch(() => {
+            if (videoEl && !audioMuted) {
+              videoEl.muted = true;
+              videoEl.play().catch(() => {});
+              audioAutoplayBlocked = true;
+              armAudioGestureUnlock();
+            }
+          });
         }
       };
       const onConnDrop = () => {
@@ -1290,9 +1360,15 @@
             </div>
           </div>
 
-          <!-- Hidden live denoised MP3 stream for MJPEG/non-WebRTC audio -->
+          <!-- Hidden live denoised MP3 stream for MJPEG/non-WebRTC audio (anti-delay drift guard) -->
           {#if liveAudioSrc}
-            <audio bind:this={liveAudioEl} src={liveAudioSrc} autoplay crossorigin="anonymous" class="hidden"></audio>
+            <audio bind:this={liveAudioEl} src={liveAudioSrc} autoplay crossorigin="anonymous" ontimeupdate={catchUpLiveAudioDrift} class="hidden"></audio>
+          {/if}
+          {#if audioAutoplayBlocked && !audioMuted}
+            <div class="px-3 py-1.5 bg-amber-500/15 border-t border-amber-500/30 text-amber-200 text-[11px] flex items-center justify-between">
+              <span>🔊 Browser memblokir suara otomatis — ketuk layar untuk mendengar suara live realtime.</span>
+              <button onclick={() => { audioAutoplayBlocked = false; if (webrtcActive && videoEl) { videoEl.muted = false; applyDspToElement(videoEl); videoEl.play().catch(() => {}); } else startFallbackAudioIfUnmuted(); }} class="px-2 py-0.5 rounded bg-amber-500 text-slate-950 font-bold">Aktifkan</button>
+            </div>
           {/if}
 
           <!-- Studio Audio (Anti-Noise) & Komunikasi Dua Arah Bar -->
