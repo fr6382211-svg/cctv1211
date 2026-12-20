@@ -686,6 +686,9 @@ class TelegramBotService:
                 want_on = parts[1].lower() in ("on", "1", "nyala", "aktif")
                 ok_s, smsg = ezviz_svc.ezviz_cloud.set_alarm_sound(want_on)
                 msg = f"{'🚨' if ok_s else '⚠️'} {smsg}"
+            elif sub in ("diam", "mute", "senyap", "beep"):
+                ok_m, mmsg = ezviz_svc.ezviz_cloud.silence_camera_beep()
+                msg = f"{'🔇' if ok_m else '⚠️'} {mmsg}"
             else:
                 st = ezviz_svc.ezviz_cloud.status()
                 msg = (

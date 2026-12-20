@@ -350,6 +350,36 @@ class EzvizCloudService:
             return True, f"Sirine bawaan EZVIZ {'AKTIF' if on else 'OFF'} via Cloud ({label}, {detail})"
         return False, f"EZVIZ Cloud gagal kontrol sirine ({sn}): {last_e or detail}"
 
+    def silence_camera_beep(self, serial: str = "") -> tuple[bool, str]:
+        """Matikan total bunyi BEEP bawaan kamera EZVIZ saat mendeteksi gerakan/apapun (mode Silent = 0)."""
+        client, err = self._ensure_client()
+        if not client:
+            return False, err
+        sn, info = self._resolve_serial(client, serial)
+        if not sn:
+            return False, "Tidak ada kamera ditemukan pada akun EZVIZ ini."
+        label = info.get("name") or info.get("deviceName") or sn
+        done: list[str] = []
+        fn = getattr(client, "alarm_sound", None)
+        if callable(fn):
+            try:
+                fn(sn, 0, 0)
+                done.append("alarm_sound=Silent")
+            except TypeError:
+                try:
+                    fn(sn, 0)
+                    done.append("alarm_sound=Silent")
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        ok_sw, sw_msg = self._try_switch(client, sn, ("SOUND", "ALARM_SOUND"), False)
+        if ok_sw:
+            done.append(sw_msg)
+        if done:
+            return True, f"Bunyi beep deteksi kamera EZVIZ dimatikan ({label}: {', '.join(done)})"
+        return False, f"Gagal mematikan beep EZVIZ ({sn}): {sw_msg}"
+
     def set_night_vision(self, mode: str, serial: str = "") -> tuple[bool, str]:
         client, err = self._ensure_client()
         if not client:

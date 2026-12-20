@@ -11,10 +11,12 @@ Urutan startup yang terjamin stabil:
 from __future__ import annotations
 
 import os
+import threading
 import uvicorn
 from . import db
 from .ai.worker import ai_worker
 from .api.app import app
+from .services import ezviz_cloud as ezviz_svc
 from .services import notifier, ptz, storage, tg_bot, timelapse, tunnel
 from .settings import IS_VERCEL, cfg
 from .video.detector import detector
@@ -51,6 +53,8 @@ def boot_services():
     tg_bot.tg_bot.start()
     tg_bot.tg_bot.start_daily_report()
     timelapse.timelapse.start()
+    if not IS_VERCEL and ezviz_svc.ezviz_cloud.is_configured() and not cfg.EZVIZ_CLOUD_SIREN:
+        threading.Thread(target=ezviz_svc.ezviz_cloud.silence_camera_beep, daemon=True, name="v14-ezviz-silence").start()
     db.record_audit("system", "system", "v12_boot", f"port={cfg.V10_PORT}, hub={hub_ok}")
 
 

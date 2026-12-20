@@ -200,7 +200,7 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "14.5",
+        "version": "14.6",
         "version_code": 19,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
@@ -561,6 +561,13 @@ def ezviz_otp_ep(req: EzvizOtpReq, user: dict = Depends(require_admin)):
     return res
 
 
+@app.post("/api/ezviz/silence")
+def ezviz_silence_ep(user: dict = Depends(require_admin)):
+    ok, msg = ezviz_svc.ezviz_cloud.silence_camera_beep()
+    db.record_audit(user["email"], user["role"], "ezviz_silence", f"ok={ok} ({msg})")
+    return {"ok": ok, "message": msg}
+
+
 @app.post("/api/siren/config")
 def siren_config_ep(req: SirenConfigReq, user: dict = Depends(require_admin)):
     nv = req.night_vision_mode if req.night_vision_mode in ("auto", "enhance", "ir", "color", "off") else "auto"
@@ -895,7 +902,7 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(time.time() - _BOOT_TS))
     return {
-        "version": "14.5",
+        "version": "14.6",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",

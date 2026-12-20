@@ -252,7 +252,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "14.5" and ver["version_code"] == 19, ver
+    assert ver["version"] == "14.6" and ver["version_code"] == 19, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -709,10 +709,17 @@ def test_v14_2_ezviz_cloud():
         audio_svc.delete_tmp_talk_clip(ck)
         assert audio_svc.get_tmp_talk_clip(ck) is None
 
-        # 7) v14.5: EZVIZ_CLOUD_SIREN defaults to False (no lingering TIT beeps after /stop)
+        # 7) v14.5/v14.6: EZVIZ_CLOUD_SIREN defaults to False & /ezviz diam silences camera beep
         assert cfg.EZVIZ_CLOUD_SIREN is False
         ok_ezs, msg_ezs = siren_svc.siren._trigger_ezviz_cloud_siren()
         assert ok_ezs is False and "anti-beep" in msg_ezs.lower(), msg_ezs
+        old_sil = ez_svc.ezviz_cloud.silence_camera_beep
+        ez_svc.ezviz_cloud.silence_camera_beep = lambda serial="": (True, "Beep EZVIZ dimatikan (Silent)")
+        try:
+            tg_svc.tg_bot.handle_command("/ezviz diam", send_text_fn=msgs.append)
+            assert "Silent" in msgs[-1]
+        finally:
+            ez_svc.ezviz_cloud.silence_camera_beep = old_sil
     finally:
         (cfg.EZVIZ_ENABLED, cfg.EZVIZ_ACCOUNT, cfg.EZVIZ_PASSWORD, cfg.EZVIZ_REGION, cfg.EZVIZ_SERIAL) = old_env
         cfg.update_env = old_upd
