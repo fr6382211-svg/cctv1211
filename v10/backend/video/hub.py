@@ -257,6 +257,8 @@ class VideoHub:
             src_spec = f"ffmpeg:{clean_src}{suffix}"
         else:
             src_spec = clean_src
+        if " " in src_spec:
+            return False, "Sumber audio mengandung spasi (go2rtc menolak spasi). Gunakan URL HTTP lokal."
         q = urllib.parse.urlencode({"dst": self.stream_name, "src": src_spec})
         req = urllib.request.Request(f"{self.api_base()}/api/streams?{q}", method="POST")
         try:

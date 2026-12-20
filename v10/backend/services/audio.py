@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from ..settings import cfg, find_ffmpeg
 
 DENOISE_PROFILES = {
@@ -34,12 +35,55 @@ DENOISE_PROFILES = {
 
 _clean_lock = threading.Lock()
 _talk_lock = threading.Lock()
+_tmp_talk_lock = threading.Lock()
+_tmp_talk_clips: dict[str, tuple[float, bytes, str]] = {}
 talk_state = {
     "active": False,
     "last_ts": "",
     "last_msg": "Siap untuk komunikasi dua arah",
     "last_ok": True,
 }
+
+
+def register_tmp_talk_clip(data: bytes, ext: str = ".webm") -> str:
+    """Simpan klip bicara sementara di RAM agar go2rtc dapat mengambil lewat HTTP lokal tanpa spasi."""
+    now = time.time()
+    clean_ext = ext if ext.startswith(".") else f".{ext or 'webm'}"
+    name = f"{uuid.uuid4().hex}{clean_ext}"
+    ctype = {
+        ".webm": "audio/webm",
+        ".ogg": "audio/ogg",
+        ".oga": "audio/ogg",
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".m4a": "audio/mp4",
+    }.get(clean_ext.lower(), "application/octet-stream")
+    with _tmp_talk_lock:
+        expired = [k for k, (ts, _, _) in _tmp_talk_clips.items() if now - ts > 60.0]
+        for k in expired:
+            _tmp_talk_clips.pop(k, None)
+        while len(_tmp_talk_clips) >= 8:
+            oldest = min(_tmp_talk_clips.items(), key=lambda kv: kv[1][0])[0]
+            _tmp_talk_clips.pop(oldest, None)
+        _tmp_talk_clips[name] = (now, data, ctype)
+    return name
+
+
+def get_tmp_talk_clip(name: str) -> tuple[bytes, str] | None:
+    with _tmp_talk_lock:
+        item = _tmp_talk_clips.get(name)
+        if not item:
+            return None
+        ts, data, ctype = item
+        if time.time() - ts > 60.0:
+            _tmp_talk_clips.pop(name, None)
+            return None
+        return data, ctype
+
+
+def delete_tmp_talk_clip(name: str):
+    with _tmp_talk_lock:
+        _tmp_talk_clips.pop(name, None)
 
 
 def normalize_level(level: str | None) -> str:
@@ -254,18 +298,25 @@ def send_talk_audio_to_camera(audio_bytes: bytes, ext: str = ".webm", rtsp_url: 
                 tf.write(audio_bytes)
                 tmp_path = pathlib.Path(tf.name)
 
-            # Jalur UTAMA: go2rtc native backchannel API (PCMU/8000 -> cocok dengan kamera EZVIZ!)
+            # Jalur UTAMA: go2rtc native backchannel API via URL HTTP lokal (ZERO spasi, PCMU/8000 -> EZVIZ!)
             last_err = ""
+            clip_key = ""
             if hub.is_api_up(0.8):
-                for codec in ("pcmu", "aac"):
-                    ok, msg = hub.play_audio_to_camera(str(tmp_path), codec=codec, is_file=True)
-                    if ok:
-                        # Beri jeda singkat agar go2rtc selesai membaca file sementara
-                        time.sleep(2.5)
-                        talk_state["last_ok"] = True
-                        talk_state["last_msg"] = f"Suara diputar ke speaker CCTV ({codec.upper()})!"
-                        return {"ok": True, "message": talk_state["last_msg"]}
-                    last_err = msg
+                clip_key = register_tmp_talk_clip(audio_bytes, suffix)
+                local_url = f"http://127.0.0.1:{cfg.V10_PORT}/api/audio/tmp-talk/{clip_key}"
+                try:
+                    for codec in ("pcmu", "aac"):
+                        ok, msg = hub.play_audio_to_camera(local_url, codec=codec, is_file=True)
+                        if ok:
+                            # Beri jeda singkat agar go2rtc selesai membaca stream lokal
+                            time.sleep(3.0)
+                            talk_state["last_ok"] = True
+                            talk_state["last_msg"] = f"Suara diputar ke speaker CCTV ({codec.upper()})!"
+                            return {"ok": True, "message": talk_state["last_msg"]}
+                        last_err = msg
+                finally:
+                    if clip_key:
+                        delete_tmp_talk_clip(clip_key)
 
             # Jalur CADANGAN: FFmpeg push langsung ke kamera RTSP (pcm_mulaw / PCMU/8000)
             ff = find_ffmpeg()

@@ -310,23 +310,41 @@ class EzvizCloudService:
         if not sn:
             return False, "Tidak ada kamera ditemukan pada akun EZVIZ ini."
         label = info.get("name") or info.get("deviceName") or sn
-        # 1) Coba metode alarm_sound() jika ada (tipe 1=soft, 2=intense, 0=silent)
+        val = 1 if on else 0
+        last_e = ""
+        # 1) Prioritas: pemicu sirine LANGSUNG (switch_sound_alarm di client atau EzvizCamera)
+        for mname in ("switch_sound_alarm", "set_sound_alarm"):
+            fn_direct = getattr(client, mname, None)
+            if callable(fn_direct):
+                try:
+                    fn_direct(sn, val)
+                    return True, f"Sirine langsung EZVIZ {'BUNYI' if on else 'OFF'} via Cloud ({label}, {mname})"
+                except Exception as ex:
+                    last_e = f"{mname}: {str(ex)[:90]}"
+        try:
+            from pyezvizapi.camera import EzvizCamera  # type: ignore
+            cam = EzvizCamera(client, sn)
+            if callable(getattr(cam, "switch_sound_alarm", None)):
+                cam.switch_sound_alarm(val)
+                return True, f"Sirine langsung EZVIZ {'BUNYI' if on else 'OFF'} via Cloud ({label}, EzvizCamera)"
+        except Exception as ex:
+            if not last_e:
+                last_e = f"EzvizCamera: {str(ex)[:90]}"
+        # 2) Metode alarm_sound() (mengatur suara alarm bawaan kamera ke Intense/Silent)
         fn = getattr(client, "alarm_sound", None)
         if callable(fn):
             try:
-                fn(sn, 2 if on else 0, 1 if on else 0)
-                return True, f"Sirine bawaan EZVIZ {'AKTIF' if on else 'OFF'} via Cloud ({label})"
+                fn(sn, 2 if on else 0, val)
+                return True, f"Mode suara alarm EZVIZ {'INTENSE/ON' if on else 'OFF'} via Cloud ({label})"
             except TypeError:
                 try:
                     fn(sn, 2 if on else 0)
-                    return True, f"Sirine bawaan EZVIZ {'AKTIF' if on else 'OFF'} via Cloud ({label})"
+                    return True, f"Mode suara alarm EZVIZ {'INTENSE/ON' if on else 'OFF'} via Cloud ({label})"
                 except Exception as ex:
                     last_e = str(ex)[:100]
             except Exception as ex:
                 last_e = str(ex)[:100]
-        else:
-            last_e = ""
-        # 2) Fallback: switch SOUND / ALARM_SOUND
+        # 3) Fallback: switch SOUND / ALARM_SOUND
         ok, detail = self._try_switch(client, sn, ("SOUND", "ALARM_SOUND"), on)
         if ok:
             return True, f"Sirine bawaan EZVIZ {'AKTIF' if on else 'OFF'} via Cloud ({label}, {detail})"

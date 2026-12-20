@@ -323,15 +323,17 @@ class SirenService:
                     pass
 
     def _push_camera_siren_once(self) -> tuple[bool, str]:
-        """Kirim audio sirine khusus ke speaker fisik kamera via go2rtc backchannel (PCMU/8000 atau AAC)."""
+        """Kirim audio sirine khusus ke speaker fisik kamera via go2rtc backchannel (PCMU/8000 atau AAC).
+        Menggunakan URL HTTP lokal (tanpa spasi) agar go2rtc tidak menolak dengan 'source with spaces may be insecure'."""
         if not (cfg.SIREN_PUSH_CAMERA and SIREN_MP3_PATH.is_file()):
             return False, "Sirine kamera nonaktif atau file MP3 tidak ditemukan."
         from ..video.hub import hub
+        local_url = f"http://127.0.0.1:{cfg.V10_PORT}/api/siren/sound.mp3"
         used_codec = "pcmu"
-        ok, msg = hub.play_audio_to_camera(str(SIREN_MP3_PATH), codec="pcmu", is_file=True)
+        ok, msg = hub.play_audio_to_camera(local_url, codec="pcmu", is_file=True)
         if not ok:
             used_codec = "aac"
-            ok, msg = hub.play_audio_to_camera(str(SIREN_MP3_PATH), codec="aac", is_file=True)
+            ok, msg = hub.play_audio_to_camera(local_url, codec="aac", is_file=True)
         label = "PCMU/8000" if used_codec == "pcmu" else "AAC/16000"
         with self._lock:
             self._state["cam_siren_active"] = bool(ok)
@@ -392,12 +394,16 @@ class SirenService:
     def _alarm_loop(self):
         last_notify = time.time()
         last_cam_push = 0.0
-        self._trigger_ezviz_cloud_siren()
+        last_ezviz_push = 0.0
         while not self._stop_evt.is_set():
             with self._lock:
                 if not self._state["active"]:
                     break
             now = time.time()
+            # EZVIZ auto-stops built-in siren ~60 detik -> ulang tiap 55 detik selama alarm belum dimatikan
+            if now - last_ezviz_push >= 55.0:
+                last_ezviz_push = now
+                self._trigger_ezviz_cloud_siren()
             # File siren_custom.mp3 berdurasi ~8.15 detik -> kirim ulang tiap 8.3 detik via go2rtc backchannel
             if cfg.SIREN_PUSH_CAMERA and (now - last_cam_push >= 8.3):
                 last_cam_push = now

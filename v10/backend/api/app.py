@@ -200,14 +200,14 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "14.2",
+        "version": "14.3",
         "version_code": 19,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(apk.stat().st_size / 1024, 1) if apk.is_file() else 0,
         "highlights": [
-            "CCTV Satpam v14.2: Integrasi EZVIZ Cloud API (pyezvizapi) untuk Kontrol Lampu Sorot & Sirine Bawaan Kamera Fisik",
-            "Perbaikan Backchannel Speaker Kamera EZVIZ (go2rtc PCMU/8000) untuk Sirine & Komunikasi 2-Arah",
+            "CCTV Satpam v14.3: Perbaikan Kritis Sirine & Audio 2-Arah go2rtc (HTTP lokal bebas spasi -> hilang HTTP 400)",
+            "EZVIZ Cloud API: pemicu sirine langsung (switch_sound_alarm) + lampu sorot fisik otomatis",
             "Sirine Darurat Khusus Berbunyi Terus-Menerus Sampai Dimatikan Admin/User (App & Telegram)",
             "Mode Penglihatan Malam (Auto / Enhance / IR / Full Color) + Aksi Orang Malam (Auto-Siaga / Biasa)",
             "Patroli Putar PTZ Otomatis Tiap 30 Menit + Kirim Foto ke Telegram, Discord & WhatsApp",
@@ -475,6 +475,19 @@ def siren_sound_ep():
     if not p.is_file():
         raise HTTPException(404, "File audio sirine tidak ditemukan.")
     return FileResponse(str(p), media_type="audio/mpeg", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/api/audio/tmp-talk/{clip_name}")
+def audio_tmp_talk_ep(clip_name: str, request: Request):
+    """Endpoint khusus loopback (127.0.0.1) agar go2rtc dapat menarik audio push-to-talk tanpa spasi path."""
+    client_host = (request.client.host if request.client else "").strip()
+    if client_host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        raise HTTPException(403, "Hanya untuk loopback lokal go2rtc.")
+    found = audio_svc.get_tmp_talk_clip(clip_name)
+    if not found:
+        raise HTTPException(404, "Klip audio sementara sudah kedaluwarsa.")
+    data, ctype = found
+    return Response(content=data, media_type=ctype, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/siren/trigger")
@@ -874,7 +887,7 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(time.time() - _BOOT_TS))
     return {
-        "version": "14.2",
+        "version": "14.3",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",

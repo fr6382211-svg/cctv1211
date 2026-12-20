@@ -252,7 +252,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "14.2" and ver["version_code"] == 19, ver
+    assert ver["version"] == "14.3" and ver["version_code"] == 19, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -679,6 +679,32 @@ def test_v14_2_ezviz_cloud():
         # 5) Auto-install pyezvizapi present in switch_to_v10.bat
         bat_txt = (ROOT / "v10" / "scripts" / "switch_to_v10.bat").read_text(encoding="utf-8")
         assert "pyezvizapi" in bat_txt
+
+        # 6) v14.3: go2rtc audio backchannel MUST use space-free localhost HTTP URL (fixes HTTP 400 spaces error!)
+        from v10.backend.video.hub import hub
+        from v10.backend.services import audio as audio_svc
+        pushed_urls = []
+        old_play = hub.play_audio_to_camera
+        hub.play_audio_to_camera = lambda src, codec="pcmu", is_file=True: (pushed_urls.append((src, codec)), (True, "OK"))[1]
+        try:
+            ok_push, _ = siren_svc.siren._push_camera_siren_once()
+            assert ok_push is True and pushed_urls
+            assert pushed_urls[-1][0] == f"http://127.0.0.1:{cfg.V10_PORT}/api/siren/sound.mp3"
+            assert " " not in pushed_urls[-1][0]
+            # Reject raw space-containing paths honestly
+            old_up = hub.is_api_up
+            hub.is_api_up = lambda timeout=1.0: True
+            try:
+                ok_sp, msg_sp = old_play("C:/Users/Nama User/siren.mp3", codec="pcmu")
+                assert ok_sp is False and "spasi" in msg_sp.lower(), msg_sp
+            finally:
+                hub.is_api_up = old_up
+        finally:
+            hub.play_audio_to_camera = old_play
+        ck = audio_svc.register_tmp_talk_clip(b"FAKE_AUDIO", ".mp3")
+        assert audio_svc.get_tmp_talk_clip(ck)[0] == b"FAKE_AUDIO"
+        audio_svc.delete_tmp_talk_clip(ck)
+        assert audio_svc.get_tmp_talk_clip(ck) is None
     finally:
         (cfg.EZVIZ_ENABLED, cfg.EZVIZ_ACCOUNT, cfg.EZVIZ_PASSWORD, cfg.EZVIZ_REGION, cfg.EZVIZ_SERIAL) = old_env
         cfg.update_env = old_upd
