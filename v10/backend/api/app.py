@@ -22,6 +22,7 @@ from ..services import report as report_svc
 from ..services import siren as siren_svc
 from ..services import storage as storage_svc
 from ..services import tg_bot as tg_bot_svc
+from ..services import tg_live_page
 from ..services import timelapse as timelapse_svc
 from ..services import tunnel as tunnel_svc
 from ..settings import BASE_DIR, V10_DIR, cfg
@@ -200,17 +201,17 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "16.0",
+        "version": "16.1",
         "version_code": 19,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(apk.stat().st_size / 1024, 1) if apk.is_file() else 0,
         "highlights": [
-            "CCTV Satpam v16.0: Rombak Besar AI Profil Orang (Sedang Apa, Warna & Jenis Pakaian, Ciri-Ciri Fisik & Bawaan, Analisis Gerak-Gerik & Skor Bahaya 0-100)",
-            "Deteksi Benda Berbahaya (Pisau/Gunting/Pentungan), Postur Jongkok/Merangkak, Mondar-Mandir & Berlari + Auto-Sirine Ancaman Kritis",
+            "CCTV Satpam v16.1: Live Video Smooth Tanpa Delay di Telegram (Telegram Mini App WebRTC /tg-live + 25fps Smooth MJPEG + /live & /video)",
+            "AI Profil Orang v16.0: Sedang Apa, Warna & Jenis Pakaian, Ciri-Ciri Fisik & Bawaan, Analisis Gerak-Gerik & Skor Bahaya 0-100",
             "Suara Live CCTV Otomatis Aktif, Realtime & Anti-Delay (WebRTC playoutDelayHint=0 + FFmpeg nobuffer/low_delay)",
             "Integrasi EZVIZ Cloud API (Lampu Sorot Fisik + Auto-Silence Beep Deteksi) & Sirine 4-Kanal",
-            "Telegram /analisa & Kartu Live Intelijen Orang di Aplikasi",
+            "Patroli Putar PTZ Otomatis Tiap 30 Menit + Kirim Foto ke Telegram, Discord & WhatsApp",
         ],
     }
 
@@ -366,7 +367,7 @@ async def live_mjpeg_ep(request: Request, user: dict = Depends(require_auth)):
                 now = time.time()
                 jpg = b""
                 if detector.latest_jpg and (now - detector.latest_jpg_ts) < 4.0:
-                    if detector.latest_jpg_ts > last_sent_ts or (now - last_sent_ts) >= 0.14:
+                    if detector.latest_jpg_ts > last_sent_ts or (now - last_sent_ts) >= 0.04:
                         jpg = detector.latest_jpg
                         last_sent_ts = now
                 else:
@@ -385,7 +386,7 @@ async def live_mjpeg_ep(request: Request, user: dict = Depends(require_auth)):
                         + jpg
                         + b"\r\n"
                     )
-                    await asyncio.sleep(0.14)
+                    await asyncio.sleep(0.04)
                 else:
                     await asyncio.sleep(0.5)
         finally:
@@ -921,7 +922,7 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(time.time() - _BOOT_TS))
     return {
-        "version": "16.0",
+        "version": "16.1",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",
@@ -974,6 +975,15 @@ def audit_csv_ep(user: dict = Depends(require_admin)):
         content=db.export_audit_csv(limit=500),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="cctv_v10_audit.csv"'},
+    )
+
+
+@app.get("/tg-live")
+def tg_live_ep():
+    """Halaman Telegram Mini App Live Video Ultra-Smooth (WebRTC + 25fps MJPEG + Kontrol Cepat)."""
+    return HTMLResponse(
+        content=tg_live_page.render_tg_live_html(),
+        headers={"Cache-Control": "no-store"},
     )
 
 

@@ -252,7 +252,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "16.0" and ver["version_code"] == 19, ver
+    assert ver["version"] == "16.1" and ver["version_code"] == 19, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -808,6 +808,26 @@ def test_v16_0_person_profiler():
         msgs = []
         tg_svc.tg_bot.handle_command("/analisa", send_text_fn=msgs.append)
         assert msgs and "Analisa" in msgs[-1], msgs
+
+        # 5) v16.1: Telegram Mini App Live Video Smooth (WebRTC + 25fps + HMAC token)
+        from v10.backend.services import auth as auth_svc
+        from v10.backend.services import tunnel as tun_svc
+        tg_tok = auth_svc.create_tg_webapp_token(ttl_sec=600)
+        tg_u = auth_svc.verify_token(tg_tok)
+        assert tg_u and tg_u["role"] == "admin" and tg_u.get("via") == "telegram_webapp", tg_u
+        page = api_mod.tg_live_ep()
+        raw_html = getattr(page, "body", None) or getattr(page, "content", "")
+        html = raw_html.decode("utf-8", "ignore") if isinstance(raw_html, (bytes, bytearray)) else str(raw_html)
+        assert "telegram-web-app.js" in html and "playoutDelayHint" in html and "/api/webrtc/offer" in html
+        old_get_url = tun_svc.tunnel.get_url
+        tun_svc.tunnel.get_url = lambda: "https://demo-cctv.trycloudflare.com"
+        try:
+            markups = []
+            tg_svc.tg_bot.handle_command("/live", send_text_fn=msgs.append, reply_markup_sink=markups)
+            btn0 = markups[-1]["inline_keyboard"][0][0]
+            assert "web_app" in btn0 and "/tg-live?access_token=" in btn0["web_app"]["url"], btn0
+        finally:
+            tun_svc.tunnel.get_url = old_get_url
     finally:
         cfg.NIGHT_PERSON_ACTION, cfg.NIGHT_VISION_MODE = old_npa, old_nv
     print("[OK] v16.0 AI Profil Orang (Sedang Apa, Pakaian HSV, Ciri-Ciri, Gerak-Gerik, Skor Bahaya 0-100 & /analisa) lulus")

@@ -28,12 +28,15 @@ from ..video.hub import hub
 from ..video.recorder import recorder
 from ..video.watchdog import watchdog
 from . import audio as audio_svc
+from . import auth as auth_svc
 from . import ezviz_cloud as ezviz_svc
 from . import siren as siren_svc
 from . import notifier, ptz, report, storage, timelapse, tunnel
 
 _BOT_COMMANDS = [
     {"command": "menu", "description": "Buka Panel Kontrol Interaktif (seperti Aplikasi)"},
+    {"command": "live", "description": "Tonton Live Video Smooth Tanpa Delay (Mini App)"},
+    {"command": "video", "description": "Rekam & kirim video live 5 detik 25fps ke chat"},
     {"command": "sirine", "description": "Sirine darurat: /sirine on|off|auto|manual"},
     {"command": "stop", "description": "MATIKAN sirine & lampu darurat seketika"},
     {"command": "lampu", "description": "Lampu CCTV: /lampu on|off|auto"},
@@ -113,6 +116,30 @@ class TelegramBotService:
             return jpg
         return detector.latest_jpg or None
 
+    def _tg_live_url(self) -> str:
+        tun_url = (tunnel.tunnel.get_url() or "").strip().rstrip("/")
+        if not tun_url.startswith("https://"):
+            return ""
+        tok = auth_svc.create_tg_webapp_token(ttl_sec=86400)
+        return f"{tun_url}/tg-live?access_token={urllib.parse.quote(tok)}"
+
+    def _sync_chat_menu_button(self, live_url: str):
+        if not (cfg.TELEGRAM_TOKEN and live_url.startswith("https://")):
+            return
+        try:
+            payload = {
+                "menu_button": {
+                    "type": "web_app",
+                    "text": "📺 Live CCTV",
+                    "web_app": {"url": live_url},
+                }
+            }
+            if cfg.TELEGRAM_CHAT_ID:
+                payload["chat_id"] = cfg.TELEGRAM_CHAT_ID
+            self._api("setChatMenuButton", payload, timeout=8.0)
+        except Exception:
+            pass
+
     def _menu_markup(self) -> dict:
         s_st = siren_svc.siren.status()
         siren_btn = (
@@ -127,7 +154,13 @@ class TelegramBotService:
         )
         alarm_lbl = "🔔 Alarm: ON" if cfg.INSTANT_ALARM else "🔔 Alarm: OFF"
         priv_lbl = "🙈 Privasi: ON" if cfg.PRIVACY_MODE else "👁️ Privasi: OFF"
+        live_url = self._tg_live_url()
         tun_url = tunnel.tunnel.get_url()
+        row_live = (
+            [{"text": "📺 Tonton Live Smooth (Tanpa Delay)", "web_app": {"url": live_url}}]
+            if live_url
+            else [{"text": "📺 Live Video Smooth (/live)", "callback_data": "cb:live"}]
+        )
         row6 = (
             [{"text": "🌐 Buka App Web/4G", "url": tun_url}, {"text": "🔄 Refresh", "callback_data": "cb:menu"}]
             if tun_url
@@ -135,6 +168,7 @@ class TelegramBotService:
         )
         return {
             "inline_keyboard": [
+                row_live,
                 [siren_btn, light_btn],
                 [{"text": "📸 Live Foto", "callback_data": "cb:foto"}, {"text": "🕵️ Analisa Orang", "callback_data": "cb:analisa"}],
                 [{"text": "🎧 Dengar Jernih", "callback_data": "cb:dengar"}, {"text": "🎬 Klip Terakhir", "callback_data": "cb:klip"}],
@@ -311,7 +345,59 @@ class TelegramBotService:
             _send_txt(reply, self._menu_markup())
             return reply
 
-        if cmd in ("/foto", "/live", "/cek"):
+        if cmd == "/live":
+            live_url = self._tg_live_url()
+            if live_url:
+                self._sync_chat_menu_button(live_url)
+                kb = {
+                    "inline_keyboard": [
+                        [{"text": "📺 BUKA LIVE VIDEO SMOOTH (TANPA DELAY)", "web_app": {"url": live_url}}],
+                        [{"text": "🎞️ Kirim Klip 5 Detik ke Chat", "callback_data": "cb:video"}, {"text": "🏠 Menu", "callback_data": "cb:menu"}],
+                    ]
+                }
+                msg = (
+                    "📺 Live Video Smooth Siap Ditonton di Dalam Telegram!\n"
+                    "• Mode: WebRTC Tanpa Delay (< 300ms) + Smooth 25fps + Suara Live Otomatis\n"
+                    "• Dilengkapi PTZ, Sirine, Lampu & Profil Orang AI langsung di layar.\n\n"
+                    "Tekan tombol di bawah:"
+                )
+                _send_txt(msg, kb)
+                return msg
+            msg = "⏳ Direct Tunnel HTTPS sedang disiapkan agar Live Mini App bisa dibuka di dalam Telegram. Ketik /video untuk cuplikan video 5 detik sekarang atau coba /live 10 detik lagi."
+            _send_txt(msg, {"inline_keyboard": [[{"text": "🎞️ Kirim Video 5 Detik", "callback_data": "cb:video"}, {"text": "🏠 Menu", "callback_data": "cb:menu"}]]})
+            return msg
+
+        if cmd == "/video":
+            import subprocess
+            import tempfile
+            from ..settings import find_ffmpeg
+            ff = find_ffmpeg()
+            src = hub.local_rtsp_url() if hub.is_api_up(0.6) else cfg.RTSP_URL
+            if not (ff and src):
+                msg = "⚠️ FFmpeg atau RTSP kamera belum siap untuk merekam video live."
+                _send_txt(msg, self._menu_markup())
+                return msg
+            _send_txt("🎞️ Merekam cuplikan live 5 detik smooth (25fps + suara jernih)...")
+            tmp_mp4 = pathlib.Path(tempfile.gettempdir()) / f"cctv_live_{int(time.time())}.mp4"
+            try:
+                cmd_ff = [
+                    ff, "-y", "-hide_banner", "-loglevel", "error",
+                    "-rtsp_transport", "tcp", "-i", src,
+                    "-t", "5", "-c:v", "copy", "-c:a", "aac", "-b:a", "96k",
+                    "-movflags", "+faststart", str(tmp_mp4),
+                ]
+                r = subprocess.run(cmd_ff, timeout=20, capture_output=True)
+                if r.returncode == 0 and tmp_mp4.is_file() and tmp_mp4.stat().st_size > 10_000:
+                    cap = f"🎞️ Live Video CCTV ({datetime.datetime.now().strftime('%d-%m-%Y %H:%M:%S')})"
+                    _send_vid(tmp_mp4, cap, self._menu_markup())
+                    return cap
+                msg = "⚠️ Gagal merekam video live saat ini (kamera mungkin sedang reconnect)."
+                _send_txt(msg, self._menu_markup())
+                return msg
+            finally:
+                tmp_mp4.unlink(missing_ok=True)
+
+        if cmd in ("/foto", "/cek"):
             jpg = grab_pic()
             if jpg:
                 cap = (
@@ -856,6 +942,8 @@ class TelegramBotService:
             "cb:light_on": ("/lampu on", True),
             "cb:light_off": ("/lampu off", True),
             "cb:foto": ("/foto", False),
+            "cb:live": ("/live", False),
+            "cb:video": ("/video", False),
             "cb:analisa": ("/analisa", False),
             "cb:dengar": ("/dengar 10", False),
             "cb:klip": ("/klip", False),
@@ -956,6 +1044,7 @@ class TelegramBotService:
     def _poll_loop(self):
         offset = 0
         registered_token = ""
+        synced_menu_url = ""
         while not self._stop.is_set():
             if not (cfg.TELEGRAM_TOKEN and cfg.TELEGRAM_CHAT_ID):
                 self.running = False
@@ -964,6 +1053,10 @@ class TelegramBotService:
             if registered_token != cfg.TELEGRAM_TOKEN:
                 self._register_commands()
                 registered_token = cfg.TELEGRAM_TOKEN
+            live_u = self._tg_live_url()
+            if live_u and live_u.split("?")[0] != synced_menu_url:
+                self._sync_chat_menu_button(live_u)
+                synced_menu_url = live_u.split("?")[0]
             self.running = True
             try:
                 allowed = urllib.parse.quote(json.dumps(["message", "edited_message", "callback_query"]))

@@ -420,7 +420,7 @@ class DetectorEngine:
                 self.last_frame_ts = now
                 self._last_frame = frame
                 self._pre_frames.append(frame)
-                jpg_interval = 0.12 if self.mjpeg_clients > 0 else 0.45
+                jpg_interval = 0.04 if self.mjpeg_clients > 0 else 0.45
                 if now - self.latest_jpg_ts >= jpg_interval:
                     try:
                         gray_small = cv2.resize(frame, (64, 36))
@@ -429,7 +429,8 @@ class DetectorEngine:
                         pass
                     self.night_active = self.is_night_vision_active()
                     disp_frame = self._enhance_night_frame(frame)
-                    ok_live, enc_live = cv2.imencode(".jpg", disp_frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                    q_jpg = 72 if self.mjpeg_clients > 0 else 75
+                    ok_live, enc_live = cv2.imencode(".jpg", disp_frame, [cv2.IMWRITE_JPEG_QUALITY, q_jpg])
                     if ok_live:
                         self.latest_jpg = enc_live.tobytes()
                         self.latest_jpg_ts = now

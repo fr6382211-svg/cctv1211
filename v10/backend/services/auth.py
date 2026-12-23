@@ -51,6 +51,32 @@ def _verify_local_token(tok: str) -> dict | None:
     return None
 
 
+def create_tg_webapp_token(ttl_sec: int = 86400) -> str:
+    """Buat token bertanda tangan HMAC (berlaku 24 jam) untuk Telegram Mini App Live Video tanpa login ulang."""
+    secret = (cfg.TELEGRAM_TOKEN or cfg.WEB_PASS or "v16-tg-live").encode("utf-8")
+    exp = int(time.time()) + max(300, int(ttl_sec))
+    raw = f"tg|{exp}"
+    sig = hmac.new(secret, raw.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+    return base64.urlsafe_b64encode(f"{raw}|{sig}".encode("utf-8")).decode("ascii")
+
+
+def verify_tg_webapp_token(tok: str) -> dict | None:
+    try:
+        dec = base64.urlsafe_b64decode(tok.encode("ascii")).decode("utf-8")
+        prefix, exp_s, sig = dec.split("|", 2)
+        if prefix != "tg":
+            return None
+        if int(exp_s) < int(time.time()):
+            return None
+        secret = (cfg.TELEGRAM_TOKEN or cfg.WEB_PASS or "v16-tg-live").encode("utf-8")
+        expected = hmac.new(secret, f"tg|{exp_s}".encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+        if hmac.compare_digest(sig, expected):
+            return {"email": cfg.ADMIN_EMAIL or "admin@local", "role": "admin", "via": "telegram_webapp"}
+    except Exception:
+        pass
+    return None
+
+
 def sign_in(email: str, password: str) -> dict:
     em = (email or "").strip().lower()
     if cfg.SUPABASE_URL and cfg.SUPABASE_PUBLISHABLE_KEY:
@@ -112,6 +138,9 @@ def refresh_session(refresh_token: str) -> dict | None:
 def verify_token(token: str) -> dict | None:
     if not token:
         return None
+    tg_u = verify_tg_webapp_token(token)
+    if tg_u:
+        return tg_u
     loc = _verify_local_token(token)
     if loc:
         return loc
