@@ -40,6 +40,7 @@ _BOT_COMMANDS = [
     {"command": "ezviz", "description": "EZVIZ Cloud (lampu & sirine): /ezviz status|set|test|otp"},
     {"command": "malam", "description": "Mode malam: /malam auto|ir|color|siaga|biasa"},
     {"command": "foto", "description": "Ambil foto live kamera sekarang"},
+    {"command": "analisa", "description": "Analisa orang live: sedang apa, pakaian, ciri & bahaya"},
     {"command": "dengar", "description": "Rekam & dengar suara jernih CCTV 10 detik"},
     {"command": "audio", "description": "Atur filter anti-noise: /audio strong|voice|light|off"},
     {"command": "klip", "description": "Kirim video klip kejadian terakhir (MP4)"},
@@ -135,12 +136,13 @@ class TelegramBotService:
         return {
             "inline_keyboard": [
                 [siren_btn, light_btn],
-                [{"text": "📸 Live Foto", "callback_data": "cb:foto"}, {"text": "🎧 Dengar Jernih", "callback_data": "cb:dengar"}],
-                [{"text": "🎬 Klip Terakhir", "callback_data": "cb:klip"}, {"text": "🕹️ Kontrol PTZ", "callback_data": "cb:ptz"}],
-                [{"text": "🚨 Kejadian & Analitik", "callback_data": "cb:events"}, {"text": "☁️ Drive & Timelapse", "callback_data": "cb:drive"}],
-                [{"text": "🚗 Plat Nomor", "callback_data": "cb:plates"}, {"text": "🤖 Ringkas AI", "callback_data": "cb:ringkas"}],
-                [{"text": alarm_lbl, "callback_data": "cb:toggle_alarm"}, {"text": priv_lbl, "callback_data": "cb:toggle_privasi"}],
-                [{"text": "⚙️ Atur & Audit", "callback_data": "cb:settings"}, row6[0]],
+                [{"text": "📸 Live Foto", "callback_data": "cb:foto"}, {"text": "🕵️ Analisa Orang", "callback_data": "cb:analisa"}],
+                [{"text": "🎧 Dengar Jernih", "callback_data": "cb:dengar"}, {"text": "🎬 Klip Terakhir", "callback_data": "cb:klip"}],
+                [{"text": "🕹️ Kontrol PTZ", "callback_data": "cb:ptz"}, {"text": "🚨 Kejadian & Analitik", "callback_data": "cb:events"}],
+                [{"text": "☁️ Drive & Timelapse", "callback_data": "cb:drive"}, {"text": "🚗 Plat Nomor", "callback_data": "cb:plates"}],
+                [{"text": "🤖 Ringkas AI", "callback_data": "cb:ringkas"}, {"text": alarm_lbl, "callback_data": "cb:toggle_alarm"}],
+                [{"text": priv_lbl, "callback_data": "cb:toggle_privasi"}, {"text": "⚙️ Atur & Audit", "callback_data": "cb:settings"}],
+                [row6[0], row6[1]],
             ]
         }
 
@@ -326,6 +328,33 @@ class TelegramBotService:
             msg = "⚠️ Kamera belum mengirim gambar saat ini. Tekan /cari atau tombol di bawah untuk memindai kamera."
             _send_txt(msg, {"inline_keyboard": [[{"text": "🔍 Cari Kamera", "callback_data": "cb:heal"}, {"text": "🏠 Menu", "callback_data": "cb:menu"}]]})
             return msg
+
+        if cmd in ("/analisa", "/profil", "/orang"):
+            from ..ai import person_profiler
+            res, jpg = detector.analyze_live_frame(use_deepseek=True)
+            if not res.get("found"):
+                # Jika saat ini kosong, tampilkan juga profil orang terakhir yang tercatat (bila ada)
+                last_p = detector.latest_person_profile
+                base_msg = f"🕵️ Analisa Live CCTV:\n{res.get('message') or 'Tidak ada orang terdeteksi saat ini (area kosong/aman).'}"
+                if last_p:
+                    base_msg += f"\n\n📌 Profil Orang Terakhir ({last_p.get('ts', '-')}):\n" + person_profiler.format_profile_lines(last_p)
+                if jpg:
+                    _send_pic(jpg, base_msg, self._menu_markup())
+                else:
+                    _send_txt(base_msg, self._menu_markup())
+                return base_msg
+            prof = res.get("profile") or {}
+            cap = (
+                f"🕵️ Analisa Intelijen Orang Live ({prof.get('ts', '-')})\n"
+                + person_profiler.format_profile_lines(prof)
+                + (f"\n\n🤖 DeepSeek: {res.get('summary')}" if res.get("summary") else "")
+            )
+            kb = notifier.siren_stop_markup() if prof.get("danger_verdict") in ("BERBAHAYA", "KRITIS") else self._menu_markup()
+            if jpg:
+                _send_pic(jpg, cap, kb)
+            else:
+                _send_txt(cap, kb)
+            return cap
 
         if cmd == "/klip":
             vp = self._latest_clip_path()
@@ -827,6 +856,7 @@ class TelegramBotService:
             "cb:light_on": ("/lampu on", True),
             "cb:light_off": ("/lampu off", True),
             "cb:foto": ("/foto", False),
+            "cb:analisa": ("/analisa", False),
             "cb:dengar": ("/dengar 10", False),
             "cb:klip": ("/klip", False),
             "cb:ptz_up": ("/putar atas", True),

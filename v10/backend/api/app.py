@@ -200,17 +200,17 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "15.0",
+        "version": "16.0",
         "version_code": 19,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(apk.stat().st_size / 1024, 1) if apk.is_file() else 0,
         "highlights": [
-            "CCTV Satpam v15.0: Suara Live CCTV Otomatis Aktif, Realtime & Anti-Delay (WebRTC playoutDelayHint=0 + FFmpeg nobuffer/low_delay + Drift Guard)",
-            "Auto-Silence Beep Deteksi Bawaan Kamera EZVIZ & Kontrol Lampu Sorot Fisik via EZVIZ Cloud API",
-            "Sirine Darurat 4-Kanal Berbunyi Terus-Menerus Sampai Dimatikan Admin/User (App & Telegram)",
-            "Mode Penglihatan Malam (Auto / Enhance / IR / Full Color) + Aksi Orang Malam (Auto-Siaga / Biasa)",
-            "Patroli Putar PTZ Otomatis Tiap 30 Menit + Kirim Foto ke Telegram, Discord & WhatsApp",
+            "CCTV Satpam v16.0: Rombak Besar AI Profil Orang (Sedang Apa, Warna & Jenis Pakaian, Ciri-Ciri Fisik & Bawaan, Analisis Gerak-Gerik & Skor Bahaya 0-100)",
+            "Deteksi Benda Berbahaya (Pisau/Gunting/Pentungan), Postur Jongkok/Merangkak, Mondar-Mandir & Berlari + Auto-Sirine Ancaman Kritis",
+            "Suara Live CCTV Otomatis Aktif, Realtime & Anti-Delay (WebRTC playoutDelayHint=0 + FFmpeg nobuffer/low_delay)",
+            "Integrasi EZVIZ Cloud API (Lampu Sorot Fisik + Auto-Silence Beep Deteksi) & Sirine 4-Kanal",
+            "Telegram /analisa & Kartu Live Intelijen Orang di Aplikasi",
         ],
     }
 
@@ -640,6 +640,25 @@ def events_ep(limit: int = 50, suspicious_only: bool = False, q: str = "", user:
     return {"ok": True, "events": db.list_events(limit=limit, suspicious_only=suspicious_only, q=q)}
 
 
+@app.get("/api/person/latest")
+def person_latest_ep(user: dict = Depends(require_auth)):
+    prof = dict(detector.latest_person_profile or {})
+    age = round(max(0.0, time.time() - detector.latest_person_profile_ts), 1) if detector.latest_person_profile_ts else None
+    return {
+        "ok": True,
+        "has_profile": bool(prof),
+        "age_sec": age,
+        "person_active": detector.is_person_active(),
+        "profile": prof,
+    }
+
+
+@app.post("/api/person/analyze-now")
+def person_analyze_now_ep(user: dict = Depends(require_auth)):
+    res, _ = detector.analyze_live_frame(use_deepseek=True)
+    return res
+
+
 @app.get("/api/analytics")
 def analytics_ep(days: int = 7, user: dict = Depends(require_auth)):
     return {"ok": True, **db.compute_analytics(days=days)}
@@ -902,7 +921,7 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(time.time() - _BOOT_TS))
     return {
-        "version": "15.0",
+        "version": "16.0",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",
@@ -938,6 +957,7 @@ def status_ep(user: dict = Depends(require_auth)):
         "siren": siren_svc.siren.status(),
         "siren_active": siren_svc.siren.status()["active"],
         "ezviz": ezviz_svc.ezviz_cloud.status(),
+        "latest_person": detector.latest_person_profile or None,
         "night_active": detector.night_active or detector.is_night_vision_active(),
         "frame_luma": detector.frame_luma,
     }

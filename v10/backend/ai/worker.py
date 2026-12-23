@@ -28,6 +28,8 @@ class AIWorker:
                 risk=res["risk_level"],
                 provider=res["provider"],
                 status="fallback" if res.get("fallback") else "done",
+                person_profile=res.get("person_profile") or None,
+                threat_score=res.get("threat_score"),
                 db_path=self.db_path,
             )
             db.finish_ai_job(job["id"], ok=True, db_path=self.db_path)

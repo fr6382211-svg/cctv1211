@@ -69,12 +69,15 @@
   let micAudioCtx: AudioContext | null = null;
   let dspMap = new WeakMap<HTMLMediaElement, { ctx: AudioContext; hp: BiquadFilterNode; lp: BiquadFilterNode; peak: BiquadFilterNode; gain: GainNode }>();
 
-  // Events & Analytics
+  // Events & Analytics + AI Person Profiler v16.0
   let events = $state<any[]>([]);
   let eventsQ = $state('');
   let eventsSus = $state(false);
   let analytics = $state<any>(null);
   let openClipUid = $state('');
+  let livePersonProfile = $state<any>(null);
+  let livePersonSummary = $state('');
+  let livePersonBusy = $state(false);
 
   // Drive, Local Recordings & Timelapse
   let driveSubTab = $state<'gdrive' | 'local' | 'timelapse'>('gdrive');
@@ -594,6 +597,40 @@
       stream.getTracks().forEach((t) => t.stop());
       toast('Perangkat belum mendukung perekaman suara', true);
     }
+  }
+
+  function personVerdictStyle(verdict: string) {
+    const v = String(verdict || 'AMAN').toUpperCase();
+    if (v === 'KRITIS') return 'bg-rose-600 text-white border-rose-400';
+    if (v === 'BERBAHAYA') return 'bg-orange-500/25 text-orange-200 border-orange-400/60';
+    if (v === 'WASPADA') return 'bg-amber-500/20 text-amber-200 border-amber-400/50';
+    return 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40';
+  }
+
+  function personBarColor(score: number) {
+    if (score >= 75) return 'bg-rose-500';
+    if (score >= 52) return 'bg-orange-500';
+    if (score >= 28) return 'bg-amber-400';
+    return 'bg-emerald-400';
+  }
+
+  async function analyzePersonNow() {
+    livePersonBusy = true;
+    try {
+      const r = await apiFetch('/api/person/analyze-now', { method: 'POST' });
+      const d = await r.json();
+      if (d.found && d.profile) {
+        livePersonProfile = d.profile;
+        livePersonSummary = d.summary || '';
+        toast(`🕵️ Profil selesai: ${d.profile.danger_verdict} (${d.profile.threat_score}/100)`);
+      } else {
+        livePersonSummary = d.message || 'Area depan kamera tampak kosong / aman.';
+        toast(livePersonSummary);
+      }
+    } catch {
+      toast('Gagal menganalisa frame live', true);
+    }
+    livePersonBusy = false;
   }
 
   async function saveAudioConfig() {
@@ -1455,6 +1492,61 @@
           {/if}
         </section>
 
+        <!-- AI Person Profiler & Behavioral Threat Intelligence v16.0 -->
+        {@const activePerson = livePersonProfile || status?.latest_person}
+        <section class="rounded-2xl border border-white/10 bg-slate-900/75 p-4 space-y-3 shadow-lg">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-sm font-bold flex items-center gap-2">
+                <span>🕵️ Intelijen Profil Orang &amp; Gerak-Gerik</span>
+                {#if activePerson?.danger_verdict}
+                  <span class="px-2 py-0.5 rounded-full text-[10px] font-black border {personVerdictStyle(activePerson.danger_verdict)}">
+                    {activePerson.danger_verdict} · {activePerson.threat_score ?? 0}/100
+                  </span>
+                {/if}
+              </h2>
+              <p class="text-[11px] text-slate-400">Otomatis membaca aktivitas, pakaian, ciri fisik &amp; potensi bahaya secara real-time.</p>
+            </div>
+            <button disabled={livePersonBusy} onclick={analyzePersonNow} class="px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/35 text-emerald-200 text-xs font-bold disabled:opacity-50">
+              {livePersonBusy ? 'Menganalisa...' : '🔍 Analisa Orang Sekarang'}
+            </button>
+          </div>
+          {#if activePerson?.activity}
+            <div class="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+              <div class="h-full transition-all duration-300 {personBarColor(activePerson.threat_score ?? 0)}" style="width:{Math.max(4, Math.min(100, activePerson.threat_score ?? 0))}%"></div>
+            </div>
+            <div class="grid sm:grid-cols-2 gap-2 text-xs">
+              <div class="rounded-xl bg-slate-950/80 border border-white/10 p-2.5">
+                <div class="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Sedang Apa</div>
+                <div class="text-slate-100 mt-0.5 font-medium">{activePerson.activity}</div>
+              </div>
+              <div class="rounded-xl bg-slate-950/80 border border-white/10 p-2.5">
+                <div class="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Pakaian</div>
+                <div class="text-slate-100 mt-0.5">{activePerson.clothing}</div>
+              </div>
+              <div class="rounded-xl bg-slate-950/80 border border-white/10 p-2.5">
+                <div class="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Ciri-Ciri &amp; Bawaan</div>
+                <div class="text-slate-100 mt-0.5">{activePerson.traits}</div>
+              </div>
+              <div class="rounded-xl bg-slate-950/80 border border-white/10 p-2.5">
+                <div class="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Gerak-Gerik &amp; Penilaian Bahaya</div>
+                <div class="text-slate-100 mt-0.5">{activePerson.behavior}</div>
+              </div>
+            </div>
+            {#if livePersonSummary}
+              <p class="text-xs text-emerald-200/90 bg-emerald-950/30 border border-emerald-500/20 rounded-xl p-2.5">🤖 {livePersonSummary}</p>
+            {/if}
+            <div class="text-[10px] text-slate-500 flex justify-between">
+              <span>Terakhir terdeteksi: {activePerson.ts || '-'}</span>
+              <span>{activePerson.ai_refined ? 'Diperkaya DeepSeek AI' : 'Analisa CV Lokal Realtime'}</span>
+            </div>
+          {:else}
+            <p class="text-xs text-slate-400 bg-slate-950/60 border border-white/5 rounded-xl p-3">
+              {livePersonSummary || 'Belum ada orang terdeteksi di depan kamera. Profil pakaian, ciri-ciri & gerak-gerik akan muncul otomatis saat orang terlihat.'}
+            </p>
+          {/if}
+        </section>
+
         <!-- Admin Quick Controls: Alarm + Privacy + Sirine HP + Laporan PDF + PTZ 4-Direction -->
         {#if role === 'admin'}
           <section class="grid sm:grid-cols-2 gap-4">
@@ -1538,7 +1630,7 @@
 
         <section class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-3">
           <div class="flex flex-wrap items-center gap-2">
-            <input bind:value={eventsQ} oninput={loadEvents} placeholder="Cari orang, motor, plat..." class="flex-1 min-w-[180px] rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm" />
+            <input bind:value={eventsQ} oninput={loadEvents} placeholder="Cari orang, baju merah, ransel, berbahaya, plat..." class="flex-1 min-w-[180px] rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm" />
             <label class="flex items-center gap-2 text-xs px-3 py-2 rounded-xl bg-slate-950 border border-white/10">
               <input type="checkbox" bind:checked={eventsSus} onchange={loadEvents} /> Hanya Mencurigakan
             </label>
@@ -1557,6 +1649,22 @@
                   </div>
                   {#if ev.photo_path}
                     <img src={mediaUrl('/api/media/' + ev.photo_path)} alt={ev.label} class="w-full max-h-56 object-cover rounded-lg bg-black" loading="lazy" />
+                  {/if}
+                  {#if ev.person_profile?.activity}
+                    <div class="rounded-lg bg-slate-900/90 border border-white/10 p-2.5 space-y-1.5 text-xs">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="font-bold text-slate-200">🕵️ Profil &amp; Gerak-Gerik Orang</span>
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-black border {personVerdictStyle(ev.person_profile.danger_verdict)}">
+                          {ev.person_profile.danger_verdict || 'AMAN'} · {ev.person_profile.threat_score ?? ev.threat_score ?? 0}/100
+                        </span>
+                      </div>
+                      <div class="grid sm:grid-cols-2 gap-1.5 text-[11px] text-slate-300">
+                        <div><b class="text-slate-400">Sedang Apa:</b> {ev.person_profile.activity}</div>
+                        <div><b class="text-slate-400">Pakaian:</b> {ev.person_profile.clothing}</div>
+                        <div><b class="text-slate-400">Ciri-Ciri:</b> {ev.person_profile.traits}</div>
+                        <div><b class="text-slate-400">Gerak-Gerik:</b> {ev.person_profile.behavior}</div>
+                      </div>
+                    </div>
                   {/if}
                   <p class="text-sm text-slate-200">{ev.ai_summary || 'Sedang diringkas di antrean background...'}</p>
                   <div class="flex items-center justify-between text-[11px] text-slate-500">

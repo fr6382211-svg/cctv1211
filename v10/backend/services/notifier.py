@@ -397,10 +397,19 @@ def send_alert_async(event: dict, jpg_bytes: bytes | None = None):
 
 
 def _dispatch(event: dict, jpg_bytes: bytes | None):
-    title = f"{'🚨 MENCURIGAKAN' if event.get('suspicious') else '📌 Deteksi'}: {event.get('label', 'Aktivitas')}"
+    from ..ai import person_profiler
+
+    prof = event.get("person_profile") if isinstance(event.get("person_profile"), dict) else {}
+    verdict = str(prof.get("danger_verdict") or "").upper()
+    if verdict in ("KRITIS", "BERBAHAYA"):
+        title = f"🚨 {verdict} ({int(prof.get('threat_score') or 0)}/100): {event.get('label', 'Orang')}"
+    else:
+        title = f"{'🚨 MENCURIGAKAN' if event.get('suspicious') else '📌 Deteksi'}: {event.get('label', 'Aktivitas')}"
     reasons = event.get("reasons") or []
     r_line = f"\nAlasan: {', '.join(reasons)}" if reasons else ""
-    text = f"{title}\nWaktu: {event.get('ts', '')}\nKamera: {cfg.CAMERA_ID}{r_line}"
+    p_lines = person_profiler.format_profile_lines(prof)
+    p_block = f"\n\n🕵️ Profil & Gerak-Gerik:\n{p_lines}" if p_lines else ""
+    text = f"{title}\nWaktu: {event.get('ts', '')}\nKamera: {cfg.CAMERA_ID}{r_line}{p_block}"
     img = jpg_bytes or b""
 
     if cfg.TELEGRAM_TOKEN and cfg.TELEGRAM_CHAT_ID:
@@ -409,7 +418,7 @@ def _dispatch(event: dict, jpg_bytes: bytes | None):
             send_telegram_text(text, reply_markup=kb)
 
     if cfg.DISCORD_WEBHOOK_URL:
-        send_discord_message(title, f"Waktu: {event.get('ts', '')}\nKamera: {cfg.CAMERA_ID}{r_line}", suspicious=bool(event.get("suspicious")), jpg_bytes=img)
+        send_discord_message(title, f"Waktu: {event.get('ts', '')}\nKamera: {cfg.CAMERA_ID}{r_line}{p_block}", suspicious=bool(event.get("suspicious")), jpg_bytes=img)
 
     if cfg.FONNTE_TOKEN and cfg.WA_TARGET:
         send_whatsapp_fonnte(text, jpg_bytes=img)

@@ -14,7 +14,7 @@ import threading
 import time
 import uuid
 from .. import db
-from ..ai import plate_ocr
+from ..ai import deepseek_pool, person_profiler, plate_ocr
 from ..settings import cfg, find_ffmpeg, parse_roi
 from .hub import hub
 
@@ -48,6 +48,10 @@ class DetectorEngine:
         self.online = False
         self.last_error = ""
         self._pre_frames: collections.deque = collections.deque(maxlen=60)
+        self.latest_person_profile: dict = {}
+        self.latest_person_profile_ts: float = 0.0
+        self._model = None
+        self._last_frame = None
 
     def is_stream_online(self) -> bool:
         return self.online and (time.time() - self.last_frame_ts) < 15.0
@@ -145,6 +149,9 @@ class DetectorEngine:
         crop_img=None,
         save_clip: bool = True,
         box_center_norm: tuple[float, float] | None = None,
+        box_wh_norm: tuple[float, float] | None = None,
+        nearby_items: list[str] | None = None,
+        person_count: int = 1,
     ) -> dict:
         if cfg.PRIVACY_MODE:
             return {"skipped": "privacy_mode", "uid": "", "suspicious": False}
@@ -153,11 +160,15 @@ class DetectorEngine:
         reasons: list[str] = []
         suspicious = False
         now_ts = time.time()
+        person_profile: dict = {}
+        threat_score = 0
 
         if category == "person":
             if (now_ts - self.last_person_ts) > 6.0 or self._person_streak_start <= 0.0:
                 self._person_streak_start = now_ts
             self.last_person_ts = now_ts
+            in_danger = bool(box_center_norm and self.point_in_danger_zone(box_center_norm[0], box_center_norm[1]))
+            loiter_hit = (now_ts - self._person_streak_start) >= cfg.LOITER_SECONDS
             if cfg.INSTANT_ALARM:
                 suspicious = True
                 reasons.append("Mode Siaga Penuh")
@@ -167,12 +178,35 @@ class DetectorEngine:
             if self.is_night_vision_active() and cfg.NIGHT_PERSON_ACTION == "siaga":
                 suspicious = True
                 reasons.append("Orang di Mode Penglihatan Malam (Auto-Siaga)")
-            if box_center_norm and self.point_in_danger_zone(box_center_norm[0], box_center_norm[1]):
+            if in_danger:
                 suspicious = True
                 reasons.append("Masuk Zona Terlarang")
-            if (now_ts - self._person_streak_start) >= cfg.LOITER_SECONDS:
+            if loiter_hit:
                 suspicious = True
                 reasons.append(f"Mondar-Mandir > {int(cfg.LOITER_SECONDS)} dtk")
+
+            cx_n, cy_n = box_center_norm or (0.5, 0.5)
+            w_n, h_n = box_wh_norm or (0.18, 0.48)
+            motion = person_profiler.behavior_tracker.observe(cx_n, cy_n, w_n, h_n, now_ts=now_ts)
+            person_profile = person_profiler.build_person_profile(
+                crop_img,
+                box_wh_norm=(w_n, h_n),
+                motion=motion,
+                nearby_items=nearby_items,
+                person_count=person_count,
+                is_night=self._is_night_hours() or self.is_night_vision_active(),
+                in_danger_zone=in_danger,
+                loiter_triggered=loiter_hit,
+                instant_alarm=cfg.INSTANT_ALARM,
+            )
+            person_profile["ts"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            threat_score = int(person_profile.get("threat_score") or 0)
+            if person_profile.get("danger_verdict") in ("BERBAHAYA", "KRITIS"):
+                suspicious = True
+                if person_profile.get("danger_reason") and person_profile["danger_reason"] not in reasons:
+                    reasons.append(f"Profil Bahaya ({person_profile['danger_verdict']} {threat_score}/100): {person_profile['danger_reason']}")
+            self.latest_person_profile = dict(person_profile)
+            self.latest_person_profile_ts = now_ts
 
         plate = ""
         if category == "vehicle" and cfg.PLATE_OCR_ENABLED and crop_img is not None:
@@ -204,16 +238,18 @@ class DetectorEngine:
             clip_path=clip_rel,
             camera_id=cfg.CAMERA_ID,
             plate_number=plate,
+            person_profile=person_profile,
+            threat_score=threat_score,
         )
-        # Picu sirine kontinu & lampu CCTV otomatis saat bahaya/maling terdeteksi di malam hari (atau siaga penuh)
-        in_danger_night = self._is_night_hours() or self.is_night_vision_active() or cfg.INSTANT_ALARM
+        # Picu sirine kontinu & lampu CCTV otomatis saat bahaya/maling terdeteksi di malam hari, siaga penuh, atau ancaman KRITIS (senjata/bahaya tinggi)
+        in_danger_night = self._is_night_hours() or self.is_night_vision_active() or cfg.INSTANT_ALARM or (person_profile.get("danger_verdict") == "KRITIS")
         if suspicious and cfg.SIREN_AUTO_ENABLED and in_danger_night and (
             category == "person" or "Masuk Zona Terlarang" in reasons
-        ) and not (self.is_night_vision_active() and cfg.NIGHT_PERSON_ACTION == "normal" and not self._is_night_hours() and not cfg.INSTANT_ALARM):
+        ) and not (self.is_night_vision_active() and cfg.NIGHT_PERSON_ACTION == "normal" and not self._is_night_hours() and not cfg.INSTANT_ALARM and person_profile.get("danger_verdict") != "KRITIS"):
             try:
                 from ..services import siren as siren_svc
                 siren_svc.siren.trigger_alarm(
-                    reason=f"{label}: {', '.join(reasons) or 'Tanda Bahaya'}",
+                    reason=f"{label}: {person_profile.get('activity') or ', '.join(reasons) or 'Tanda Bahaya'}",
                     by="auto_detector",
                     mode="auto",
                 )
@@ -237,8 +273,81 @@ class DetectorEngine:
             "reasons": reasons,
             "plate_number": plate,
             "camera_id": cfg.CAMERA_ID,
+            "person_profile": person_profile,
         })
         return ev
+
+    def analyze_live_frame(self, use_deepseek: bool = True) -> tuple[dict, bytes]:
+        """Jalankan analisa profil orang on-demand pada frame live terbaru (untuk tombol App & /analisa Telegram)."""
+        frame = self._last_frame
+        jpg = self.latest_jpg or b""
+        if frame is None:
+            if self.latest_person_profile:
+                return {"ok": True, "found": True, "cached": True, "profile": dict(self.latest_person_profile), "summary": ""}, jpg
+            return {"ok": False, "found": False, "message": "Belum ada frame kamera live yang tersedia saat ini."}, jpg
+        try:
+            import cv2
+            fh, fw = frame.shape[:2]
+            ok_j, enc = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 78])
+            if ok_j:
+                jpg = enc.tobytes()
+            if self._model is None:
+                if self.latest_person_profile:
+                    return {"ok": True, "found": True, "cached": True, "profile": dict(self.latest_person_profile), "summary": ""}, jpg
+                return {"ok": True, "found": False, "message": "Model YOLO sedang memuat, belum ada orang terdeteksi."}, jpg
+            results = self._model.predict(frame, imgsz=cfg.YOLO_IMGSZ, conf=cfg.CONF, verbose=False)
+            person_boxes = []
+            companion_items: list[str] = []
+            for r in results:
+                for box in (r.boxes or []):
+                    cid = int(box.cls[0])
+                    x1, y1, x2, y2 = [max(0, int(v)) for v in box.xyxy[0].tolist()]
+                    if cid == 0:
+                        person_boxes.append((x1, y1, x2, y2, (x2 - x1) * (y2 - y1)))
+                    elif cid in person_profiler.COMPANION_COCO:
+                        companion_items.append(person_profiler.COMPANION_COCO[cid][0])
+            if not person_boxes:
+                return {"ok": True, "found": False, "message": "Saat ini tidak ada orang terdeteksi di depan kamera (kondisi aman/kosong)."}, jpg
+            person_boxes.sort(key=lambda b: b[4], reverse=True)
+            x1, y1, x2, y2, _ = person_boxes[0]
+            crop = frame[y1:y2, x1:x2]
+            cx_n = ((x1 + x2) / 2.0) / max(1, fw)
+            cy_n = ((y1 + y2) / 2.0) / max(1, fh)
+            w_n = max(1, x2 - x1) / max(1, fw)
+            h_n = max(1, y2 - y1) / max(1, fh)
+            motion = person_profiler.behavior_tracker.observe(cx_n, cy_n, w_n, h_n)
+            prof = person_profiler.build_person_profile(
+                crop,
+                box_wh_norm=(w_n, h_n),
+                motion=motion,
+                nearby_items=companion_items,
+                person_count=len(person_boxes),
+                is_night=self._is_night_hours() or self.is_night_vision_active(),
+                in_danger_zone=self.point_in_danger_zone(cx_n, cy_n),
+                instant_alarm=cfg.INSTANT_ALARM,
+            )
+            prof["ts"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            summary = ""
+            provider = "Lokal CV"
+            if use_deepseek:
+                ai_res = deepseek_pool.summarize_event({
+                    "ts": prof["ts"],
+                    "label": "Orang",
+                    "category": "person",
+                    "suspicious": prof["danger_verdict"] in ("BERBAHAYA", "KRITIS"),
+                    "reasons": prof.get("flags") or [],
+                    "camera_id": cfg.CAMERA_ID,
+                    "person_profile": prof,
+                })
+                if ai_res.get("person_profile"):
+                    prof = ai_res["person_profile"]
+                summary = ai_res.get("summary") or ""
+                provider = ai_res.get("provider") or provider
+            self.latest_person_profile = dict(prof)
+            self.latest_person_profile_ts = time.time()
+            return {"ok": True, "found": True, "profile": prof, "summary": summary, "provider": provider}, jpg
+        except Exception as e:
+            return {"ok": False, "found": False, "message": f"Gagal menganalisa frame live: {e}"}, jpg
 
     def start(self):
         if self._thread and self._thread.is_alive():
@@ -266,6 +375,7 @@ class DetectorEngine:
             return
 
         model = YOLO("yolov8n.pt")
+        self._model = model
         os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;5000000|rw_timeout;8000000"
         last_det = 0.0
         last_event_ts = 0.0
@@ -308,6 +418,7 @@ class DetectorEngine:
                     break
                 now = time.time()
                 self.last_frame_ts = now
+                self._last_frame = frame
                 self._pre_frames.append(frame)
                 jpg_interval = 0.12 if self.mjpeg_clients > 0 else 0.45
                 if now - self.latest_jpg_ts >= jpg_interval:
@@ -332,27 +443,71 @@ class DetectorEngine:
                 try:
                     fh, fw = frame.shape[:2]
                     results = model.predict(frame, imgsz=cfg.YOLO_IMGSZ, conf=cfg.CONF, verbose=False)
+                    person_boxes = []
+                    other_hits = []
+                    companion_items: list[str] = []
                     for r in results:
                         for box in (r.boxes or []):
                             cid = int(box.cls[0])
+                            x1, y1, x2, y2 = [max(0, int(v)) for v in box.xyxy[0].tolist()]
+                            if cid in person_profiler.COMPANION_COCO:
+                                companion_items.append(person_profiler.COMPANION_COCO[cid][0])
                             if cid not in _COCO_MAP:
                                 continue
                             lbl, cat = _COCO_MAP[cid]
                             if cat not in cfg.DETECT_CLASSES:
                                 continue
-                            if now - last_event_ts < 8.0:
-                                continue
+                            if cat == "person":
+                                person_boxes.append((x1, y1, x2, y2, (x2 - x1) * (y2 - y1)))
+                            else:
+                                other_hits.append((lbl, cat, x1, y1, x2, y2))
+
+                    # Update pelacak gerak orang di setiap frame deteksi agar analisis mondar-mandir/lari akurat
+                    if person_boxes:
+                        person_boxes.sort(key=lambda b: b[4], reverse=True)
+                        px1, py1, px2, py2, _ = person_boxes[0]
+                        cx_n = ((px1 + px2) / 2.0) / max(1, fw)
+                        cy_n = ((py1 + py2) / 2.0) / max(1, fh)
+                        w_n = max(1, px2 - px1) / max(1, fw)
+                        h_n = max(1, py2 - py1) / max(1, fh)
+                        if now - last_event_ts >= 8.0:
                             last_event_ts = now
                             ok_jpg, enc = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
-                            x1, y1, x2, y2 = [max(0, int(v)) for v in box.xyxy[0].tolist()]
-                            cx_n = ((x1 + x2) / 2.0) / max(1, fw)
-                            cy_n = ((y1 + y2) / 2.0) / max(1, fh)
-                            crop = frame[y1:y2, x1:x2] if cat == "vehicle" else None
                             self.handle_detection(
-                                lbl, cat, enc.tobytes() if ok_jpg else None,
-                                crop_img=crop, box_center_norm=(cx_n, cy_n),
+                                "Orang", "person", enc.tobytes() if ok_jpg else None,
+                                crop_img=frame[py1:py2, px1:px2],
+                                box_center_norm=(cx_n, cy_n),
+                                box_wh_norm=(w_n, h_n),
+                                nearby_items=companion_items,
+                                person_count=len(person_boxes),
                             )
-                            break
+                        else:
+                            # Tetap update profil live & lintasan meski belum cooldown event baru
+                            motion = person_profiler.behavior_tracker.observe(cx_n, cy_n, w_n, h_n, now_ts=now)
+                            live_p = person_profiler.build_person_profile(
+                                frame[py1:py2, px1:px2],
+                                box_wh_norm=(w_n, h_n),
+                                motion=motion,
+                                nearby_items=companion_items,
+                                person_count=len(person_boxes),
+                                is_night=self._is_night_hours() or self.is_night_vision_active(),
+                                in_danger_zone=self.point_in_danger_zone(cx_n, cy_n),
+                                instant_alarm=cfg.INSTANT_ALARM,
+                            )
+                            live_p["ts"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                            self.latest_person_profile = live_p
+                            self.latest_person_profile_ts = now
+                    elif other_hits and (now - last_event_ts >= 8.0):
+                        last_event_ts = now
+                        lbl, cat, x1, y1, x2, y2 = other_hits[0]
+                        ok_jpg, enc = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                        cx_n = ((x1 + x2) / 2.0) / max(1, fw)
+                        cy_n = ((y1 + y2) / 2.0) / max(1, fh)
+                        crop = frame[y1:y2, x1:x2] if cat == "vehicle" else None
+                        self.handle_detection(
+                            lbl, cat, enc.tobytes() if ok_jpg else None,
+                            crop_img=crop, box_center_norm=(cx_n, cy_n),
+                        )
                 except Exception as e:
                     self.last_error = str(e)
             cap.release()

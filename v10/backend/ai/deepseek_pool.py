@@ -186,39 +186,84 @@ def chat(
 
 
 def summarize_event(context: dict, http_post_fn=None) -> dict:
-    """Ringkas kejadian CCTV via DeepSeek Pool; fallback instan ke ringkasan lokal bila AI mati."""
+    """Ringkas kejadian CCTV & perkaya profil orang (sedang apa, pakaian, ciri-ciri, bahaya) via DeepSeek Pool."""
     label = str(context.get("label") or "Aktivitas")
     sus = bool(context.get("suspicious"))
     reasons = context.get("reasons") or []
     plate = str(context.get("plate_number") or "").strip()
     ts = str(context.get("ts") or "")
+    base_profile = dict(context.get("person_profile") or {}) if isinstance(context.get("person_profile"), dict) else {}
 
-    prompt = (
-        "Anda asisten keamanan CCTV rumah Indonesia. Buat ringkasan singkat (1-2 kalimat) & tingkat risiko "
-        "dari data detektor lokal berikut. Jangan mengarang detail visual yang tidak ada.\n"
-        f"Data: {json.dumps(context, ensure_ascii=False)}\n"
-        'Balas HANYA JSON: {"summary": "...", "risk_level": "normal"|"waspada"|"mencurigakan"}'
-    )
-    ok, txt, mod = chat([{"role": "user", "content": prompt}], json_mode=True, max_tokens=220, http_post_fn=http_post_fn)
+    if base_profile:
+        prompt = (
+            "Anda analis keamanan CCTV rumah Indonesia. Berdasarkan data detektor CV lokal berikut "
+            "(JANGAN mengarang detail visual yang tidak ada di data), susun penilaian intelijen orang:\n"
+            f"Data: {json.dumps(context, ensure_ascii=False)}\n"
+            'Balas HANYA JSON: {"summary": "ringkasan 1-2 kalimat", "activity": "sedang apa", '
+            '"clothing": "pakaian & warna", "traits": "ciri-ciri fisik & bawaan", '
+            '"behavior": "penilaian gerak-gerik & saran", "danger_verdict": "AMAN"|"WASPADA"|"BERBAHAYA"|"KRITIS", '
+            '"danger_reason": "alasan bahaya/aman", "threat_score": 0-100, '
+            '"risk_level": "normal"|"waspada"|"mencurigakan"}'
+        )
+        max_tok = 360
+    else:
+        prompt = (
+            "Anda asisten keamanan CCTV rumah Indonesia. Buat ringkasan singkat (1-2 kalimat) & tingkat risiko "
+            "dari data detektor lokal berikut. Jangan mengarang detail visual yang tidak ada.\n"
+            f"Data: {json.dumps(context, ensure_ascii=False)}\n"
+            'Balas HANYA JSON: {"summary": "...", "risk_level": "normal"|"waspada"|"mencurigakan"}'
+        )
+        max_tok = 220
+
+    ok, txt, mod = chat([{"role": "user", "content": prompt}], json_mode=True, max_tokens=max_tok, http_post_fn=http_post_fn)
     if ok:
         parsed = parse_json_obj(txt) or {}
         if parsed.get("summary"):
             risk = str(parsed.get("risk_level") or ("mencurigakan" if sus else "normal")).lower()
             if risk not in ("normal", "waspada", "mencurigakan"):
                 risk = "mencurigakan" if sus else "normal"
-            return {"summary": str(parsed["summary"])[:400], "risk_level": risk, "provider": f"DeepSeek ({mod})", "fallback": False}
+            refined = dict(base_profile)
+            if base_profile:
+                for k in ("activity", "clothing", "traits", "behavior", "danger_reason"):
+                    if parsed.get(k):
+                        refined[k] = str(parsed[k])[:240]
+                vd = str(parsed.get("danger_verdict") or refined.get("danger_verdict") or "AMAN").upper()
+                if vd in ("AMAN", "WASPADA", "BERBAHAYA", "KRITIS"):
+                    refined["danger_verdict"] = vd
+                if isinstance(parsed.get("threat_score"), (int, float)):
+                    refined["threat_score"] = max(0, min(100, int(parsed["threat_score"])))
+                refined["ai_refined"] = True
+            return {
+                "summary": str(parsed["summary"])[:450],
+                "risk_level": risk,
+                "provider": f"DeepSeek ({mod})",
+                "fallback": False,
+                "person_profile": refined,
+                "threat_score": int(refined.get("threat_score") or 0),
+            }
 
     # Fallback lokal deterministik (tidak pernah gagal walau internet putus)
     alasan = f" ({', '.join(reasons)})" if reasons else ""
     plat_txt = f" [Plat: {plate}]" if plate else ""
-    summary = f"Terdeteksi {label}{plat_txt}{alasan} pada {ts or 'baru saja'}."
-    if sus:
-        summary += " Status mencurigakan — periksa rekaman segera."
+    if base_profile:
+        summary = (
+            f"[{base_profile.get('danger_verdict', 'AMAN')} {base_profile.get('threat_score', 0)}/100] "
+            f"{base_profile.get('activity', label)} · {base_profile.get('clothing', '')}. "
+            f"{base_profile.get('behavior', '')}"
+        )[:450]
+        risk_fb = str(base_profile.get("risk_level") or ("mencurigakan" if sus else "normal"))
+    else:
+        summary = f"Terdeteksi {label}{plat_txt}{alasan} pada {ts or 'baru saja'}."
+        if sus:
+            summary += " Status mencurigakan — periksa rekaman segera."
+        risk_fb = "mencurigakan" if sus else "normal"
     return {
         "summary": summary,
-        "risk_level": "mencurigakan" if sus else "normal",
-        "provider": "Lokal (Cadangan Otomatis)",
+        "risk_level": risk_fb,
+        "provider": "Lokal CV (Cadangan Otomatis)" if base_profile else "Lokal (Cadangan Otomatis)",
         "fallback": True,
+        "person_profile": base_profile,
+        "threat_score": int(base_profile.get("threat_score") or 0),
     }
 
 

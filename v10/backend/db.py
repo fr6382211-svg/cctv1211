@@ -38,7 +38,9 @@ CREATE TABLE IF NOT EXISTS events (
     ai_risk TEXT NOT NULL DEFAULT 'normal',
     ai_provider TEXT NOT NULL DEFAULT '',
     ai_status TEXT NOT NULL DEFAULT 'pending',
-    plate_number TEXT NOT NULL DEFAULT ''
+    plate_number TEXT NOT NULL DEFAULT '',
+    person_profile TEXT NOT NULL DEFAULT '{}',
+    threat_score INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts DESC);
 CREATE INDEX IF NOT EXISTS idx_events_sus ON events(suspicious, ts DESC);
@@ -118,6 +120,12 @@ def init_db(db_path: pathlib.Path | None = None):
             return
         with _connect(p) as con:
             con.executescript(SCHEMA_SQL)
+            # Migrasi aman kolom v16.0 untuk database lama tanpa menghapus data
+            cols = {r[1] for r in con.execute("PRAGMA table_info(events)").fetchall()}
+            if "person_profile" not in cols:
+                con.execute("ALTER TABLE events ADD COLUMN person_profile TEXT NOT NULL DEFAULT '{}'")
+            if "threat_score" not in cols:
+                con.execute("ALTER TABLE events ADD COLUMN threat_score INTEGER NOT NULL DEFAULT 0")
         _initialized_path = p
 
 
@@ -135,18 +143,23 @@ def insert_event(
     clip_path: str = "",
     camera_id: str = "kamera-utama",
     plate_number: str = "",
+    person_profile: dict | None = None,
+    threat_score: int = 0,
     db_path: pathlib.Path | None = None,
 ) -> dict:
     init_db(db_path)
     ts = now_str()
     rs_json = json.dumps(reasons or [], ensure_ascii=False)
+    prof_dict = person_profile if isinstance(person_profile, dict) else {}
+    prof_json = json.dumps(prof_dict, ensure_ascii=False)
+    t_score = int(threat_score or prof_dict.get("threat_score") or 0)
     with _lock:
         with _connect(db_path) as con:
             con.execute(
                 """INSERT OR REPLACE INTO events
-                (uid, ts, camera_id, label, category, suspicious, reasons, photo_path, clip_path, plate_number, ai_status)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                (uid, ts, camera_id, label, category, int(suspicious), rs_json, photo_path, clip_path, plate_number, "pending"),
+                (uid, ts, camera_id, label, category, suspicious, reasons, photo_path, clip_path, plate_number, person_profile, threat_score, ai_status)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (uid, ts, camera_id, label, category, int(suspicious), rs_json, photo_path, clip_path, plate_number, prof_json, t_score, "pending"),
             )
     return {
         "uid": uid,
@@ -156,17 +169,35 @@ def insert_event(
         "suspicious": suspicious,
         "reasons": list(reasons or []),
         "plate_number": plate_number,
+        "person_profile": prof_dict,
+        "threat_score": t_score,
     }
 
 
-def update_event_ai(uid: str, summary: str, risk: str, provider: str, status: str = "done", db_path: pathlib.Path | None = None):
+def update_event_ai(
+    uid: str,
+    summary: str,
+    risk: str,
+    provider: str,
+    status: str = "done",
+    person_profile: dict | None = None,
+    threat_score: int | None = None,
+    db_path: pathlib.Path | None = None,
+):
     init_db(db_path)
     with _lock:
         with _connect(db_path) as con:
-            con.execute(
-                "UPDATE events SET ai_summary=?, ai_risk=?, ai_provider=?, ai_status=? WHERE uid=?",
-                (summary[:600], risk[:32], provider[:80], status[:24], uid),
-            )
+            if isinstance(person_profile, dict) and person_profile:
+                t_sc = int(threat_score if threat_score is not None else (person_profile.get("threat_score") or 0))
+                con.execute(
+                    "UPDATE events SET ai_summary=?, ai_risk=?, ai_provider=?, ai_status=?, person_profile=?, threat_score=? WHERE uid=?",
+                    (summary[:600], risk[:32], provider[:80], status[:24], json.dumps(person_profile, ensure_ascii=False), t_sc, uid),
+                )
+            else:
+                con.execute(
+                    "UPDATE events SET ai_summary=?, ai_risk=?, ai_provider=?, ai_status=? WHERE uid=?",
+                    (summary[:600], risk[:32], provider[:80], status[:24], uid),
+                )
 
 
 def list_events(limit: int = 50, suspicious_only: bool = False, q: str = "", db_path: pathlib.Path | None = None) -> list[dict]:
@@ -178,8 +209,8 @@ def list_events(limit: int = 50, suspicious_only: bool = False, q: str = "", db_
         clauses.append("suspicious=1")
     if q.strip():
         like = f"%{q.strip()}%"
-        clauses.append("(label LIKE ? OR ai_summary LIKE ? OR plate_number LIKE ? OR reasons LIKE ?)")
-        params.extend([like, like, like, like])
+        clauses.append("(label LIKE ? OR ai_summary LIKE ? OR plate_number LIKE ? OR reasons LIKE ? OR person_profile LIKE ?)")
+        params.extend([like, like, like, like, like])
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
     params.append(lim)
     with _lock:
@@ -192,6 +223,12 @@ def list_events(limit: int = 50, suspicious_only: bool = False, q: str = "", db_
             d["reasons"] = json.loads(d.get("reasons") or "[]")
         except Exception:
             d["reasons"] = []
+        try:
+            pp = json.loads(d.get("person_profile") or "{}")
+            d["person_profile"] = pp if isinstance(pp, dict) else {}
+        except Exception:
+            d["person_profile"] = {}
+        d["threat_score"] = int(d.get("threat_score") or d["person_profile"].get("threat_score") or 0)
         d["suspicious"] = bool(d.get("suspicious"))
         out.append(d)
     return out

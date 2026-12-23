@@ -252,7 +252,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "15.0" and ver["version_code"] == 19, ver
+    assert ver["version"] == "16.0" and ver["version_code"] == 19, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -737,6 +737,82 @@ def test_v14_2_ezviz_cloud():
     print("[OK] v14.2 EZVIZ Cloud API (pyezvizapi) untuk lampu fisik, sirine bawaan, OTP & Telegram /ezviz lulus")
 
 
+def test_v16_0_person_profiler():
+    from v10.backend.ai import person_profiler as pp
+
+    # 1) HSV color classifier (Red, Blue, Black, White, Green, Yellow) + optional numpy/cv2 crop
+    assert pp.classify_hsv_color(2, 200, 210) == "Merah"
+    assert pp.classify_hsv_color(115, 190, 180) == "Biru"
+    assert pp.classify_hsv_color(0, 10, 20) == "Hitam"
+    assert pp.classify_hsv_color(0, 10, 230) == "Putih"
+    assert pp.classify_hsv_color(60, 180, 160) == "Hijau"
+
+    crop = None
+    try:
+        import cv2  # noqa: F401
+        import numpy as np
+        crop = np.zeros((100, 50, 3), dtype=np.uint8)
+        crop[0:22, :] = (20, 20, 20)      # Kepala gelap (BGR)
+        crop[20:56, :] = (25, 25, 220)    # Atasan Merah (BGR)
+        crop[55:96, :] = (210, 80, 25)    # Bawahan Biru (BGR)
+    except Exception:
+        crop = None
+
+    vis = pp.analyze_clothing_and_traits(crop, box_wh_norm=(0.15, 0.48), nearby_items=["Tas Ransel"], person_count=1)
+    if crop is not None:
+        assert vis["upper_color"] == "Merah" and vis["lower_color"] == "Biru", vis
+        assert "Atasan Merah" in vis["clothing"] and "Bawahan Biru" in vis["clothing"], vis
+    assert "Tas Ransel" in vis["traits"] and vis["posture_code"] == "standing", vis
+
+    # 2) Behavior tracker: pacing & weapon threat -> KRITIS
+    tr = pp.BehaviorTracker()
+    t0 = 1000.0
+    for idx, x in enumerate((0.2, 0.4, 0.22, 0.42, 0.21)):
+        m = tr.observe(x, 0.5, 0.2, 0.3, now_ts=t0 + idx * 2.5)
+    assert m["pacing"] is True and m["motion_code"] == "pacing", m
+
+    prof_kritis = pp.build_person_profile(
+        crop,
+        box_wh_norm=(0.25, 0.30),  # crouching
+        motion=m,
+        nearby_items=["Pisau/Benda Tajam", "Motor"],
+        person_count=2,
+        is_night=True,
+        in_danger_zone=True,
+    )
+    assert prof_kritis["danger_verdict"] == "KRITIS" and prof_kritis["threat_score"] >= 80, prof_kritis
+    lines = pp.format_profile_lines(prof_kritis)
+    assert "Status Bahaya:" in lines and "Sedang Apa:" in lines and "Pakaian:" in lines and "Ciri-Ciri:" in lines and "Gerak-Gerik:" in lines
+
+    # 3) Safe normal passerby -> AMAN
+    tr_ok = pp.BehaviorTracker()
+    m_ok = tr_ok.observe(0.5, 0.5, 0.15, 0.45, now_ts=2000.0)
+    prof_ok = pp.build_person_profile(crop, box_wh_norm=(0.15, 0.45), motion=m_ok, is_night=False, in_danger_zone=False)
+    assert prof_ok["danger_verdict"] == "AMAN" and prof_ok["threat_score"] < 28, prof_ok
+
+    # 4) Detector integration + SQLite persistence + search by traits/clothing + API + Telegram /analisa
+    det = DetectorEngine()
+    old_npa, old_nv = cfg.NIGHT_PERSON_ACTION, cfg.NIGHT_VISION_MODE
+    cfg.NIGHT_VISION_MODE = "off"
+    try:
+        ev = det.handle_detection(
+            "Orang", "person", crop_img=crop, save_clip=False,
+            box_center_norm=(0.5, 0.5), box_wh_norm=(0.15, 0.45),
+            nearby_items=["Tas Ransel"], person_count=1,
+        )
+        assert ev["person_profile"].get("activity") and "Tas Ransel" in ev["person_profile"].get("traits", ""), ev
+        found = db.list_events(limit=10, q="Tas Ransel")
+        assert any(e["uid"] == ev["uid"] and "Tas Ransel" in e["person_profile"].get("traits", "") for e in found), found
+        api_latest = api_mod.person_latest_ep(user={"email": "cctv@fathur.id", "role": "admin"})
+        assert api_latest["ok"] and isinstance(api_latest["profile"], dict)
+        msgs = []
+        tg_svc.tg_bot.handle_command("/analisa", send_text_fn=msgs.append)
+        assert msgs and "Analisa" in msgs[-1], msgs
+    finally:
+        cfg.NIGHT_PERSON_ACTION, cfg.NIGHT_VISION_MODE = old_npa, old_nv
+    print("[OK] v16.0 AI Profil Orang (Sedang Apa, Pakaian HSV, Ciri-Ciri, Gerak-Gerik, Skor Bahaya 0-100 & /analisa) lulus")
+
+
 if __name__ == "__main__":
     test_ast_all_v10_python()
     test_unified_sqlite_and_ai_worker()
@@ -753,5 +829,6 @@ if __name__ == "__main__":
     test_v13_0_audio_intercom_and_denoise()
     test_v14_0_siren_light_and_night_vision()
     test_v14_2_ezviz_cloud()
+    test_v16_0_person_profiler()
     test_live_deepseek_2_keys()
-    print("\nALL V14.2 BACKEND VERIFICATION CHECKS PASSED!")
+    print("\nALL V16.0 BACKEND VERIFICATION CHECKS PASSED!")
