@@ -171,13 +171,14 @@ class DetectorEngine:
             loiter_hit = (now_ts - self._person_streak_start) >= cfg.LOITER_SECONDS
             if cfg.INSTANT_ALARM:
                 suspicious = True
-                reasons.append("Mode Siaga Penuh")
-            if self._is_night_hours():
-                suspicious = True
-                reasons.append("Jam Malam")
-            if self.is_night_vision_active() and cfg.NIGHT_PERSON_ACTION == "siaga":
-                suspicious = True
-                reasons.append("Orang di Mode Penglihatan Malam (Auto-Siaga)")
+                reasons.append("Mode Siaga Aktif")
+            if not cfg.SIAGA_MANUAL_ONLY:
+                if self._is_night_hours():
+                    suspicious = True
+                    reasons.append("Jam Malam")
+                if self.is_night_vision_active() and cfg.NIGHT_PERSON_ACTION == "siaga":
+                    suspicious = True
+                    reasons.append("Orang di Mode Penglihatan Malam (Auto-Siaga)")
             if in_danger:
                 suspicious = True
                 reasons.append("Masuk Zona Terlarang")
@@ -201,7 +202,10 @@ class DetectorEngine:
             )
             person_profile["ts"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             threat_score = int(person_profile.get("threat_score") or 0)
-            if person_profile.get("danger_verdict") in ("BERBAHAYA", "KRITIS"):
+            if person_profile.get("identity_status") == "known" and person_profile.get("danger_verdict") != "KRITIS":
+                suspicious = False
+                reasons = [f"Keluarga dikenal ({person_profile.get('identity_name')})"]
+            elif person_profile.get("danger_verdict") in ("BERBAHAYA", "KRITIS"):
                 suspicious = True
                 if person_profile.get("danger_reason") and person_profile["danger_reason"] not in reasons:
                     reasons.append(f"Profil Bahaya ({person_profile['danger_verdict']} {threat_score}/100): {person_profile['danger_reason']}")
@@ -241,11 +245,13 @@ class DetectorEngine:
             person_profile=person_profile,
             threat_score=threat_score,
         )
-        # Picu sirine kontinu & lampu CCTV otomatis saat bahaya/maling terdeteksi di malam hari, siaga penuh, atau ancaman KRITIS (senjata/bahaya tinggi)
-        in_danger_night = self._is_night_hours() or self.is_night_vision_active() or cfg.INSTANT_ALARM or (person_profile.get("danger_verdict") == "KRITIS")
-        if suspicious and cfg.SIREN_AUTO_ENABLED and in_danger_night and (
+        # Picu sirine kontinu & lampu CCTV otomatis:
+        # Mode Siaga Manual (v17.0): sirine otomatis aktif jika Mode Siaga ON (cfg.INSTANT_ALARM) atau ancaman KRITIS (senjata/bahaya tinggi)
+        siaga_trigger = bool(cfg.INSTANT_ALARM or (person_profile.get("danger_verdict") == "KRITIS"))
+        legacy_night_trigger = (not cfg.SIAGA_MANUAL_ONLY) and (self._is_night_hours() or self.is_night_vision_active())
+        if suspicious and cfg.SIREN_AUTO_ENABLED and (siaga_trigger or legacy_night_trigger) and (
             category == "person" or "Masuk Zona Terlarang" in reasons
-        ) and not (self.is_night_vision_active() and cfg.NIGHT_PERSON_ACTION == "normal" and not self._is_night_hours() and not cfg.INSTANT_ALARM and person_profile.get("danger_verdict") != "KRITIS"):
+        ) and not (not cfg.SIAGA_MANUAL_ONLY and self.is_night_vision_active() and cfg.NIGHT_PERSON_ACTION == "normal" and not self._is_night_hours() and not cfg.INSTANT_ALARM and person_profile.get("danger_verdict") != "KRITIS"):
             try:
                 from ..services import siren as siren_svc
                 siren_svc.siren.trigger_alarm(
@@ -380,42 +386,60 @@ class DetectorEngine:
         last_det = 0.0
         last_event_ts = 0.0
         prev_t = 0.0
+        retry_delay = 1.2
 
         while not self._stop.is_set():
             src = self._source_fn()
             if not src:
                 self.online = False
-                self._stop.wait(4.0)
+                self._stop.wait(2.5)
                 continue
             u = urllib.parse.urlsplit(src)
             if u.hostname:
                 try:
-                    with socket.create_connection((u.hostname, u.port or 554), timeout=1.8):
+                    with socket.create_connection((u.hostname, u.port or 554), timeout=1.5):
                         pass
                 except OSError:
                     self.online = False
-                    self._stop.wait(5.0)
+                    self._stop.wait(retry_delay)
+                    retry_delay = min(4.0, retry_delay + 0.6)
                     continue
                 if u.hostname == "127.0.0.1":
                     stats = hub.stream_stats()
-                    if (stats.get("producers") or 0) < 1 and not hub.upstream_reachable(timeout=1.5):
+                    if (stats.get("producers") or 0) < 1 and not hub.upstream_reachable(timeout=1.2):
                         self.online = False
-                        self._stop.wait(5.0)
+                        self._stop.wait(retry_delay)
+                        retry_delay = min(4.0, retry_delay + 0.6)
                         continue
             cap = cv2.VideoCapture(src, cv2.CAP_FFMPEG)
             if not cap.isOpened():
                 cap.release()
                 self.online = False
-                self._stop.wait(3.0)
+                self._stop.wait(retry_delay)
+                retry_delay = min(4.0, retry_delay + 0.6)
                 continue
 
+            retry_delay = 1.2
             self.online = True
             self.last_error = ""
+            try:
+                db.record_camera_health("online", camera_ip=u.hostname or "", fps=self.fps, message="Stream RTSP tersambung stabil")
+            except Exception:
+                pass
+            stale_since = time.time()
             while not self._stop.is_set():
                 ok, frame = cap.read()
                 if not ok or frame is None:
-                    self.online = False
-                    break
+                    if time.time() - stale_since > 3.0:
+                        self.online = False
+                        try:
+                            db.record_camera_health("reconnecting", camera_ip=u.hostname or "", fps=0.0, message="Frame putus — menyambung ulang cepat")
+                        except Exception:
+                            pass
+                        break
+                    self._stop.wait(0.2)
+                    continue
+                stale_since = time.time()
                 now = time.time()
                 self.last_frame_ts = now
                 self._last_frame = frame

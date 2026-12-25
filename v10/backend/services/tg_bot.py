@@ -36,6 +36,10 @@ from . import notifier, ptz, report, storage, timelapse, tunnel
 _BOT_COMMANDS = [
     {"command": "menu", "description": "Buka Panel Kontrol Interaktif (seperti Aplikasi)"},
     {"command": "live", "description": "Tonton Live Video Smooth Tanpa Delay (Mini App)"},
+    {"command": "siaga", "description": "Mode Siaga Manual: /siaga on|off"},
+    {"command": "preset", "description": "Posisi kamera tersimpan: /preset simpan|ke|hapus"},
+    {"command": "home", "description": "Kembalikan kamera ke Posisi Default (Home)"},
+    {"command": "keluarga", "description": "Wajah keluarga (anti alarm palsu): /keluarga tambah|daftar"},
     {"command": "video", "description": "Rekam & kirim video live 5 detik 25fps ke chat"},
     {"command": "sirine", "description": "Sirine darurat: /sirine on|off|auto|manual"},
     {"command": "stop", "description": "MATIKAN sirine & lampu darurat seketika"},
@@ -152,7 +156,7 @@ class TelegramBotService:
             if s_st["light_active"]
             else {"text": "💡 Lampu: ON", "callback_data": "cb:light_on"}
         )
-        alarm_lbl = "🔔 Alarm: ON" if cfg.INSTANT_ALARM else "🔔 Alarm: OFF"
+        alarm_lbl = "🛡️ Siaga: AKTIF" if cfg.INSTANT_ALARM else "🛡️ Siaga: OFF"
         priv_lbl = "🙈 Privasi: ON" if cfg.PRIVACY_MODE else "👁️ Privasi: OFF"
         live_url = self._tg_live_url()
         tun_url = tunnel.tunnel.get_url()
@@ -181,14 +185,21 @@ class TelegramBotService:
         }
 
     def _ptz_markup(self) -> dict:
-        return {
-            "inline_keyboard": [
-                [{"text": "⬆️ Atas", "callback_data": "cb:ptz_up"}],
-                [{"text": "⬅️ Kiri", "callback_data": "cb:ptz_left"}, {"text": "⏹️ Stop", "callback_data": "cb:ptz_stop"}, {"text": "➡️ Kanan", "callback_data": "cb:ptz_right"}],
-                [{"text": "⬇️ Bawah", "callback_data": "cb:ptz_down"}],
-                [{"text": "🔄 Patroli 1x", "callback_data": "cb:ptz_patrol"}, {"text": "📸 Foto", "callback_data": "cb:foto"}, {"text": "⬅️ Menu", "callback_data": "cb:menu"}],
-            ]
-        }
+        rows = [
+            [{"text": "⬆️ Atas", "callback_data": "cb:ptz_up"}],
+            [{"text": "⬅️ Kiri", "callback_data": "cb:ptz_left"}, {"text": "⏹️ Stop", "callback_data": "cb:ptz_stop"}, {"text": "➡️ Kanan", "callback_data": "cb:ptz_right"}],
+            [{"text": "⬇️ Bawah", "callback_data": "cb:ptz_down"}],
+        ]
+        presets = ptz.list_saved_presets()
+        if presets:
+            for i in range(0, min(len(presets), 6), 2):
+                chunk = presets[i:i + 2]
+                rows.append([
+                    {"text": f"{'🏠 ' if p['is_home'] else '📍 '}{p['name']}", "callback_data": f"cb:preset_{p['id']}"}
+                    for p in chunk
+                ])
+        rows.append([{"text": "🏠 Home", "callback_data": "cb:ptz_home"}, {"text": "📸 Foto", "callback_data": "cb:foto"}, {"text": "⬅️ Menu", "callback_data": "cb:menu"}])
+        return {"inline_keyboard": rows}
 
     def _events_markup(self) -> dict:
         return {
@@ -571,18 +582,72 @@ class TelegramBotService:
             _send_txt(msg, self._menu_markup())
             return msg
 
-        if cmd == "/alarm":
+        if cmd in ("/preset", "/posisi"):
+            parts = arg_rest.split()
+            sub = parts[0].lower() if parts else "list"
+            if sub in ("simpan", "save", "set") and len(parts) >= 2:
+                is_home = parts[-1].lower() in ("home", "default")
+                name = " ".join(parts[1:-1] if (is_home and len(parts) >= 3) else parts[1:]).strip()
+                res = ptz.save_named_preset(name, is_home=is_home)
+                msg = f"📍 {res.get('message') or res.get('error')}"
+            elif sub in ("ke", "goto", "lihat") and len(parts) >= 2:
+                target = " ".join(parts[1:]).strip()
+                res = ptz.goto_named_preset(target)
+                msg = f"🎯 {res.get('message') or res.get('error')}"
+            elif sub in ("hapus", "del", "delete") and len(parts) >= 2:
+                target = " ".join(parts[1:]).strip()
+                res = ptz.delete_named_preset(target)
+                msg = f"🗑️ {res.get('message') or res.get('error')}"
+            else:
+                ps = ptz.list_saved_presets()
+                if ps:
+                    lines = "\n".join(f"• {'🏠 ' if p['is_home'] else '📍 '}{p['name']}" for p in ps)
+                    msg = f"📍 Posisi Kamera Tersimpan (Default DIAM — tidak berputar sendiri):\n{lines}\n\nPerintah: `/preset simpan Pintu home`, `/preset ke Pintu`, `/preset hapus Pintu`"
+                else:
+                    msg = "📍 Belum ada posisi kamera tersimpan.\nGeser kamera lewat tombol PTZ, lalu simpan dengan: `/preset simpan Pintu home`"
+            _send_txt(msg, self._ptz_markup())
+            return msg
+
+        if cmd == "/home":
+            res = ptz.goto_home_preset()
+            msg = f"🏠 {res.get('message') or res.get('error')}"
+            _send_txt(msg, self._ptz_markup())
+            return msg
+
+        if cmd in ("/keluarga", "/wajah"):
+            from ..ai import face_registry
+            parts = arg_rest.split()
+            sub = parts[0].lower() if parts else "daftar"
+            if sub in ("tambah", "add") and len(parts) >= 2:
+                name = " ".join(parts[1:]).strip()
+                jpg = grab_pic() or b""
+                res = face_registry.register_face_from_image(name, bgr_img=detector._last_frame, jpg_bytes=jpg)
+                msg = f"{'✅' if res.get('ok') else '⚠️'} {res.get('message') or res.get('error')}"
+            elif sub in ("hapus", "del") and len(parts) >= 2 and parts[1].isdigit():
+                ok_d = db.delete_known_face(int(parts[1]))
+                msg = f"🗑️ Wajah ID {parts[1]} dihapus." if ok_d else "⚠️ ID wajah tidak ditemukan."
+            else:
+                faces = db.list_known_faces()
+                if faces:
+                    lines = "\n".join(f"• #{f['id']} {f['name']} ({f.get('role', 'Keluarga')})" for f in faces[:12])
+                    msg = f"👨‍👩‍👧‍👦 Daftar Wajah Keluarga Terdaftar ({len(faces)}):\n{lines}\n\nTambah: `/keluarga tambah Nama` · Hapus: `/keluarga hapus <id>`"
+                else:
+                    msg = "👨‍👩‍👧‍👦 Belum ada wajah keluarga terdaftar.\nMinta anggota keluarga menghadap kamera lalu kirim: `/keluarga tambah Ayah`"
+            _send_txt(msg, self._menu_markup())
+            return msg
+
+        if cmd in ("/alarm", "/siaga"):
             if arg in ("on", "1", "aktif", "nyala"):
                 cfg.update_env({"INSTANT_ALARM": "1"})
-                db.record_audit("telegram", "admin", "alarm_on", "Mode Siaga Penuh diaktifkan via Telegram")
-                msg = "🔔 Mode Siaga Penuh AKTIF! Setiap orang yang terdeteksi langsung ditandai MENCURIGAKAN."
-            elif arg in ("off", "0", "mati"):
+                db.record_audit("telegram", "admin", "alarm_on", "Mode Siaga Manual diaktifkan via Telegram")
+                msg = "🛡️ **MODE SIAGA AKTIF (Manual)**!\nSetiap orang asing terdeteksi akan langsung memicu peringatan & sirine darurat sampai Anda matikan (`/siaga off`)."
+            elif arg in ("off", "0", "mati", "nonaktif"):
                 cfg.update_env({"INSTANT_ALARM": "0"})
-                db.record_audit("telegram", "admin", "alarm_off", "Mode Siaga Penuh dimatikan via Telegram")
-                msg = "✅ Mode Siaga Penuh dimatikan (kembali ke jadwal normal)."
+                db.record_audit("telegram", "admin", "alarm_off", "Mode Siaga Manual dimatikan via Telegram")
+                msg = "🔓 **MODE SIAGA DIMATIKAN**.\nKamera kembali ke mode pantau normal (tanpa sirine otomatis)."
             else:
-                msg = f"Mode Siaga Penuh saat ini: {'ON' if cfg.INSTANT_ALARM else 'OFF'}. Gunakan `/alarm on` atau `/alarm off`."
-            _send_txt(msg, self._settings_markup())
+                msg = f"🛡️ Status Mode Siaga Manual: **{'AKTIF' if cfg.INSTANT_ALARM else 'OFF'}**. Gunakan `/siaga on` atau `/siaga off`."
+            _send_txt(msg, self._menu_markup())
             return msg
 
         if cmd == "/putar":
@@ -952,6 +1017,7 @@ class TelegramBotService:
             "cb:ptz_left": ("/putar kiri", True),
             "cb:ptz_right": ("/putar kanan", True),
             "cb:ptz_stop": ("/putar stop", True),
+            "cb:ptz_home": ("/home", True),
             "cb:ptz_patrol": ("/putar patroli", True),
             "cb:events": ("/kejadian", True),
             "cb:events_sus": ("/kejadian bahaya", True),
@@ -985,7 +1051,12 @@ class TelegramBotService:
             return txt
 
         if data == "cb:ptz":
-            return _panel("🕹️ Panel Kontrol PTZ Kamera\nTekan arah untuk menggeser kamera EZVIZ:", self._ptz_markup())
+            return _panel("🕹️ Panel PTZ & Posisi Tersimpan (Kamera Diam Sampai Diperintah):", self._ptz_markup())
+
+        if data.startswith("cb:preset_"):
+            pid = data.replace("cb:preset_", "", 1)
+            res = ptz.goto_named_preset(int(pid) if pid.isdigit() else pid)
+            return _panel(f"🎯 {res.get('message') or res.get('error')}", self._ptz_markup())
 
         if data == "cb:settings":
             pat = ptz.ptz_patrol.status()

@@ -27,6 +27,7 @@ except ModuleNotFoundError:
         def add_middleware(self, *a, **kw): pass
         def get(self, *a, **kw): return lambda fn: fn
         def post(self, *a, **kw): return lambda fn: fn
+        def delete(self, *a, **kw): return lambda fn: fn
     class _StubResp:
         def __init__(self, content=b"", media_type="", headers=None, **kw):
             self.content = content
@@ -252,7 +253,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "16.1" and ver["version_code"] == 19, ver
+    assert ver["version"] == "17.0" and ver["version_code"] == 19, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -581,8 +582,10 @@ def test_v14_0_siren_light_and_night_vision():
         r_stop = api_mod.siren_stop_ep(user={"email": "ayah1@gmail.com", "role": "viewer"})
         assert r_stop["ok"] and siren_svc.siren.status()["active"] is False
 
-        # 3) Night vision detection: siaga vs normal
+        # 3) Night vision detection: siaga vs normal (legacy auto-night mode when SIAGA_MANUAL_ONLY=False)
         det = DetectorEngine()
+        old_smo = cfg.SIAGA_MANUAL_ONLY
+        cfg.SIAGA_MANUAL_ONLY = False
         cfg.NIGHT_VISION_MODE = "ir"
         cfg.NIGHT_PERSON_ACTION = "siaga"
         cfg.SIREN_AUTO_ENABLED = False  # don't spawn background loop in test
@@ -594,6 +597,7 @@ def test_v14_0_siren_light_and_night_vision():
         assert det.is_night_vision_active() is True
         ev_norm = det.handle_detection("Orang", "person", save_clip=False)
         assert not any("Auto-Siaga" in r for r in ev_norm["reasons"]), ev_norm
+        cfg.SIAGA_MANUAL_ONLY = old_smo
 
         # 4) Telegram /sirine, /stop, /lampu, /malam
         msgs, markups = [], []
@@ -833,6 +837,71 @@ def test_v16_0_person_profiler():
     print("[OK] v16.0 AI Profil Orang (Sedang Apa, Pakaian HSV, Ciri-Ciri, Gerak-Gerik, Skor Bahaya 0-100 & /analisa) lulus")
 
 
+def test_v17_0_siaga_presets_faces():
+    from v10.backend.ai import face_registry as fr
+    from v10.backend.ai import person_profiler as pp
+    from v10.backend.services import ptz as ptz_svc
+
+    # 1) Default PTZ is IDLE (no auto-rotation until commanded) & Mode Siaga is Manual-Only
+    assert cfg.SIAGA_MANUAL_ONLY is True
+    assert "PTZ_PATROL_ENABLED\", False" in (ROOT / "v10" / "backend" / "settings.py").read_text(encoding="utf-8")
+
+    # 2) PTZ Presets CRUD (Pintu=Home, Gerbang) + delete
+    old_set = ptz_svc.onvif_set_preset
+    old_goto = ptz_svc.onvif_goto_preset
+    old_rem = ptz_svc.onvif_remove_preset
+    ptz_svc.onvif_set_preset = lambda url, name, token="": {"ok": True, "token": f"tok_{name.lower()}", "message": "OK"}
+    ptz_svc.onvif_goto_preset = lambda url, token: {"ok": True, "message": f"Goto {token}"}
+    ptz_svc.onvif_remove_preset = lambda url, token: {"ok": True, "message": "Removed"}
+    try:
+        r1 = ptz_svc.save_named_preset("Pintu Test", is_home=True)
+        r2 = ptz_svc.save_named_preset("Gerbang Test", is_home=False)
+        assert r1["ok"] and r1["preset"]["is_home"] is True and r2["ok"]
+        rg = ptz_svc.goto_named_preset("Gerbang Test")
+        rh = ptz_svc.goto_home_preset()
+        assert rg["ok"] and rh["ok"], (rg, rh)
+        assert ptz_svc.delete_named_preset("Gerbang Test")["ok"]
+        assert ptz_svc.delete_named_preset("Pintu Test")["ok"]
+    finally:
+        ptz_svc.onvif_set_preset, ptz_svc.onvif_goto_preset, ptz_svc.onvif_remove_preset = old_set, old_goto, old_rem
+
+    # 3) Family Face Registry & Known vs Stranger threat scoring
+    assert fr.cosine_similarity([1.0, 0.0], [1.0, 0.0]) > 0.99
+    assert fr.cosine_similarity([1.0, 0.0], [0.0, 1.0]) < 0.01
+    f_row = db.add_known_face("Ayah Test", [0.1] * 64, role="Keluarga")
+    assert f_row["id"] and any(x["id"] == f_row["id"] for x in db.list_known_faces())
+    assert db.delete_known_face(f_row["id"]) is True
+
+    m_ok = {"motion_label": "Berjalan melintas", "motion_code": "walking", "duration_sec": 3.0}
+    prof_fam = pp.build_person_profile(
+        None, (0.15, 0.45), m_ok, is_night=True, instant_alarm=True,
+        face_match={"status": "known", "matched": True, "name": "Ayah", "role": "Keluarga", "similarity": 0.91},
+    )
+    assert prof_fam["danger_verdict"] == "AMAN" and prof_fam["threat_score"] <= 15, prof_fam
+    prof_str = pp.build_person_profile(
+        None, (0.15, 0.45), m_ok, is_night=True,
+        face_match={"status": "stranger", "matched": False, "name": "", "role": "Orang Asing", "similarity": 0.2},
+    )
+    assert prof_str["identity_status"] == "stranger" and prof_str["threat_score"] > prof_fam["threat_score"], prof_str
+
+    # 4) Telegram /siaga on|off, /preset, /keluarga
+    old_ia, old_upd = cfg.INSTANT_ALARM, cfg.update_env
+    cfg.update_env = lambda u: [setattr(cfg, k, (v == "1") if k == "INSTANT_ALARM" else v) for k, v in u.items() if hasattr(cfg, k)]
+    try:
+        msgs = []
+        tg_svc.tg_bot.handle_command("/siaga on", send_text_fn=msgs.append)
+        assert cfg.INSTANT_ALARM is True and "MODE SIAGA AKTIF" in msgs[-1]
+        tg_svc.tg_bot.handle_command("/siaga off", send_text_fn=msgs.append)
+        assert cfg.INSTANT_ALARM is False and "DIMATIKAN" in msgs[-1]
+        tg_svc.tg_bot.handle_command("/preset", send_text_fn=msgs.append)
+        assert "posisi" in msgs[-1].lower(), msgs[-1]
+        tg_svc.tg_bot.handle_command("/keluarga", send_text_fn=msgs.append)
+        assert "keluarga" in msgs[-1].lower(), msgs[-1]
+    finally:
+        cfg.INSTANT_ALARM, cfg.update_env = old_ia, old_upd
+    print("[OK] v17.0 Mode Siaga Manual, PTZ Preset Posisi (Default Diam), Wajah Keluarga & /siaga /preset /keluarga lulus")
+
+
 if __name__ == "__main__":
     test_ast_all_v10_python()
     test_unified_sqlite_and_ai_worker()
@@ -850,5 +919,6 @@ if __name__ == "__main__":
     test_v14_0_siren_light_and_night_vision()
     test_v14_2_ezviz_cloud()
     test_v16_0_person_profiler()
+    test_v17_0_siaga_presets_faces()
     test_live_deepseek_2_keys()
-    print("\nALL V16.0 BACKEND VERIFICATION CHECKS PASSED!")
+    print("\nALL V17.0 BACKEND VERIFICATION CHECKS PASSED!")

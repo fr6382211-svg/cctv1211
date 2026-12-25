@@ -386,12 +386,23 @@ def send_patrol_photo_all(jpg_bytes: bytes | None, caption: str) -> dict:
     return res
 
 
+_last_sent = 0.0
+_last_sent_by_bucket: dict[str, float] = {}
+
+
 def send_alert_async(event: dict, jpg_bytes: bytes | None = None):
     global _last_sent
     now = time.time()
+    prof = event.get("person_profile") if isinstance(event.get("person_profile"), dict) else {}
+    is_sus = bool(event.get("suspicious"))
+    is_family = prof.get("identity_status") == "known" and not is_sus
+    bucket = "suspicious" if is_sus else ("family" if is_family else "normal")
+    min_gap = 15.0 if is_sus else (180.0 if is_family else float(cfg.NOTIFY_COOLDOWN))
     with _lock:
-        if not event.get("suspicious") and (now - _last_sent) < cfg.NOTIFY_COOLDOWN:
+        prev = _last_sent_by_bucket.get(bucket, 0.0)
+        if (now - prev) < min_gap:
             return
+        _last_sent_by_bucket[bucket] = now
         _last_sent = now
     threading.Thread(target=_dispatch, args=(event, jpg_bytes), daemon=True, name="v11-notify").start()
 
@@ -403,22 +414,33 @@ def _dispatch(event: dict, jpg_bytes: bytes | None):
     verdict = str(prof.get("danger_verdict") or "").upper()
     if verdict in ("KRITIS", "BERBAHAYA"):
         title = f"🚨 {verdict} ({int(prof.get('threat_score') or 0)}/100): {event.get('label', 'Orang')}"
+    elif prof.get("identity_status") == "known":
+        title = f"✅ Keluarga ({prof.get('identity_name', 'Dikenal')}): {event.get('label', 'Orang')}"
     else:
-        title = f"{'🚨 MENCURIGAKAN' if event.get('suspicious') else '📌 Deteksi'}: {event.get('label', 'Aktivitas')}"
+        title = f"{'🚨 SIAGA' if event.get('suspicious') else '📌 Deteksi'}: {event.get('label', 'Aktivitas')}"
     reasons = event.get("reasons") or []
-    r_line = f"\nAlasan: {', '.join(reasons)}" if reasons else ""
+    r_line = f"\n• Catatan: {', '.join(reasons[:2])}" if reasons else ""
     p_lines = person_profiler.format_profile_lines(prof)
-    p_block = f"\n\n🕵️ Profil & Gerak-Gerik:\n{p_lines}" if p_lines else ""
-    text = f"{title}\nWaktu: {event.get('ts', '')}\nKamera: {cfg.CAMERA_ID}{r_line}{p_block}"
+    p_block = f"\n{p_lines}" if p_lines else ""
+    text = f"{title}\n• Waktu: {event.get('ts', '')}{r_line}{p_block}"
     img = jpg_bytes or b""
 
     if cfg.TELEGRAM_TOKEN and cfg.TELEGRAM_CHAT_ID:
-        kb = alert_quick_markup()
+        kb = {
+            "inline_keyboard": [
+                [{"text": "📺 Live Smooth", "callback_data": "cb:live"}, {"text": "🕵️ Analisa", "callback_data": "cb:analisa"}],
+                [
+                    {"text": "🚨 Sirine", "callback_data": "cb:siren_on"},
+                    {"text": "🛡️ Siaga: ON" if cfg.INSTANT_ALARM else "🛡️ Siaga: OFF", "callback_data": "cb:toggle_alarm"},
+                    {"text": "🏠 Menu", "callback_data": "cb:menu"},
+                ],
+            ]
+        }
         if not (img and send_telegram_photo(img, text, reply_markup=kb)):
             send_telegram_text(text, reply_markup=kb)
 
     if cfg.DISCORD_WEBHOOK_URL:
-        send_discord_message(title, f"Waktu: {event.get('ts', '')}\nKamera: {cfg.CAMERA_ID}{r_line}{p_block}", suspicious=bool(event.get("suspicious")), jpg_bytes=img)
+        send_discord_message(title, f"Waktu: {event.get('ts', '')}{r_line}{p_block}", suspicious=bool(event.get("suspicious")), jpg_bytes=img)
 
     if cfg.FONNTE_TOKEN and cfg.WA_TARGET:
         send_whatsapp_fonnte(text, jpg_bytes=img)

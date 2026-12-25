@@ -78,6 +78,11 @@
   let livePersonProfile = $state<any>(null);
   let livePersonSummary = $state('');
   let livePersonBusy = $state(false);
+  let newPresetName = $state('');
+  let newPresetHome = $state(false);
+  let ptzSpeed = $state(0.45);
+  let newFaceName = $state('');
+  let faceBusy = $state(false);
 
   // Drive, Local Recordings & Timelapse
   let driveSubTab = $state<'gdrive' | 'local' | 'timelapse'>('gdrive');
@@ -612,6 +617,79 @@
     if (score >= 52) return 'bg-orange-500';
     if (score >= 28) return 'bg-amber-400';
     return 'bg-emerald-400';
+  }
+
+  async function savePtzPreset() {
+    const nm = newPresetName.trim();
+    if (!nm) { toast('Tulis nama posisi dulu (misal: Pintu, Gerbang)', true); return; }
+    const r = await apiFetch('/api/ptz/presets/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: nm, is_home: newPresetHome }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (d.ok) {
+      newPresetName = '';
+      newPresetHome = false;
+      toast(d.message || 'Posisi tersimpan!');
+      refreshStatus();
+    } else toast(d.error || 'Gagal menyimpan posisi', true);
+  }
+
+  async function gotoPtzPreset(presetId: number, name: string) {
+    toast(`🎯 Mengarahkan kamera ke ${name}...`);
+    const r = await apiFetch('/api/ptz/presets/goto', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ preset_id: presetId }),
+    });
+    const d = await r.json().catch(() => ({}));
+    toast(d.message || d.error || 'Selesai', !d.ok);
+  }
+
+  async function deletePtzPreset(presetId: number) {
+    const r = await apiFetch('/api/ptz/presets/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ preset_id: presetId }),
+    });
+    const d = await r.json().catch(() => ({}));
+    toast(d.message || 'Dihapus', !d.ok);
+    refreshStatus();
+  }
+
+  async function gotoPtzHome() {
+    const r = await apiFetch('/api/ptz/home', { method: 'POST' });
+    const d = await r.json().catch(() => ({}));
+    toast(d.message || d.error || 'Menuju Home', !d.ok);
+  }
+
+  async function updatePtzSpeed(sp: number) {
+    ptzSpeed = sp;
+    const step = sp <= 0.25 ? 0.35 : sp >= 0.75 ? 0.55 : 0.45;
+    await apiFetch('/api/ptz/speed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ speed: sp, step_sec: step }),
+    });
+    toast(`Kecepatan PTZ: ${sp <= 0.25 ? 'Pelan' : sp >= 0.75 ? 'Cepat' : 'Sedang'}`);
+  }
+
+  async function registerFamilyFace() {
+    const nm = newFaceName.trim();
+    if (!nm) { toast('Tulis nama anggota keluarga dulu', true); return; }
+    faceBusy = true;
+    try {
+      const r = await apiFetch('/api/faces/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: nm, role: 'Keluarga' }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (d.ok) { newFaceName = ''; toast(d.message || 'Wajah terdaftar!'); refreshStatus(); }
+      else toast(d.error || 'Wajah belum terdeteksi jelas', true);
+    } catch { toast('Gagal mendaftarkan wajah', true); }
+    faceBusy = false;
   }
 
   async function analyzePersonNow() {
@@ -1537,7 +1615,7 @@
               <p class="text-xs text-emerald-200/90 bg-emerald-950/30 border border-emerald-500/20 rounded-xl p-2.5">🤖 {livePersonSummary}</p>
             {/if}
             <div class="text-[10px] text-slate-500 flex justify-between">
-              <span>Terakhir terdeteksi: {activePerson.ts || '-'}</span>
+              <span>Identitas: <b class="text-slate-200">{activePerson.identity_label || 'Belum teridentifikasi'}</b> · {activePerson.ts || '-'}</span>
               <span>{activePerson.ai_refined ? 'Diperkaya DeepSeek AI' : 'Analisa CV Lokal Realtime'}</span>
             </div>
           {:else}
@@ -1545,53 +1623,92 @@
               {livePersonSummary || 'Belum ada orang terdeteksi di depan kamera. Profil pakaian, ciri-ciri & gerak-gerik akan muncul otomatis saat orang terlihat.'}
             </p>
           {/if}
+          {#if role === 'admin'}
+            <div class="pt-1 border-t border-white/10 flex flex-wrap items-center gap-2 text-xs">
+              <span class="text-slate-400">👨‍👩‍👧‍👦 Wajah Keluarga ({status?.known_faces_count || 0}):</span>
+              <input bind:value={newFaceName} placeholder="Nama (misal: Ayah)" class="flex-1 min-w-[120px] rounded-lg bg-slate-950 border border-white/10 px-2.5 py-1 text-xs" />
+              <button disabled={faceBusy} onclick={registerFamilyFace} class="px-3 py-1 rounded-lg bg-sky-500/20 border border-sky-400/40 text-sky-200 font-bold disabled:opacity-50">
+                {faceBusy ? '...' : '+ Daftar Wajah Live'}
+              </button>
+            </div>
+          {/if}
         </section>
 
-        <!-- Admin Quick Controls: Alarm + Privacy + Sirine HP + Laporan PDF + PTZ 4-Direction -->
+        <!-- Admin Quick Controls (v17.0: Mode Siaga Manual + PTZ Preset Posisi + Default DIAM) -->
         {#if role === 'admin'}
           <section class="grid sm:grid-cols-2 gap-4">
             <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 flex flex-col justify-between gap-3">
               <div>
-                <h2 class="text-sm font-bold flex items-center gap-2">
-                  {#if status?.instant_alarm}<BellRing size={16} class="text-rose-400" />{:else}<Bell size={16} class="text-emerald-400" />{/if}
-                  Kontrol Keamanan Cepat
+                <h2 class="text-sm font-bold flex items-center justify-between gap-2">
+                  <span class="flex items-center gap-2">
+                    {#if status?.instant_alarm}<BellRing size={16} class="text-rose-400" />{:else}<Bell size={16} class="text-emerald-400" />{/if}
+                    Mode Siaga Manual &amp; Keamanan
+                  </span>
+                  <span class="text-[10px] px-2 py-0.5 rounded-full font-bold {status?.instant_alarm ? 'bg-rose-500/25 text-rose-200 border border-rose-400/50' : 'bg-slate-800 text-slate-400'}">
+                    {status?.instant_alarm ? 'SIAGA AKTIF' : 'NORMAL'}
+                  </span>
                 </h2>
-                <p class="text-xs text-slate-400 mt-1">Siaga Penuh menandai semua orang mencurigakan; Mode Privasi menjeda deteksi &amp; Timelapse.</p>
+                <p class="text-xs text-slate-400 mt-1">Mode Siaga hanya aktif saat Anda nyalakan manual. Keluarga terdaftar tidak memicu alarm palsu.</p>
               </div>
               <div class="grid grid-cols-2 gap-2">
+                <button onclick={toggleAlarm} class="col-span-2 py-2.5 rounded-xl font-black text-xs {status?.instant_alarm ? 'bg-rose-600 text-white shadow-lg shadow-rose-600/30' : 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/30'}">
+                  {status?.instant_alarm ? '🔓 MATIKAN MODE SIAGA' : '🛡️ AKTIFKAN MODE SIAGA'}
+                </button>
                 <button onclick={() => { if (status?.siren_active || status?.siren?.active) stopActiveSiren(); else triggerManualSiren(); }} class="py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 {status?.siren_active || status?.siren?.active ? 'bg-rose-600 text-white animate-pulse' : 'bg-rose-500/20 border border-rose-500/40 text-rose-200 hover:bg-rose-500/30'}">
-                  <BellRing size={13} /> {status?.siren_active || status?.siren?.active ? '🛑 Matikan Sirine' : '🚨 Bunyikan Sirine'}
+                  <BellRing size={13} /> {status?.siren_active || status?.siren?.active ? '🛑 Matikan Sirine' : '🚨 Sirine'}
                 </button>
                 <button onclick={toggleCameraLight} class="py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 {status?.siren?.light_active ? 'bg-yellow-400 text-slate-950' : 'bg-white/10 hover:bg-white/15 text-slate-100'}">
-                  <Lightbulb size={13} /> {status?.siren?.light_active ? 'Matikan Lampu' : 'Nyalakan Lampu'}
-                </button>
-                <button onclick={toggleAlarm} class="py-2 rounded-xl font-bold text-xs {status?.instant_alarm ? 'bg-rose-500 text-white' : 'bg-white/10 hover:bg-white/15 text-slate-100'}">
-                  {status?.instant_alarm ? 'Matikan Siaga' : 'Siaga Penuh'}
+                  <Lightbulb size={13} /> {status?.siren?.light_active ? 'Matikan Lampu' : 'Lampu'}
                 </button>
                 <button onclick={togglePrivacy} class="py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 {status?.privacy_mode ? 'bg-amber-500 text-slate-950' : 'bg-white/10 hover:bg-white/15 text-slate-100'}">
-                  <EyeOff size={13} /> {status?.privacy_mode ? 'Matikan Privasi' : 'Mode Privasi'}
+                  <EyeOff size={13} /> {status?.privacy_mode ? 'Privasi: ON' : 'Privasi'}
                 </button>
-                <a href={mediaUrl('/api/report/daily.html')} target="_blank" rel="noopener" class="col-span-2 py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 font-semibold text-xs flex items-center justify-center gap-1">
-                  <FileText size={13} /> Laporan Keamanan Harian (PDF)
+                <a href={mediaUrl('/api/report/daily.html')} target="_blank" rel="noopener" class="py-2 rounded-xl bg-white/10 hover:bg-white/15 text-slate-100 font-semibold text-xs flex items-center justify-center gap-1">
+                  <FileText size={13} /> Laporan PDF
                 </a>
               </div>
             </div>
 
-            <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-2.5">
+            <div class="rounded-2xl border border-white/10 bg-slate-900/70 p-4 space-y-3">
               <div class="flex items-center justify-between gap-2">
-                <h2 class="text-sm font-bold">Kontrol Putar Kamera (PTZ)</h2>
-                <span class="text-[11px] text-emerald-300">Patroli {status?.patrol?.time_start || '00:00'}–{status?.patrol?.time_end || '23:59'} · {status?.patrol?.interval_min || 30}m</span>
+                <h2 class="text-sm font-bold">🕹️ PTZ &amp; Posisi Kamera</h2>
+                <span class="text-[10px] px-2 py-0.5 rounded-full font-bold {status?.patrol?.enabled ? 'bg-amber-500/20 text-amber-200' : 'bg-emerald-500/15 text-emerald-300'}">
+                  {status?.patrol?.enabled ? '🔄 Patroli Aktif' : '🔒 Diam (Manual)'}
+                </span>
               </div>
-              <div class="flex items-center justify-center gap-2 pt-1">
+              <div class="flex items-center justify-center gap-2">
                 <button onclick={() => movePTZ('left')} class="p-2.5 rounded-xl bg-white/10 hover:bg-emerald-500/25"><ArrowLeft size={16} /></button>
                 <button onclick={() => movePTZ('up')} class="p-2.5 rounded-xl bg-white/10 hover:bg-emerald-500/25"><ArrowUp size={16} /></button>
                 <button onclick={stopPTZ} class="p-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 text-rose-300" title="Berhenti"><Square size={16} /></button>
                 <button onclick={() => movePTZ('down')} class="p-2.5 rounded-xl bg-white/10 hover:bg-emerald-500/25"><ArrowDown size={16} /></button>
                 <button onclick={() => movePTZ('right')} class="p-2.5 rounded-xl bg-white/10 hover:bg-emerald-500/25"><ArrowRight size={16} /></button>
               </div>
-              <button onclick={async () => { toast('Memutar kamera & mengirim foto ke Tele, Discord & WA...'); const r = await apiFetch('/api/ptz/patrol-test', { method: 'POST' }); const d = await r.json(); toast(d.message || 'Patroli selesai', !d.ok); refreshStatus(); }} class="w-full py-1.5 rounded-xl bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 text-xs font-semibold hover:bg-emerald-500/30">
-                🔄 Putar Cek Lokasi + Kirim Foto (Tele/Discord/WA)
-              </button>
+              <div class="flex items-center justify-between gap-1 text-[11px]">
+                <span class="text-slate-400">Kecepatan:</span>
+                <div class="flex gap-1">
+                  <button onclick={() => updatePtzSpeed(0.22)} class="px-2 py-0.5 rounded-lg {(status?.ptz_speed ?? ptzSpeed) <= 0.3 ? 'bg-emerald-500 text-slate-950 font-bold' : 'bg-white/10 text-slate-300'}">Pelan</button>
+                  <button onclick={() => updatePtzSpeed(0.45)} class="px-2 py-0.5 rounded-lg {(status?.ptz_speed ?? ptzSpeed) > 0.3 && (status?.ptz_speed ?? ptzSpeed) < 0.7 ? 'bg-emerald-500 text-slate-950 font-bold' : 'bg-white/10 text-slate-300'}">Sedang</button>
+                  <button onclick={() => updatePtzSpeed(0.82)} class="px-2 py-0.5 rounded-lg {(status?.ptz_speed ?? ptzSpeed) >= 0.7 ? 'bg-emerald-500 text-slate-950 font-bold' : 'bg-white/10 text-slate-300'}">Cepat</button>
+                </div>
+                <button onclick={gotoPtzHome} class="px-2.5 py-0.5 rounded-lg bg-sky-500/20 border border-sky-400/40 text-sky-200 font-bold">🏠 Home</button>
+              </div>
+              {#if (status?.ptz_presets || []).length}
+                <div class="flex flex-wrap gap-1.5">
+                  {#each status.ptz_presets as pr}
+                    <div class="flex items-center rounded-lg bg-slate-950 border border-white/10 overflow-hidden text-xs">
+                      <button onclick={() => gotoPtzPreset(pr.id, pr.name)} class="px-2.5 py-1 hover:bg-emerald-500/20 text-slate-100 font-semibold">
+                        {pr.is_home ? '🏠 ' : '📍 '}{pr.name}
+                      </button>
+                      <button onclick={() => deletePtzPreset(pr.id)} title="Hapus posisi" class="px-1.5 py-1 text-slate-500 hover:text-rose-400 border-l border-white/10">×</button>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+              <div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/10 text-xs">
+                <input bind:value={newPresetName} placeholder="Simpan posisi ini (misal: Gerbang)" class="flex-1 min-w-[120px] rounded-lg bg-slate-950 border border-white/10 px-2.5 py-1 text-xs" />
+                <label class="flex items-center gap-1 text-[11px] text-slate-300"><input type="checkbox" bind:checked={newPresetHome} /> Home</label>
+                <button onclick={savePtzPreset} class="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-bold">💾 Simpan</button>
+              </div>
             </div>
           </section>
         {/if}

@@ -215,14 +215,17 @@ class Settings:
         self.R2_PUBLIC_URL = os.getenv("R2_PUBLIC_URL", "").strip().rstrip("/")
         self.R2_QUOTA_GB = max(1.0, _f("R2_QUOTA_GB", 10.0))
 
-        # PTZ Patrol (default: 24 jam tiap 30 menit + kirim foto 3 kanal)
-        self.PTZ_PATROL_ENABLED = _b("PTZ_PATROL_ENABLED", True)
+        # PTZ Patrol & Presets (v17.0: DEFAULT DIAM — kamera tidak berputar sebelum diperintah!)
+        self.PTZ_PATROL_ENABLED = _b("PTZ_PATROL_ENABLED", False)
         self.PTZ_PATROL_START = os.getenv("PTZ_PATROL_START", "00:00").strip()[:5] or "00:00"
         self.PTZ_PATROL_END = os.getenv("PTZ_PATROL_END", "23:59").strip()[:5] or "23:59"
         self.PTZ_PATROL_INTERVAL_MIN = max(5, min(180, _i("PTZ_PATROL_INTERVAL_MIN", 30)))
         self.PTZ_PATROL_MODE = os.getenv("PTZ_PATROL_MODE", "sweep").strip().lower()
         self.PTZ_PATROL_STEP_SEC = max(0.3, min(5.0, _f("PTZ_PATROL_STEP_SEC", 1.2)))
         self.PTZ_PATROL_SEND_PHOTO = _b("PTZ_PATROL_SEND_PHOTO", True)
+        self.PTZ_SPEED = max(0.15, min(1.0, _f("PTZ_SPEED", 0.45)))
+        self.PTZ_STEP_SEC = max(0.15, min(2.5, _f("PTZ_STEP_SEC", 0.45)))
+        self.SIAGA_MANUAL_ONLY = _b("SIAGA_MANUAL_ONLY", True)
 
         # Studio Audio (Anti-Noise & Two-Way Intercom v13.0)
         lvl = os.getenv("AUDIO_DENOISE_LEVEL", "strong").strip().lower()

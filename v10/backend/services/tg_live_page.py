@@ -56,12 +56,12 @@ def render_tg_live_html() -> str:
   </div>
   <div class="panel">
     <div class="row">
+      <button id="siagaBtn" class="btn-amber" onclick="toggleSiaga()">🛡️ Mode Siaga: OFF</button>
       <button id="sirenBtn" class="btn-red" onclick="toggleSiren()">🚨 Sirine Darurat</button>
-      <button id="lightBtn" class="btn-amber" onclick="toggleLight()">💡 Lampu CCTV</button>
     </div>
     <div class="row">
+      <button id="lightBtn" class="btn-amber" onclick="toggleLight()">💡 Lampu CCTV</button>
       <button class="btn-green" onclick="analyzeNow()">🕵️ Analisa Orang</button>
-      <button onclick="reconnect()">🔄 Segarkan WebRTC</button>
     </div>
     <div class="row4">
       <button onclick="ptz('left')">⬅️</button>
@@ -69,6 +69,10 @@ def render_tg_live_html() -> str:
       <button class="btn-red" onclick="ptzStop()">⏹️</button>
       <button onclick="ptz('down')">⬇️</button>
       <button onclick="ptz('right')">➡️</button>
+    </div>
+    <div id="presetWrap" class="card hidden">
+      <div style="font-weight:800;margin-bottom:6px">📍 Posisi Tersimpan (1-Klik)</div>
+      <div id="presetBtns" style="display:flex;flex-wrap:wrap;gap:6px"></div>
     </div>
     <div id="personCard" class="card">
       <div style="font-weight:800;margin-bottom:4px">🕵️ Profil Orang &amp; Gerak-Gerik</div>
@@ -91,9 +95,12 @@ def render_tg_live_html() -> str:
     const fpsBadge = document.getElementById('fpsBadge');
     const muteBtn = document.getElementById('muteBtn');
     const sirenBtn = document.getElementById('sirenBtn');
+    const siagaBtn = document.getElementById('siagaBtn');
     const lightBtn = document.getElementById('lightBtn');
+    const presetWrap = document.getElementById('presetWrap');
+    const presetBtns = document.getElementById('presetBtns');
     const personBody = document.getElementById('personBody');
-    let pc = null, webrtcOn = false, muted = false, sirenActive = false, lightActive = false;
+    let pc = null, webrtcOn = false, muted = false, sirenActive = false, siagaActive = false, lightActive = false;
 
     function showToast(msg) {
       const el = document.getElementById('toast');
@@ -183,10 +190,21 @@ def render_tg_live_html() -> str:
     }
     function reconnect() { showToast('Menyambung ulang WebRTC...'); startWebRTC(); }
     async function ptz(dir) {
-      await api('/api/ptz/move', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ direction: dir, duration: 0.8 }) });
+      await api('/api/ptz/move', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ direction: dir }) });
       showToast('PTZ: ' + dir);
     }
     async function ptzStop() { await api('/api/ptz/stop', { method: 'POST' }); showToast('PTZ berhenti'); }
+    async function gotoPreset(id, name) {
+      const r = await api('/api/ptz/presets/goto', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ preset_id: id }) });
+      const d = await r.json().catch(() => ({}));
+      showToast(d.message || d.error || ('Menuju ' + name));
+    }
+    async function toggleSiaga() {
+      const next = !siagaActive;
+      await api('/api/alarm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: next }) });
+      showToast(next ? '🛡️ Mode Siaga AKTIF!' : '🔓 Mode Siaga dimatikan');
+      pollStatus();
+    }
     async function toggleSiren() {
       if (sirenActive) {
         await api('/api/siren/stop', { method: 'POST' });
@@ -215,7 +233,7 @@ def render_tg_live_html() -> str:
       if (!p || !p.activity) return;
       personBody.className = '';
       personBody.innerHTML =
-        '<div><b>Status:</b> ' + (p.danger_verdict || 'AMAN') + ' (' + (p.threat_score || 0) + '/100)</div>' +
+        '<div><b>Status:</b> ' + (p.danger_verdict || 'AMAN') + ' (' + (p.threat_score || 0) + '/100) · ' + (p.identity_label || 'Belum teridentifikasi') + '</div>' +
         '<div><b>Sedang Apa:</b> ' + p.activity + '</div>' +
         '<div><b>Pakaian:</b> ' + (p.clothing || '-') + '</div>' +
         '<div><b>Ciri-Ciri:</b> ' + (p.traits || '-') + '</div>' +
@@ -229,10 +247,20 @@ def render_tg_live_html() -> str:
         const st = await r.json();
         fpsBadge.textContent = (st.detector_online ? '🟢 ' : '🔴 ') + (st.fps || 0) + ' FPS';
         sirenActive = !!(st.siren_active || (st.siren && st.siren.active));
+        siagaActive = !!st.instant_alarm;
         lightActive = !!(st.siren && st.siren.light_active);
+        siagaBtn.classList.toggle('btn-red', siagaActive);
+        siagaBtn.classList.toggle('active', siagaActive);
+        siagaBtn.textContent = siagaActive ? '🛡️ Siaga: AKTIF' : '🛡️ Mode Siaga: OFF';
         sirenBtn.classList.toggle('active', sirenActive);
         sirenBtn.textContent = sirenActive ? '🛑 MATIKAN SIRINE' : '🚨 Sirine Darurat';
         lightBtn.textContent = lightActive ? '🌑 Matikan Lampu' : '💡 Lampu CCTV';
+        if (Array.isArray(st.ptz_presets) && st.ptz_presets.length) {
+          presetWrap.classList.remove('hidden');
+          presetBtns.innerHTML = st.ptz_presets.map(p =>
+            '<button style="padding:6px 10px;font-size:11px" onclick="gotoPreset(' + p.id + ', \'' + String(p.name).replace(/'/g, '') + '\')">' + (p.is_home ? '🏠 ' : '📍 ') + p.name + '</button>'
+          ).join('');
+        }
         if (st.latest_person && st.latest_person.activity) renderPerson(st.latest_person);
       } catch {}
     }

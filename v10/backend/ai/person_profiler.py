@@ -276,13 +276,27 @@ def build_person_profile(
     in_danger_zone: bool = False,
     loiter_triggered: bool = False,
     instant_alarm: bool = False,
+    face_match: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Gabungkan analisis pakaian, ciri fisik, benda bawaan, gerak-gerik & skor ancaman 0-100."""
+    """Gabungkan analisis pakaian, ciri fisik, wajah keluarga/asing, benda bawaan, gerak-gerik & skor ancaman 0-100."""
     vis = analyze_clothing_and_traits(
         person_crop,
         box_wh_norm=box_wh_norm,
         nearby_items=nearby_items,
         person_count=person_count,
+    )
+    if face_match is None and person_crop is not None:
+        try:
+            from . import face_registry
+            face_match = face_registry.match_face(person_crop)
+        except Exception:
+            face_match = {"status": "no_face", "matched": False, "name": "", "role": "", "similarity": 0.0}
+    fm = face_match or {"status": "unconfigured", "matched": False, "name": "", "role": "", "similarity": 0.0}
+    identity_status = str(fm.get("status") or "unconfigured")
+    identity_name = str(fm.get("name") or "")
+    identity_label = (
+        f"KELUARGA ({identity_name})" if identity_status == "known" and identity_name
+        else ("ORANG ASING" if identity_status == "stranger" else "Belum teridentifikasi")
     )
     items = vis["items"]
     has_weapon = any(it in DANGER_ITEM_NAMES for it in items)
@@ -350,7 +364,13 @@ def build_person_profile(
         flags.append("Pakaian serba gelap di malam hari")
     if instant_alarm:
         score = max(score, 60)
-        flags.append("Mode Siaga Penuh aktif")
+        flags.append("Mode Siaga Aktif")
+    if identity_status == "stranger":
+        score += 15
+        flags.append("Wajah tidak dikenal (Orang Asing)")
+    elif identity_status == "known" and not has_weapon:
+        score = min(score, 15)
+        flags = [f"Anggota keluarga dikenal: {identity_name}"]
 
     score = max(0, min(100, int(score)))
     if score >= 75:
@@ -383,6 +403,9 @@ def build_person_profile(
         "distance": vis["distance"],
         "items": items,
         "person_count": vis["person_count"],
+        "identity_status": identity_status,
+        "identity_name": identity_name,
+        "identity_label": identity_label,
         "motion": motion.get("motion_label", "Berdiri"),
         "duration_sec": motion.get("duration_sec", 0.0),
         "behavior": f"{motion.get('motion_label', 'Berdiri')}. {behavior_note}",
@@ -404,6 +427,7 @@ def format_profile_lines(profile: dict[str, Any] | None) -> str:
     badge = {"KRITIS": "🔴 KRITIS", "BERBAHAYA": "🟠 BERBAHAYA", "WASPADA": "🟡 WASPADA"}.get(verdict, "🟢 AMAN")
     lines = [
         f"• Status Bahaya: {badge} (Skor {score}/100)",
+        f"• Identitas: {profile.get('identity_label', 'Belum teridentifikasi')}",
         f"• Sedang Apa: {profile.get('activity', '-')}",
         f"• Pakaian: {profile.get('clothing', '-')}",
         f"• Ciri-Ciri: {profile.get('traits', '-')}",

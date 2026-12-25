@@ -93,17 +93,22 @@ def _discover_onvif(rtsp_url: str) -> dict | None:
     return None
 
 
-def onvif_move(rtsp_url: str, direction: str, speed: float = 0.5, duration: float = 0.8) -> dict:
+def onvif_move(rtsp_url: str, direction: str, speed: float | None = None, duration: float | None = None) -> dict:
+    sp = max(0.15, min(1.0, float(cfg.PTZ_SPEED if speed is None else speed)))
+    dur = max(0.15, min(3.0, float(cfg.PTZ_STEP_SEC if duration is None else duration)))
+    d = (direction or "").strip().lower()
     ep = _discover_onvif(rtsp_url)
     if not ep:
-        return {"ok": False, "error": "ONVIF PTZ belum aktif di kamera (port 80/8000/8080/8899/5000 tidak merespons)."}
-    d = (direction or "").strip().lower()
-    sp = max(0.15, min(1.0, float(speed or 0.5)))
-    dur = max(0.15, min(3.0, float(duration or 0.8)))
+        # Cadangan otomatis via EZVIZ Cloud PTZ jika ONVIF lokal tidak terbuka
+        from .ezviz_cloud import ezviz_cloud
+        if ezviz_cloud.is_configured():
+            ok_c, msg_c = ezviz_cloud.ptz_move(d, speed=max(1, min(9, int(round(sp * 9)))), duration=dur)
+            return {"ok": ok_c, "message": msg_c if ok_c else "", "error": "" if ok_c else msg_c, "via": "ezviz_cloud"}
+        return {"ok": False, "error": "ONVIF PTZ belum aktif di kamera dan EZVIZ Cloud belum terhubung."}
     prof = ep["profile"]
     if d == "stop":
         ok, msg = _soap_call(ep["ptz_url"], f"<tptz:Stop><tptz:ProfileToken>{prof}</tptz:ProfileToken><tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom></tptz:Stop>", ep["user"], ep["password"])
-        return {"ok": ok, "message": "Kamera dihentikan." if ok else msg}
+        return {"ok": ok, "message": "Kamera dihentikan." if ok else msg, "via": "onvif"}
     vec = {"left": (-sp, 0.0, 0.0), "right": (sp, 0.0, 0.0), "up": (0.0, sp, 0.0), "down": (0.0, -sp, 0.0), "zoom_in": (0.0, 0.0, sp), "zoom_out": (0.0, 0.0, -sp)}.get(d)
     if not vec:
         return {"ok": False, "error": f"Arah PTZ tidak dikenal: {direction}"}
@@ -111,10 +116,98 @@ def onvif_move(rtsp_url: str, direction: str, speed: float = 0.5, duration: floa
     parts = ([f'<tt:PanTilt x="{vx:.2f}" y="{vy:.2f}"/>'] if (vx or vy) else []) + ([f'<tt:Zoom x="{vz:.2f}"/>'] if vz else [])
     ok, msg = _soap_call(ep["ptz_url"], f"<tptz:ContinuousMove><tptz:ProfileToken>{prof}</tptz:ProfileToken><tptz:Velocity>{''.join(parts)}</tptz:Velocity></tptz:ContinuousMove>", ep["user"], ep["password"])
     if not ok:
+        from .ezviz_cloud import ezviz_cloud
+        if ezviz_cloud.is_configured():
+            ok_c, msg_c = ezviz_cloud.ptz_move(d, speed=max(1, min(9, int(round(sp * 9)))), duration=dur)
+            if ok_c:
+                return {"ok": True, "message": msg_c, "via": "ezviz_cloud"}
         return {"ok": False, "error": f"Perintah PTZ ditolak kamera: {msg[:140]}"}
     time.sleep(dur)
     _soap_call(ep["ptz_url"], f"<tptz:Stop><tptz:ProfileToken>{prof}</tptz:ProfileToken><tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom></tptz:Stop>", ep["user"], ep["password"])
-    return {"ok": True, "message": f"Kamera digeser ({d})."}
+    return {"ok": True, "message": f"Kamera digeser halus ({d}, kecepatan {int(sp*100)}%).", "via": "onvif"}
+
+
+def onvif_set_preset(rtsp_url: str, name: str, token: str = "") -> dict:
+    """Simpan posisi kamera fisik saat ini ke memori preset ONVIF kamera."""
+    ep = _discover_onvif(rtsp_url)
+    if not ep:
+        return {"ok": False, "token": "", "error": "ONVIF PTZ lokal belum aktif."}
+    safe_name = re.sub(r"[<>&\"']", "", (name or "Posisi").strip())[:32] or "Posisi"
+    tok_xml = f"<tptz:PresetToken>{re.sub(r'[^a-zA-Z0-9_.-]', '', token)}</tptz:PresetToken>" if token else ""
+    body = (
+        f"<tptz:SetPreset><tptz:ProfileToken>{ep['profile']}</tptz:ProfileToken>"
+        f"<tptz:PresetName>{safe_name}</tptz:PresetName>{tok_xml}</tptz:SetPreset>"
+    )
+    ok, xml_txt = _soap_call(ep["ptz_url"], body, ep["user"], ep["password"])
+    if not ok:
+        return {"ok": False, "token": "", "error": xml_txt[:140]}
+    m = re.search(r"PresetToken[^>]*>([^<]+)<", xml_txt)
+    saved_tok = m.group(1).strip() if m else (token or "1")
+    return {"ok": True, "token": saved_tok, "message": f"Posisi '{safe_name}' tersimpan di kamera (token {saved_tok})."}
+
+
+def onvif_remove_preset(rtsp_url: str, token: str) -> dict:
+    ep = _discover_onvif(rtsp_url)
+    if not ep or not token:
+        return {"ok": False, "error": "ONVIF PTZ atau token preset tidak tersedia."}
+    clean_tok = re.sub(r"[^a-zA-Z0-9_.-]", "", token)
+    ok, msg = _soap_call(
+        ep["ptz_url"],
+        f"<tptz:RemovePreset><tptz:ProfileToken>{ep['profile']}</tptz:ProfileToken><tptz:PresetToken>{clean_tok}</tptz:PresetToken></tptz:RemovePreset>",
+        ep["user"], ep["password"],
+    )
+    return {"ok": ok, "message": "Preset dihapus dari kamera." if ok else msg[:120]}
+
+
+def list_saved_presets() -> list[dict]:
+    return db.list_ptz_presets()
+
+
+def save_named_preset(name: str, is_home: bool = False, note: str = "") -> dict:
+    """Simpan posisi kamera saat ini dengan nama pilihan user (misal: Pintu, Gerbang, Garasi) + tandai Home."""
+    clean_name = (name or "").strip()[:48]
+    if not clean_name:
+        return {"ok": False, "error": "Nama posisi tidak boleh kosong."}
+    existing = db.get_ptz_preset(clean_name)
+    hw_res = onvif_set_preset(cfg.RTSP_URL, clean_name, token=(existing or {}).get("onvif_token", ""))
+    tok = hw_res.get("token") or (existing or {}).get("onvif_token") or str(len(db.list_ptz_presets()) + 1)
+    saved = db.upsert_ptz_preset(clean_name, onvif_token=tok, is_home=is_home, note=note)
+    hw_note = "tersimpan ke memori ONVIF kamera" if hw_res.get("ok") else "tersimpan di database (ONVIF lokal tidak merespons)"
+    return {
+        "ok": True,
+        "hardware_ok": bool(hw_res.get("ok")),
+        "preset": saved,
+        "presets": db.list_ptz_presets(),
+        "message": f"Posisi '{clean_name}'{' (Home Default)' if is_home else ''} {hw_note}.",
+    }
+
+
+def goto_named_preset(preset_id_or_name: int | str) -> dict:
+    """Arahkan kamera langsung ke posisi preset yang telah ditentukan user."""
+    p = db.get_ptz_preset(preset_id_or_name)
+    if not p:
+        return {"ok": False, "error": f"Posisi '{preset_id_or_name}' tidak ditemukan."}
+    tok = p.get("onvif_token") or ""
+    res = onvif_goto_preset(cfg.RTSP_URL, tok)
+    if res.get("ok"):
+        return {"ok": True, "preset": p, "message": f"Kamera diarahkan ke posisi '{p['name']}'."}
+    return {"ok": False, "preset": p, "error": f"Kamera belum merespons preset '{p['name']}': {res.get('error', res.get('message', 'ONVIF offline'))}"}
+
+
+def goto_home_preset() -> dict:
+    home = db.get_home_preset()
+    if not home:
+        return {"ok": False, "error": "Belum ada Posisi Default (Home). Simpan satu posisi dengan centang 'Jadikan Home'."}
+    return goto_named_preset(home["id"])
+
+
+def delete_named_preset(preset_id_or_name: int | str) -> dict:
+    removed = db.delete_ptz_preset(preset_id_or_name)
+    if not removed:
+        return {"ok": False, "error": "Posisi tidak ditemukan."}
+    if removed.get("onvif_token"):
+        onvif_remove_preset(cfg.RTSP_URL, removed["onvif_token"])
+    return {"ok": True, "removed": removed, "presets": db.list_ptz_presets(), "message": f"Posisi '{removed['name']}' dihapus."}
 
 
 def onvif_list_presets(rtsp_url: str) -> dict:

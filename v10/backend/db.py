@@ -91,6 +91,24 @@ CREATE TABLE IF NOT EXISTS ai_queue (
     last_error TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_ai_queue_status ON ai_queue(status, id ASC);
+
+CREATE TABLE IF NOT EXISTS ptz_presets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT UNIQUE NOT NULL,
+    onvif_token TEXT NOT NULL DEFAULT '',
+    is_home INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    created_ts TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS known_faces (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'Keluarga',
+    embedding_json TEXT NOT NULL,
+    photo_path TEXT NOT NULL DEFAULT '',
+    created_ts TEXT NOT NULL
+);
 """
 
 
@@ -127,6 +145,114 @@ def init_db(db_path: pathlib.Path | None = None):
             if "threat_score" not in cols:
                 con.execute("ALTER TABLE events ADD COLUMN threat_score INTEGER NOT NULL DEFAULT 0")
         _initialized_path = p
+
+
+def list_ptz_presets(db_path: pathlib.Path | None = None) -> list[dict]:
+    init_db(db_path)
+    with _lock:
+        with _connect(db_path) as con:
+            rows = con.execute("SELECT * FROM ptz_presets ORDER BY is_home DESC, id ASC").fetchall()
+    return [dict(r, is_home=bool(r["is_home"])) for r in rows]
+
+
+def upsert_ptz_preset(name: str, onvif_token: str = "", is_home: bool = False, note: str = "", db_path: pathlib.Path | None = None) -> dict:
+    init_db(db_path)
+    clean_name = (name or "").strip()[:48]
+    ts = now_str()
+    with _lock:
+        with _connect(db_path) as con:
+            if is_home:
+                con.execute("UPDATE ptz_presets SET is_home=0")
+            row = con.execute("SELECT id FROM ptz_presets WHERE LOWER(name)=LOWER(?)", (clean_name,)).fetchone()
+            if row:
+                con.execute(
+                    "UPDATE ptz_presets SET name=?, onvif_token=COALESCE(NULLIF(?,''), onvif_token), is_home=?, note=?, created_ts=? WHERE id=?",
+                    (clean_name, onvif_token, int(is_home), note[:120], ts, row["id"]),
+                )
+                pid = row["id"]
+            else:
+                cur = con.execute(
+                    "INSERT INTO ptz_presets (name, onvif_token, is_home, note, created_ts) VALUES (?,?,?,?,?)",
+                    (clean_name, onvif_token, int(is_home), note[:120], ts),
+                )
+                pid = cur.lastrowid
+            saved = con.execute("SELECT * FROM ptz_presets WHERE id=?", (pid,)).fetchone()
+    return dict(saved, is_home=bool(saved["is_home"])) if saved else {}
+
+
+def get_ptz_preset(preset_id_or_name: int | str, db_path: pathlib.Path | None = None) -> dict | None:
+    init_db(db_path)
+    with _lock:
+        with _connect(db_path) as con:
+            if isinstance(preset_id_or_name, int) or str(preset_id_or_name).isdigit():
+                row = con.execute("SELECT * FROM ptz_presets WHERE id=?", (int(preset_id_or_name),)).fetchone()
+            else:
+                row = con.execute("SELECT * FROM ptz_presets WHERE LOWER(name)=LOWER(?)", (str(preset_id_or_name).strip(),)).fetchone()
+    return dict(row, is_home=bool(row["is_home"])) if row else None
+
+
+def get_home_preset(db_path: pathlib.Path | None = None) -> dict | None:
+    init_db(db_path)
+    with _lock:
+        with _connect(db_path) as con:
+            row = con.execute("SELECT * FROM ptz_presets WHERE is_home=1 ORDER BY id ASC LIMIT 1").fetchone()
+    return dict(row, is_home=True) if row else None
+
+
+def delete_ptz_preset(preset_id_or_name: int | str, db_path: pathlib.Path | None = None) -> dict | None:
+    found = get_ptz_preset(preset_id_or_name, db_path=db_path)
+    if not found:
+        return None
+    with _lock:
+        with _connect(db_path) as con:
+            con.execute("DELETE FROM ptz_presets WHERE id=?", (found["id"],))
+    return found
+
+
+def list_known_faces(db_path: pathlib.Path | None = None) -> list[dict]:
+    init_db(db_path)
+    with _lock:
+        with _connect(db_path) as con:
+            rows = con.execute("SELECT * FROM known_faces ORDER BY id DESC").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["embedding"] = json.loads(d.pop("embedding_json", "[]") or "[]")
+        except Exception:
+            d["embedding"] = []
+        out.append(d)
+    return out
+
+
+def add_known_face(name: str, embedding: list[float], role: str = "Keluarga", photo_path: str = "", db_path: pathlib.Path | None = None) -> dict:
+    init_db(db_path)
+    ts = now_str()
+    clean_name = (name or "Keluarga").strip()[:48]
+    with _lock:
+        with _connect(db_path) as con:
+            cur = con.execute(
+                "INSERT INTO known_faces (name, role, embedding_json, photo_path, created_ts) VALUES (?,?,?,?,?)",
+                (clean_name, (role or "Keluarga")[:32], json.dumps(embedding), photo_path, ts),
+            )
+            fid = cur.lastrowid
+    return {"id": fid, "name": clean_name, "role": role, "photo_path": photo_path, "created_ts": ts}
+
+
+def delete_known_face(face_id: int, db_path: pathlib.Path | None = None) -> bool:
+    init_db(db_path)
+    with _lock:
+        with _connect(db_path) as con:
+            cur = con.execute("DELETE FROM known_faces WHERE id=?", (int(face_id),))
+            return cur.rowcount > 0
+
+
+def list_camera_health(limit: int = 30, db_path: pathlib.Path | None = None) -> list[dict]:
+    init_db(db_path)
+    with _lock:
+        with _connect(db_path) as con:
+            rows = con.execute("SELECT * FROM camera_health ORDER BY id DESC LIMIT ?", (max(1, min(200, int(limit or 30))),)).fetchall()
+    return [dict(r) for r in rows]
 
 
 def now_str() -> str:

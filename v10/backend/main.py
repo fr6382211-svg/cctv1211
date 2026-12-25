@@ -27,14 +27,11 @@ from .video.watchdog import watchdog
 
 def boot_services():
     db.init_db()
-    if not IS_VERCEL and os.getenv("PTZ_PATROL_30M_PHOTO_MIGRATED") != "1":
+    if not IS_VERCEL and os.getenv("PTZ_LOCK_DEFAULT_V17") != "1":
         cfg.update_env({
-            "PTZ_PATROL_ENABLED": "1",
-            "PTZ_PATROL_START": "00:00",
-            "PTZ_PATROL_END": "23:59",
-            "PTZ_PATROL_INTERVAL_MIN": "30",
-            "PTZ_PATROL_SEND_PHOTO": "1",
-            "PTZ_PATROL_30M_PHOTO_MIGRATED": "1",
+            "PTZ_PATROL_ENABLED": "0",
+            "SIAGA_MANUAL_ONLY": "1",
+            "PTZ_LOCK_DEFAULT_V17": "1",
         })
     hub_ok = hub.start(cfg.RTSP_URL)
     print(f"[v11] go2rtc Video Hub: {'AKTIF' if hub_ok else 'OFFLINE (fallback RTSP langsung)'}", flush=True)

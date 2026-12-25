@@ -380,6 +380,38 @@ class EzvizCloudService:
             return True, f"Bunyi beep deteksi kamera EZVIZ dimatikan ({label}: {', '.join(done)})"
         return False, f"Gagal mematikan beep EZVIZ ({sn}): {sw_msg}"
 
+    def ptz_move(self, direction: str, speed: int = 5, duration: float = 0.45, serial: str = "") -> tuple[bool, str]:
+        """Cadangan kontrol putar PTZ lewat EZVIZ Cloud API jika ONVIF lokal tidak merespons."""
+        client, err = self._ensure_client()
+        if not client:
+            return False, err
+        sn, info = self._resolve_serial(client, serial)
+        if not sn:
+            return False, "Tidak ada kamera ditemukan pada akun EZVIZ ini."
+        dir_map = {"up": "UP", "down": "DOWN", "left": "LEFT", "right": "RIGHT"}
+        d_key = dir_map.get((direction or "").strip().lower())
+        fn = getattr(client, "ptz_control", None)
+        if not callable(fn):
+            return False, "Metode ptz_control tidak tersedia di pyezvizapi."
+        if (direction or "").strip().lower() == "stop":
+            try:
+                fn("UP", sn, "STOP", max(1, min(9, int(speed))))
+                return True, "Kamera EZVIZ dihentikan via Cloud."
+            except Exception as e:
+                return False, str(e)[:120]
+        if not d_key:
+            return False, f"Arah PTZ Cloud tidak dikenal: {direction}"
+        sp = max(1, min(9, int(speed)))
+        dur = max(0.15, min(2.5, float(duration or 0.45)))
+        try:
+            fn(d_key, sn, "START", sp)
+            time.sleep(dur)
+            fn(d_key, sn, "STOP", sp)
+            label = info.get("name") or info.get("deviceName") or sn
+            return True, f"Kamera EZVIZ digeser ({direction}) via Cloud ({label})."
+        except Exception as e:
+            return False, f"EZVIZ Cloud PTZ gagal: {str(e)[:120]}"
+
     def set_night_vision(self, mode: str, serial: str = "") -> tuple[bool, str]:
         client, err = self._ensure_client()
         if not client:

@@ -107,7 +107,29 @@ class AudioConfigReq(BaseModel):
 
 class PTZMoveReq(BaseModel):
     direction: str = "right"
-    duration: float = 0.8
+    duration: float | None = None
+    speed: float | None = None
+
+
+class PTZPresetSaveReq(BaseModel):
+    name: str
+    is_home: bool = False
+    note: str = ""
+
+
+class PTZPresetGotoReq(BaseModel):
+    preset_id: int | None = None
+    name: str = ""
+
+
+class PTZSpeedReq(BaseModel):
+    speed: float = 0.45
+    step_sec: float = 0.45
+
+
+class FaceRegisterReq(BaseModel):
+    name: str
+    role: str = "Keluarga"
 
 
 class PatrolConfigReq(BaseModel):
@@ -201,17 +223,17 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "16.1",
+        "version": "17.0",
         "version_code": 19,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(apk.stat().st_size / 1024, 1) if apk.is_file() else 0,
         "highlights": [
-            "CCTV Satpam v16.1: Live Video Smooth Tanpa Delay di Telegram (Telegram Mini App WebRTC /tg-live + 25fps Smooth MJPEG + /live & /video)",
-            "AI Profil Orang v16.0: Sedang Apa, Warna & Jenis Pakaian, Ciri-Ciri Fisik & Bawaan, Analisis Gerak-Gerik & Skor Bahaya 0-100",
-            "Suara Live CCTV Otomatis Aktif, Realtime & Anti-Delay (WebRTC playoutDelayHint=0 + FFmpeg nobuffer/low_delay)",
-            "Integrasi EZVIZ Cloud API (Lampu Sorot Fisik + Auto-Silence Beep Deteksi) & Sirine 4-Kanal",
-            "Patroli Putar PTZ Otomatis Tiap 30 Menit + Kirim Foto ke Telegram, Discord & WhatsApp",
+            "CCTV Satpam v17.0: Mode Siaga Manual (1-Klik App/Telegram), PTZ Preset Posisi Tersimpan (Home Default & Kamera Diam Sebelum Diperintah)",
+            "Pengenalan Wajah Keluarga vs Orang Asing (Anti Alarm Palsu) + Profil Orang AI & Skor Bahaya 0-100",
+            "Dashboard Baru Lebih Rapi, Reconnect Kamera Lebih Cepat (Anti-Putus) & Notifikasi Anti-Spam",
+            "Telegram Mini App Live Video Smooth Tanpa Delay (/live) + Preset Posisi & Kontrol Cepat",
+            "Integrasi EZVIZ Cloud API (Lampu Sorot, PTZ Cadangan & Auto-Silence Beep) + Sirine 4-Kanal",
         ],
     }
 
@@ -431,13 +453,95 @@ def ptz_patrol_test_ep(user: dict = Depends(require_admin)):
 
 @app.post("/api/ptz/move")
 def ptz_move_ep(req: PTZMoveReq, user: dict = Depends(require_admin)):
-    db.record_audit(user["email"], user["role"], "ptz_move", f"{req.direction} ({req.duration}s)")
-    return ptz_svc.ptz_patrol.move(req.direction, req.duration)
+    dur = cfg.PTZ_STEP_SEC if req.duration is None else req.duration
+    sp = cfg.PTZ_SPEED if req.speed is None else req.speed
+    db.record_audit(user["email"], user["role"], "ptz_move", f"{req.direction} (sp={sp:.2f}, dur={dur:.2f}s)")
+    return ptz_svc.onvif_move(cfg.RTSP_URL, req.direction, speed=sp, duration=dur)
 
 
 @app.post("/api/ptz/stop")
 def ptz_stop_ep(user: dict = Depends(require_admin)):
     return ptz_svc.ptz_patrol.stop()
+
+
+@app.get("/api/ptz/presets")
+def ptz_presets_list_ep(user: dict = Depends(require_auth)):
+    return {
+        "ok": True,
+        "presets": ptz_svc.list_saved_presets(),
+        "speed": cfg.PTZ_SPEED,
+        "step_sec": cfg.PTZ_STEP_SEC,
+        "patrol_enabled": cfg.PTZ_PATROL_ENABLED,
+    }
+
+
+@app.post("/api/ptz/presets/save")
+def ptz_presets_save_ep(req: PTZPresetSaveReq, user: dict = Depends(require_admin)):
+    res = ptz_svc.save_named_preset(req.name, is_home=req.is_home, note=req.note)
+    db.record_audit(user["email"], user["role"], "ptz_preset_save", f"{req.name} (home={req.is_home})")
+    return res
+
+
+@app.post("/api/ptz/presets/goto")
+def ptz_presets_goto_ep(req: PTZPresetGotoReq, user: dict = Depends(require_admin)):
+    target = req.preset_id if req.preset_id is not None else req.name
+    res = ptz_svc.goto_named_preset(target)
+    db.record_audit(user["email"], user["role"], "ptz_preset_goto", str(target))
+    return res
+
+
+@app.post("/api/ptz/presets/delete")
+def ptz_presets_delete_ep(req: PTZPresetGotoReq, user: dict = Depends(require_admin)):
+    target = req.preset_id if req.preset_id is not None else req.name
+    res = ptz_svc.delete_named_preset(target)
+    db.record_audit(user["email"], user["role"], "ptz_preset_delete", str(target))
+    return res
+
+
+@app.post("/api/ptz/home")
+def ptz_home_ep(user: dict = Depends(require_admin)):
+    res = ptz_svc.goto_home_preset()
+    db.record_audit(user["email"], user["role"], "ptz_home", f"ok={res.get('ok')}")
+    return res
+
+
+@app.post("/api/ptz/speed")
+def ptz_speed_ep(req: PTZSpeedReq, user: dict = Depends(require_admin)):
+    sp = max(0.15, min(1.0, float(req.speed or 0.45)))
+    st = max(0.15, min(2.5, float(req.step_sec or 0.45)))
+    cfg.update_env({"PTZ_SPEED": f"{sp:.2f}", "PTZ_STEP_SEC": f"{st:.2f}"})
+    db.record_audit(user["email"], user["role"], "ptz_speed", f"speed={sp:.2f}, step={st:.2f}s")
+    return {"ok": True, "speed": cfg.PTZ_SPEED, "step_sec": cfg.PTZ_STEP_SEC}
+
+
+@app.get("/api/faces")
+def faces_list_ep(user: dict = Depends(require_auth)):
+    items = [
+        {"id": f["id"], "name": f["name"], "role": f.get("role", "Keluarga"), "photo_path": f.get("photo_path", ""), "created_ts": f.get("created_ts", "")}
+        for f in db.list_known_faces()
+    ]
+    return {"ok": True, "faces": items}
+
+
+@app.post("/api/faces/register")
+def faces_register_ep(req: FaceRegisterReq, user: dict = Depends(require_admin)):
+    from ..ai import face_registry
+    jpg = detector.latest_jpg or hub.snapshot_jpeg(timeout=2.5) or b""
+    res = face_registry.register_face_from_image(req.name, bgr_img=detector._last_frame, jpg_bytes=jpg, role=req.role)
+    db.record_audit(user["email"], user["role"], "face_register", f"{req.name} (ok={res.get('ok')})")
+    return res
+
+
+@app.delete("/api/faces/{face_id}")
+def faces_delete_ep(face_id: int, user: dict = Depends(require_admin)):
+    ok = db.delete_known_face(face_id)
+    db.record_audit(user["email"], user["role"], "face_delete", f"id={face_id}, ok={ok}")
+    return {"ok": ok}
+
+
+@app.get("/api/camera/health")
+def camera_health_ep(limit: int = 20, user: dict = Depends(require_auth)):
+    return {"ok": True, "logs": db.list_camera_health(limit=limit)}
 
 
 @app.post("/api/ptz/patrol-config")
@@ -922,7 +1026,7 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(time.time() - _BOOT_TS))
     return {
-        "version": "16.1",
+        "version": "17.0",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",
@@ -939,6 +1043,12 @@ def status_ep(user: dict = Depends(require_auth)):
         "recorder_running": recorder.running,
         "watchdog": watchdog.snapshot(),
         "patrol": ptz_svc.ptz_patrol.status(),
+        "ptz_presets": ptz_svc.list_saved_presets(),
+        "ptz_speed": cfg.PTZ_SPEED,
+        "ptz_step_sec": cfg.PTZ_STEP_SEC,
+        "siaga_manual_only": cfg.SIAGA_MANUAL_ONLY,
+        "known_faces_count": len(db.list_known_faces()),
+        "camera_health": db.list_camera_health(limit=8),
         "ai": deepseek_pool.get_status(),
         "tunnel": tunnel_svc.tunnel.status(),
         "tg_bot_active": tg_bot_svc.tg_bot.running,
