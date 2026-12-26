@@ -226,7 +226,7 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "19.1",
+        "version": "19.2",
         "version_code": 19,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
@@ -1111,7 +1111,7 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(now_t - _BOOT_TS))
     res = {
-        "version": "19.1",
+        "version": "19.2",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",

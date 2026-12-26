@@ -253,7 +253,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "19.1" and ver["version_code"] == 19, ver
+    assert ver["version"] == "19.2" and ver["version_code"] == 19, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 

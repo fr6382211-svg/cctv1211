@@ -20,8 +20,10 @@ _lock = threading.Lock()
 _initialized_path: pathlib.Path | None = None
 
 SCHEMA_SQL = """
-PRAGMA journal_mode=WAL;
+PRAGMA journal_mode=DELETE;
 PRAGMA synchronous=NORMAL;
+PRAGMA busy_timeout=10000;
+PRAGMA temp_store=MEMORY;
 
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -112,20 +114,56 @@ CREATE TABLE IF NOT EXISTS known_faces (
 """
 
 
+def _heal_sqlite_files(p: pathlib.Path, hard_reset: bool = False):
+    """Pulihkan otomatis error 'disk I/O error' SQLite Windows akibat file -wal/-shm nyangkut atau korup."""
+    global _initialized_path
+    for suf in ("-wal", "-shm", "-journal"):
+        side = pathlib.Path(str(p) + suf)
+        try:
+            if side.is_file():
+                side.unlink()
+        except OSError:
+            pass
+    if hard_reset and p.is_file():
+        try:
+            bak = pathlib.Path(f"{p}.corrupt_{int(datetime.datetime.now().timestamp())}")
+            p.rename(bak)
+        except OSError:
+            pass
+    _initialized_path = None
+
+
 @contextlib.contextmanager
 def _connect(db_path: pathlib.Path | None = None):
     p = db_path or cfg.DB_PATH
     p.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(p), timeout=10.0, check_same_thread=False)
+    con = sqlite3.connect(str(p), timeout=12.0, check_same_thread=False)
     con.row_factory = sqlite3.Row
     try:
+        con.execute("PRAGMA busy_timeout=10000")
         yield con
         con.commit()
+    except sqlite3.OperationalError as e:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        em = str(e).lower()
+        if any(k in em for k in ("disk i/o", "malformed", "corrupt", "not a database")):
+            con.close()
+            _heal_sqlite_files(p, hard_reset=("malformed" in em or "corrupt" in em))
+        raise
     except Exception:
-        con.rollback()
+        try:
+            con.rollback()
+        except Exception:
+            pass
         raise
     finally:
-        con.close()
+        try:
+            con.close()
+        except Exception:
+            pass
 
 
 def init_db(db_path: pathlib.Path | None = None):
@@ -136,23 +174,32 @@ def init_db(db_path: pathlib.Path | None = None):
     with _lock:
         if _initialized_path == p and p.is_file():
             return
-        with _connect(p) as con:
-            con.executescript(SCHEMA_SQL)
-            # Migrasi aman kolom v16.0 untuk database lama tanpa menghapus data
-            cols = {r[1] for r in con.execute("PRAGMA table_info(events)").fetchall()}
-            if "person_profile" not in cols:
-                con.execute("ALTER TABLE events ADD COLUMN person_profile TEXT NOT NULL DEFAULT '{}'")
-            if "threat_score" not in cols:
-                con.execute("ALTER TABLE events ADD COLUMN threat_score INTEGER NOT NULL DEFAULT 0")
-        _initialized_path = p
+        for attempt in range(2):
+            try:
+                with _connect(p) as con:
+                    con.executescript(SCHEMA_SQL)
+                    cols = {r[1] for r in con.execute("PRAGMA table_info(events)").fetchall()}
+                    if "person_profile" not in cols:
+                        con.execute("ALTER TABLE events ADD COLUMN person_profile TEXT NOT NULL DEFAULT '{}'")
+                    if "threat_score" not in cols:
+                        con.execute("ALTER TABLE events ADD COLUMN threat_score INTEGER NOT NULL DEFAULT 0")
+                _initialized_path = p
+                return
+            except sqlite3.OperationalError:
+                _heal_sqlite_files(p, hard_reset=(attempt == 1))
+                if attempt == 1:
+                    raise
 
 
 def list_ptz_presets(db_path: pathlib.Path | None = None) -> list[dict]:
-    init_db(db_path)
-    with _lock:
-        with _connect(db_path) as con:
-            rows = con.execute("SELECT * FROM ptz_presets ORDER BY is_home DESC, id ASC").fetchall()
-    return [dict(r, is_home=bool(r["is_home"])) for r in rows]
+    try:
+        init_db(db_path)
+        with _lock:
+            with _connect(db_path) as con:
+                rows = con.execute("SELECT * FROM ptz_presets ORDER BY is_home DESC, id ASC").fetchall()
+        return [dict(r, is_home=bool(r["is_home"])) for r in rows]
+    except Exception:
+        return []
 
 
 def upsert_ptz_preset(name: str, onvif_token: str = "", is_home: bool = False, note: str = "", db_path: pathlib.Path | None = None) -> dict:
