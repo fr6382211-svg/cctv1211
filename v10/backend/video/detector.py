@@ -418,6 +418,8 @@ class DetectorEngine:
     def _loop(self):
         try:
             os.environ["OPENCV_LOG_LEVEL"] = "SILENT"
+            os.environ.setdefault("OMP_NUM_THREADS", "2")
+            os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")
             import socket
             import urllib.parse
             import cv2
@@ -468,6 +470,10 @@ class DetectorEngine:
                 self._stop.wait(retry_delay)
                 retry_delay = min(4.0, retry_delay + 0.6)
                 continue
+            try:
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            except Exception:
+                pass
 
             retry_delay = 1.2
             self.online = True
@@ -494,7 +500,7 @@ class DetectorEngine:
                 self.last_frame_ts = now
                 self._last_frame = frame
                 self._pre_frames.append(frame)
-                jpg_interval = 0.04 if self.mjpeg_clients > 0 else 0.45
+                jpg_interval = 0.06 if self.mjpeg_clients > 0 else 0.50
                 if now - self.latest_jpg_ts >= jpg_interval:
                     try:
                         gray_small = cv2.resize(frame, (64, 36))

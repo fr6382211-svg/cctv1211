@@ -17,8 +17,8 @@ from . import db
 from .ai.worker import ai_worker
 from .api.app import app
 from .services import ezviz_cloud as ezviz_svc
-from .services import notifier, perf_guard, ptz, storage, sweep180, tg_bot, timelapse, tunnel, updater
-from .settings import IS_VERCEL, cfg
+from .services import notifier, perf_guard, ptz, siren, storage, sweep180, tg_bot, timelapse, tunnel, updater
+from .settings import IS_VERCEL, apply_optimal_v19_defaults, cfg
 from .video.detector import detector
 from .video.hub import hub
 from .video.recorder import recorder
@@ -27,14 +27,10 @@ from .video.watchdog import watchdog
 
 def boot_services():
     db.init_db()
-    if not IS_VERCEL and os.getenv("PTZ_LOCK_DEFAULT_V17") != "1":
-        cfg.update_env({
-            "PTZ_PATROL_ENABLED": "0",
-            "SIAGA_MANUAL_ONLY": "1",
-            "PTZ_LOCK_DEFAULT_V17": "1",
-        })
+    if not IS_VERCEL and os.getenv("V19_CLEAN_RESET") != "1":
+        apply_optimal_v19_defaults()
     hub_ok = hub.start(cfg.RTSP_URL)
-    print(f"[v11] go2rtc Video Hub: {'AKTIF' if hub_ok else 'OFFLINE (fallback RTSP langsung)'}", flush=True)
+    print(f"[v19] go2rtc Video Hub: {'AKTIF' if hub_ok else 'OFFLINE (fallback RTSP langsung)'}", flush=True)
     ai_worker.start()
     detector._notifier_fn = notifier.send_alert_async
     watchdog._is_online_fn = detector.is_stream_online
@@ -54,9 +50,12 @@ def boot_services():
     perf_guard.perf_guard.start()
     sweep180.sweep180.start()
     updater.updater.start()
+    # Pre-build WAV sirine 8kHz di background agar pemicu sirine pertama langsung instan (<50ms)
+    if not IS_VERCEL:
+        threading.Thread(target=siren.ensure_loud_wav, daemon=True, name="v19-siren-prewarm").start()
     if not IS_VERCEL and ezviz_svc.ezviz_cloud.is_configured() and not cfg.EZVIZ_CLOUD_SIREN:
         threading.Thread(target=ezviz_svc.ezviz_cloud.silence_camera_beep, daemon=True, name="v14-ezviz-silence").start()
-    db.record_audit("system", "system", "v12_boot", f"port={cfg.V10_PORT}, hub={hub_ok}")
+    db.record_audit("system", "system", "v19_boot", f"port={cfg.V10_PORT}, hub={hub_ok}")
 
 
 def main():

@@ -80,22 +80,32 @@ class Sweep180Service:
         r = ptz.onvif_move(cfg.RTSP_URL, direction, speed=0.75, duration=duration)
         return bool(r.get("ok")), str(r.get("message") or r.get("error") or "")
 
-    def _return_home(self, moved_right_sec: float, half_sec: float) -> tuple[bool, str]:
+    def _return_home(self, moved_right_sec: float, half_sec: float, anchor_token: str = "") -> tuple[bool, str]:
         if callable(self._home_fn):
             r = self._home_fn()
             return bool(r.get("ok")), str(r.get("message") or r.get("error") or "Home")
-        # 1) Prioritas: kembali ke posisi Home preset tersimpan (paling akurat!)
+        # 1) Prioritas utama: kembali ke posisi Home preset tersimpan user
         if db.get_home_preset():
             r = ptz.goto_home_preset()
             if r.get("ok"):
-                return True, f"Kembali ke posisi Home ('{r.get('preset', {}).get('name', 'Home')}')"
-        # 2) Fallback: putar balik dari kanan ekstrem kembali ke posisi tengah semula
-        back_dur = half_sec if moved_right_sec > half_sec else 0.0
+                return True, f"Kembali presisi ke posisi Home ('{r.get('preset', {}).get('name', 'Home')}')"
+        # 2) Prioritas kedua: kembali ke anchor ONVIF sementara yang disimpan sebelum sweep dimulai!
+        if anchor_token:
+            r_anc = ptz.onvif_goto_preset(cfg.RTSP_URL, anchor_token)
+            if r_anc.get("ok"):
+                return True, "Kembali presisi ke posisi semula (ONVIF Anchor)"
+        # 3) Fallback kalibrasi tepat: balik setengah dari durasi gerak kanan aktual
+        back_dur = round(moved_right_sec / 2.0, 2) if moved_right_sec > 0.3 else half_sec
         if back_dur > 0:
-            ok, msg = self._do_move("left", min(3.0, back_dur))
-            if back_dur > 3.0 and ok:
-                ok, msg = self._do_move("left", min(3.0, back_dur - 3.0))
-            return ok, "Kembali ke posisi semula (tengah)" if ok else msg
+            rem = back_dur
+            ok, msg = False, ""
+            while rem > 0.15:
+                step = min(3.0, rem)
+                ok, msg = self._do_move("left", step)
+                if not ok:
+                    break
+                rem -= step
+            return ok, f"Kembali ke posisi semula ({back_dur:.1f} dtk)" if ok else msg
         return False, "Tidak dapat mengembalikan posisi"
 
     def run_sweep_once(self, *, record_video: bool = True, dry_run: bool = False) -> dict:
@@ -116,6 +126,16 @@ class Sweep180Service:
         ptz_note = ""
 
         self.state["running"] = True
+        # 1b) Simpan jangkar (anchor) posisi awal persis sebelum bergerak agar pasti kembali presisi!
+        anchor_tok = ""
+        if not dry_run and not db.get_home_preset():
+            try:
+                anc = ptz.onvif_set_preset(cfg.RTSP_URL, "__sweep_origin")
+                if anc.get("ok") and anc.get("token"):
+                    anchor_tok = str(anc["token"])
+            except Exception:
+                anchor_tok = ""
+
         try:
             # 1) Mulai rekam video MP4 dari go2rtc lokal (0 beban ekstra ke kamera)
             if record_video and not dry_run:
@@ -165,7 +185,7 @@ class Sweep180Service:
                     ptz_note = f"PTZ gagal mulai: {msg_l}"
             finally:
                 # 3) WAJIB kembali ke posisi semula/Home apa pun yang terjadi!
-                returned_ok, return_msg = self._return_home(moved_right_sec if moved_left_ok else 0.0, half)
+                returned_ok, return_msg = self._return_home(moved_right_sec if moved_left_ok else 0.0, half, anchor_token=anchor_tok)
                 if not dry_run:
                     time.sleep(1.0)
 

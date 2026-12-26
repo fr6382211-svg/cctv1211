@@ -339,3 +339,35 @@ class Settings:
 
 
 cfg = Settings()
+
+OPTIMAL_V19_DEFAULTS = {
+    "PTZ_PATROL_ENABLED": "0",
+    "SIAGA_MANUAL_ONLY": "1",
+    "INSTANT_ALARM": "0",
+    "PTZ_SPEED": "0.45",
+    "PTZ_STEP_SEC": "0.35",
+    "SWEEP_180_ENABLED": "1",
+    "SWEEP_180_INTERVAL_MIN": "45",
+    "SWEEP_180_HALF_SEC": "2.6",
+    "SWEEP_180_SEND_DISCORD": "1",
+    "SWEEP_180_SEND_TELEGRAM": "1",
+    "HUD_OVERLAY_ENABLED": "1",
+    "EZVIZ_CLOUD_SIREN": "0",
+    "SIREN_PLAY_SERVER": "1",
+    "SIREN_PUSH_CAMERA": "1",
+    "SIREN_LIGHT_AUTO": "1",
+    "AUDIO_DENOISE_LEVEL": "strong",
+    "AUDIO_GAIN": "1.4",
+    "TWO_WAY_AUDIO_ENABLED": "1",
+    "AUTO_UPDATE_ENABLED": "1",
+    "AUTO_UPDATE_INTERVAL_SEC": "300",
+    "DETECT_INTERVAL": "0.9",
+    "YOLO_IMGSZ": "320",
+    "V19_CLEAN_RESET": "1",
+}
+
+
+def apply_optimal_v19_defaults() -> dict:
+    """Setel ulang semua pengaturan fitur ke default terbaik 24/7 tanpa menyentuh .env kredensial, wajah keluarga & preset PTZ."""
+    cfg.update_env(dict(OPTIMAL_V19_DEFAULTS))
+    return {"ok": True, "applied": len(OPTIMAL_V19_DEFAULTS), "message": "Semua fitur berhasil disetel ulang ke konfigurasi optimal 24/7 (akun, token, wajah keluarga & preset PTZ aman)."}

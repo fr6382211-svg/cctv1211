@@ -226,17 +226,17 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "18.4",
+        "version": "19.0",
         "version_code": 19,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(apk.stat().st_size / 1024, 1) if apk.is_file() else 0,
         "highlights": [
-            "CCTV Satpam v18.4: Upgrade Total Tahap 1-5 Selesai!",
-            "Tahap 1: Auto-Update 100% Otomatis tiap 5 Menit dari GitHub + Auto-Rollback & Lapor Telegram",
-            "Tahap 2: Kotak Deteksi Warna-Warni + Label Objek/Identitas/Baju/Skor Bahaya di Foto Live, Notifikasi & MJPEG + Caption Padat 4-5 Baris",
-            "Tahap 3: Penjaga Performa Server 24/7 (GC RAM, WAL Checkpoint, Auto-Bersih Disk)",
-            "Tahap 4: Rekam Sweep 180° Otomatis Tiap 45 Menit (Kiri -> Kanan -> Kirim Telegram & Discord -> WAJIB Kembali Home!)",
+            "CCTV Satpam v19.0: Rombak Stabilitas 24/7 + Penyetelan Ulang Semua Fitur ke Default Optimal (.env, Wajah Keluarga & Preset PTZ Aman!)",
+            "Perbaikan /api/status Anti-Timeout (cache go2rtc & status), Buffer RTSP=1 Anti-Delay & CPU Thread Cap",
+            "PTZ Mutex Anti-Tabrakan + Auto-Anchor ONVIF agar Sweep 180° (45m) WAJIB Kembali Presisi ke Posisi Semula",
+            "Pre-Warm Sirine 8kHz Instan (<50ms) + Auto-Retry Sesi EZVIZ Cloud + Mode Siaga Manual",
+            "Auto-Update 100% Otomatis + Kotak Deteksi HUD + Caption 4-5 Baris Padat",
         ],
     }
 
@@ -568,6 +568,14 @@ def perf_status_ep(user: dict = Depends(require_auth)):
 def perf_clean_ep(user: dict = Depends(require_admin)):
     res = perf_svc.perf_guard.run_maintenance()
     db.record_audit(user["email"], user["role"], "perf_clean", f"-{res.get('removed', 0)} file, {res.get('freed_mb', 0)} MB")
+    return res
+
+
+@app.post("/api/system/reset-defaults")
+def system_reset_defaults_ep(user: dict = Depends(require_admin)):
+    from ..settings import apply_optimal_v19_defaults
+    res = apply_optimal_v19_defaults()
+    db.record_audit(user["email"], user["role"], "system_reset_defaults", "Setel ulang semua fitur ke default optimal v19.0")
     return res
 
 
@@ -1086,13 +1094,24 @@ def ai_ask_ep(req: AskAIReq, user: dict = Depends(require_auth)):
     return {"ok": True, "answer": txt, "model": mod}
 
 
+_status_cache: dict = {}
+_status_cache_ts: float = 0.0
+
+
 # --- System Metrics & Audit Trail ---
 @app.get("/api/status")
 def status_ep(user: dict = Depends(require_auth)):
+    global _status_cache, _status_cache_ts
+    now_t = time.time()
+    if _status_cache and (now_t - _status_cache_ts) < 1.5:
+        out = dict(_status_cache)
+        out["user_email"] = user["email"]
+        out["user_role"] = user["role"]
+        return out
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
-    uptime_s = max(0, int(time.time() - _BOOT_TS))
-    return {
-        "version": "18.4",
+    uptime_s = max(0, int(now_t - _BOOT_TS))
+    res = {
+        "version": "19.0",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",
@@ -1142,6 +1161,9 @@ def status_ep(user: dict = Depends(require_auth)):
         "night_active": detector.night_active or detector.is_night_vision_active(),
         "frame_luma": detector.frame_luma,
     }
+    _status_cache = dict(res)
+    _status_cache_ts = now_t
+    return res
 
 
 @app.get("/api/audit/logs")

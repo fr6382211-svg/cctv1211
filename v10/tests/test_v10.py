@@ -253,7 +253,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "18.4" and ver["version_code"] == 19, ver
+    assert ver["version"] == "19.0" and ver["version_code"] == 19, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -975,7 +975,14 @@ def test_v18_4_hud_perf_and_sweep180():
     assert "Optimasi" in msgs[-1]
     tg_svc.tg_bot.handle_command("/sweep", send_text_fn=msgs.append)
     assert "Sweep 180" in msgs[-1]
-    print("[OK] v18.4 Tahap 2-5 (HUD Kotak & Caption 4-5 baris, Performa 24/7, Sweep 180° 45m -> Home, UI & Telegram) lulus")
+
+    # 5) v19.0: Clean feature reset preserves credentials, sets optimal 24/7 defaults
+    from v10.backend import settings as set_mod
+    assert set_mod.OPTIMAL_V19_DEFAULTS["PTZ_PATROL_ENABLED"] == "0"
+    assert set_mod.OPTIMAL_V19_DEFAULTS["SIAGA_MANUAL_ONLY"] == "1"
+    assert set_mod.OPTIMAL_V19_DEFAULTS["SWEEP_180_INTERVAL_MIN"] == "45"
+    assert "RTSP_URL" not in set_mod.OPTIMAL_V19_DEFAULTS and "TELEGRAM_TOKEN" not in set_mod.OPTIMAL_V19_DEFAULTS
+    print("[OK] v19.0 Stabilitas 24/7, Anti-Timeout /api/status, PTZ Mutex, Auto-Anchor Sweep 180° & Clean Reset lulus")
 
 
 if __name__ == "__main__":

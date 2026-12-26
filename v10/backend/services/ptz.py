@@ -17,6 +17,7 @@ from ..video.watchdog import parse_rtsp, tcp_open
 
 _ONVIF_PORTS = (80, 8000, 8080, 5000, 8899, 2020)
 _onvif_cache: dict[str, dict] = {}
+_ptz_hw_lock = threading.Lock()
 
 
 def _wsse_header(user: str, password: str) -> str:
@@ -94,37 +95,38 @@ def _discover_onvif(rtsp_url: str) -> dict | None:
 
 
 def onvif_move(rtsp_url: str, direction: str, speed: float | None = None, duration: float | None = None) -> dict:
-    sp = max(0.15, min(1.0, float(cfg.PTZ_SPEED if speed is None else speed)))
-    dur = max(0.15, min(3.0, float(cfg.PTZ_STEP_SEC if duration is None else duration)))
-    d = (direction or "").strip().lower()
-    ep = _discover_onvif(rtsp_url)
-    if not ep:
-        # Cadangan otomatis via EZVIZ Cloud PTZ jika ONVIF lokal tidak terbuka
-        from .ezviz_cloud import ezviz_cloud
-        if ezviz_cloud.is_configured():
-            ok_c, msg_c = ezviz_cloud.ptz_move(d, speed=max(1, min(9, int(round(sp * 9)))), duration=dur)
-            return {"ok": ok_c, "message": msg_c if ok_c else "", "error": "" if ok_c else msg_c, "via": "ezviz_cloud"}
-        return {"ok": False, "error": "ONVIF PTZ belum aktif di kamera dan EZVIZ Cloud belum terhubung."}
-    prof = ep["profile"]
-    if d == "stop":
-        ok, msg = _soap_call(ep["ptz_url"], f"<tptz:Stop><tptz:ProfileToken>{prof}</tptz:ProfileToken><tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom></tptz:Stop>", ep["user"], ep["password"])
-        return {"ok": ok, "message": "Kamera dihentikan." if ok else msg, "via": "onvif"}
-    vec = {"left": (-sp, 0.0, 0.0), "right": (sp, 0.0, 0.0), "up": (0.0, sp, 0.0), "down": (0.0, -sp, 0.0), "zoom_in": (0.0, 0.0, sp), "zoom_out": (0.0, 0.0, -sp)}.get(d)
-    if not vec:
-        return {"ok": False, "error": f"Arah PTZ tidak dikenal: {direction}"}
-    vx, vy, vz = vec
-    parts = ([f'<tt:PanTilt x="{vx:.2f}" y="{vy:.2f}"/>'] if (vx or vy) else []) + ([f'<tt:Zoom x="{vz:.2f}"/>'] if vz else [])
-    ok, msg = _soap_call(ep["ptz_url"], f"<tptz:ContinuousMove><tptz:ProfileToken>{prof}</tptz:ProfileToken><tptz:Velocity>{''.join(parts)}</tptz:Velocity></tptz:ContinuousMove>", ep["user"], ep["password"])
-    if not ok:
-        from .ezviz_cloud import ezviz_cloud
-        if ezviz_cloud.is_configured():
-            ok_c, msg_c = ezviz_cloud.ptz_move(d, speed=max(1, min(9, int(round(sp * 9)))), duration=dur)
-            if ok_c:
-                return {"ok": True, "message": msg_c, "via": "ezviz_cloud"}
-        return {"ok": False, "error": f"Perintah PTZ ditolak kamera: {msg[:140]}"}
-    time.sleep(dur)
-    _soap_call(ep["ptz_url"], f"<tptz:Stop><tptz:ProfileToken>{prof}</tptz:ProfileToken><tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom></tptz:Stop>", ep["user"], ep["password"])
-    return {"ok": True, "message": f"Kamera digeser halus ({d}, kecepatan {int(sp*100)}%).", "via": "onvif"}
+    with _ptz_hw_lock:
+        sp = max(0.15, min(1.0, float(cfg.PTZ_SPEED if speed is None else speed)))
+        dur = max(0.15, min(3.0, float(cfg.PTZ_STEP_SEC if duration is None else duration)))
+        d = (direction or "").strip().lower()
+        ep = _discover_onvif(rtsp_url)
+        if not ep:
+            # Cadangan otomatis via EZVIZ Cloud PTZ jika ONVIF lokal tidak terbuka
+            from .ezviz_cloud import ezviz_cloud
+            if ezviz_cloud.is_configured():
+                ok_c, msg_c = ezviz_cloud.ptz_move(d, speed=max(1, min(9, int(round(sp * 9)))), duration=dur)
+                return {"ok": ok_c, "message": msg_c if ok_c else "", "error": "" if ok_c else msg_c, "via": "ezviz_cloud"}
+            return {"ok": False, "error": "ONVIF PTZ belum aktif di kamera dan EZVIZ Cloud belum terhubung."}
+        prof = ep["profile"]
+        if d == "stop":
+            ok, msg = _soap_call(ep["ptz_url"], f"<tptz:Stop><tptz:ProfileToken>{prof}</tptz:ProfileToken><tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom></tptz:Stop>", ep["user"], ep["password"])
+            return {"ok": ok, "message": "Kamera dihentikan." if ok else msg, "via": "onvif"}
+        vec = {"left": (-sp, 0.0, 0.0), "right": (sp, 0.0, 0.0), "up": (0.0, sp, 0.0), "down": (0.0, -sp, 0.0), "zoom_in": (0.0, 0.0, sp), "zoom_out": (0.0, 0.0, -sp)}.get(d)
+        if not vec:
+            return {"ok": False, "error": f"Arah PTZ tidak dikenal: {direction}"}
+        vx, vy, vz = vec
+        parts = ([f'<tt:PanTilt x="{vx:.2f}" y="{vy:.2f}"/>'] if (vx or vy) else []) + ([f'<tt:Zoom x="{vz:.2f}"/>'] if vz else [])
+        ok, msg = _soap_call(ep["ptz_url"], f"<tptz:ContinuousMove><tptz:ProfileToken>{prof}</tptz:ProfileToken><tptz:Velocity>{''.join(parts)}</tptz:Velocity></tptz:ContinuousMove>", ep["user"], ep["password"])
+        if not ok:
+            from .ezviz_cloud import ezviz_cloud
+            if ezviz_cloud.is_configured():
+                ok_c, msg_c = ezviz_cloud.ptz_move(d, speed=max(1, min(9, int(round(sp * 9)))), duration=dur)
+                if ok_c:
+                    return {"ok": True, "message": msg_c, "via": "ezviz_cloud"}
+            return {"ok": False, "error": f"Perintah PTZ ditolak kamera: {msg[:140]}"}
+        time.sleep(dur)
+        _soap_call(ep["ptz_url"], f"<tptz:Stop><tptz:ProfileToken>{prof}</tptz:ProfileToken><tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom></tptz:Stop>", ep["user"], ep["password"])
+        return {"ok": True, "message": f"Kamera digeser halus ({d}, kecepatan {int(sp*100)}%).", "via": "onvif"}
 
 
 def onvif_set_preset(rtsp_url: str, name: str, token: str = "") -> dict:

@@ -319,7 +319,7 @@ def send_talk_audio_to_camera(audio_bytes: bytes, ext: str = ".webm", rtsp_url: 
                         ok, msg = hub.play_audio_to_camera(local_url, codec=codec, is_file=True)
                         if ok:
                             # Beri jeda singkat agar go2rtc selesai membaca stream lokal
-                            time.sleep(3.0)
+                            time.sleep(1.8)
                             talk_state["last_ok"] = True
                             talk_state["last_msg"] = f"Suara diputar ke speaker CCTV ({codec.upper()})!"
                             return {"ok": True, "message": talk_state["last_msg"]}

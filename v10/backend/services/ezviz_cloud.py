@@ -280,27 +280,32 @@ class EzvizCloudService:
         return False, "; ".join(errs[:2]) or "Kamera tidak mendukung switch lampu ini."
 
     def set_light(self, on: bool, serial: str = "") -> tuple[bool, str]:
-        client, err = self._ensure_client()
-        if not client:
-            return False, err
-        sn, info = self._resolve_serial(client, serial)
-        if not sn:
-            return False, "Tidak ada kamera ditemukan pada akun EZVIZ ini."
-        # 1) Coba switch lampu sorot / warning light / floodlight
-        ok, detail = self._try_switch(client, sn, ("ALARM_LIGHT", "LIGHT", "303", "301", "LIGHT_FLICKER"), on)
-        if ok:
-            label = info.get("name") or info.get("deviceName") or sn
-            return True, f"Lampu fisik EZVIZ {'MENYALA' if on else 'DIMATIKAN'} via Cloud ({label}, {detail})"
-        # 2) Fallback: beberapa kamera punya metode set_floodlight / set_light khusus
-        for mname in ("set_floodlight", "set_light"):
-            fn = getattr(client, mname, None)
-            if callable(fn):
-                try:
-                    fn(sn, 1 if on else 0)
-                    return True, f"Lampu fisik EZVIZ {'MENYALA' if on else 'DIMATIKAN'} via Cloud ({mname})"
-                except Exception as ex:
-                    detail = f"{detail}; {mname}: {str(ex)[:80]}"
-        return False, f"EZVIZ Cloud menolak kontrol lampu ({sn}): {detail}"
+        for attempt in range(2):
+            client, err = self._ensure_client(force_login=(attempt == 1))
+            if not client:
+                return False, err
+            sn, info = self._resolve_serial(client, serial)
+            if not sn:
+                return False, "Tidak ada kamera ditemukan pada akun EZVIZ ini."
+            # 1) Coba switch lampu sorot / warning light / floodlight
+            ok, detail = self._try_switch(client, sn, ("ALARM_LIGHT", "LIGHT", "303", "301", "LIGHT_FLICKER"), on)
+            if ok:
+                label = info.get("name") or info.get("deviceName") or sn
+                return True, f"Lampu fisik EZVIZ {'MENYALA' if on else 'DIMATIKAN'} via Cloud ({label}, {detail})"
+            # 2) Fallback: beberapa kamera punya metode set_floodlight / set_light khusus
+            for mname in ("set_floodlight", "set_light"):
+                fn = getattr(client, mname, None)
+                if callable(fn):
+                    try:
+                        fn(sn, 1 if on else 0)
+                        return True, f"Lampu fisik EZVIZ {'MENYALA' if on else 'DIMATIKAN'} via Cloud ({mname})"
+                    except Exception as ex:
+                        detail = f"{detail}; {mname}: {str(ex)[:80]}"
+            if attempt == 0 and any(w in detail.lower() for w in ("session", "token", "login", "auth", "timeout")):
+                self.clear_session(delete_token=False)
+                continue
+            return False, f"EZVIZ Cloud menolak kontrol lampu ({sn}): {detail}"
+        return False, "EZVIZ Cloud tidak merespons."
 
     def set_alarm_sound(self, on: bool, serial: str = "") -> tuple[bool, str]:
         client, err = self._ensure_client()

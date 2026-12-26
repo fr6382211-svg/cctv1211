@@ -44,6 +44,7 @@ _BOT_COMMANDS = [
     {"command": "sweep", "description": "Rekam Sweep 180° (45m): /sweep now|on|off|status"},
     {"command": "hud", "description": "Kotak deteksi di foto & live: /hud on|off"},
     {"command": "bersih", "description": "Optimasi RAM & bersihkan file lama server"},
+    {"command": "reset", "description": "Setel ulang semua fitur ke default optimal (.env & preset aman)"},
     {"command": "video", "description": "Rekam & kirim video live 5 detik 25fps ke chat"},
     {"command": "sirine", "description": "Sirine darurat: /sirine on|off|auto|manual"},
     {"command": "stop", "description": "MATIKAN sirine & lampu darurat seketika"},
@@ -664,6 +665,13 @@ class TelegramBotService:
                 f"• RAM bebas: {mem.get('system_free_mb', 0)} MB (terpakai {mem.get('system_used_pct', 0)}%)\n"
                 f"• SQLite WAL: {'✅ OK' if res.get('wal_ok') else '⚠️ Skip'}"
             )
+            _send_txt(msg, self._menu_markup())
+            return msg
+
+        if cmd == "/reset":
+            from ..settings import apply_optimal_v19_defaults
+            res = apply_optimal_v19_defaults()
+            msg = f"♻️ {res.get('message')}"
             _send_txt(msg, self._menu_markup())
             return msg
 

@@ -40,6 +40,8 @@ class VideoHub:
         self._proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
         self._source_url = ""
+        self._streams_cache: dict = {}
+        self._streams_cache_ts = 0.0
 
     def find_binary(self) -> str:
         found = shutil.which("go2rtc")
@@ -211,15 +213,31 @@ class VideoHub:
         except Exception:
             return None
 
+    def _fetch_streams_cached(self, ttl: float = 3.0) -> tuple[bool, dict]:
+        now = time.time()
+        if (now - self._streams_cache_ts) < ttl and isinstance(self._streams_cache, dict) and self._streams_cache:
+            return True, self._streams_cache
+        if not self.is_api_up(0.6):
+            return False, {}
+        try:
+            with urllib.request.urlopen(f"{self.api_base()}/api/streams", timeout=1.5) as r:
+                data = json.loads(r.read().decode("utf-8", "ignore"))
+            if isinstance(data, dict):
+                self._streams_cache = data
+                self._streams_cache_ts = now
+                return True, data
+        except Exception:
+            pass
+        return True, self._streams_cache if isinstance(self._streams_cache, dict) else {}
+
     def stream_audio_info(self) -> dict:
-        """Periksa codec audio & dukungan backchannel dua arah dari go2rtc /api/streams."""
+        """Periksa codec audio & dukungan backchannel dua arah dari go2rtc /api/streams (cached 3 dtk)."""
         info = {"hub_up": False, "has_audio": False, "has_backchannel": False, "audio_codecs": [], "video_codecs": []}
-        if not self.is_api_up(0.8):
+        up, data = self._fetch_streams_cached(ttl=3.0)
+        if not up:
             return info
         info["hub_up"] = True
         try:
-            with urllib.request.urlopen(f"{self.api_base()}/api/streams", timeout=2.0) as r:
-                data = json.loads(r.read().decode("utf-8", "ignore"))
             st = data.get(self.stream_name) or {}
             a_codecs: list[str] = []
             v_codecs: list[str] = []
