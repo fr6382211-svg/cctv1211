@@ -757,7 +757,8 @@ class TelegramBotService:
             else:
                 res = {"ok": False, "message": "Gunakan `/putar kiri|kanan|atas|bawah|stop|patroli`."}
             db.record_audit("telegram", "admin", "ptz_move", f"arg={arg or 'patroli'}: {res.get('message')}")
-            msg = f"🎥 PTZ: {res.get('message', '-')}"
+            ts_now = datetime.datetime.now().strftime("%H:%M:%S")
+            msg = f"🎥 PTZ ({ts_now}): {res.get('message') or res.get('error') or '-'}"
             _send_txt(msg, self._ptz_markup())
             return msg
 

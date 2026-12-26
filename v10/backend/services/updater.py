@@ -132,13 +132,22 @@ Start-Sleep -Seconds 2
 if (Test-Path $bakV10) {{ Remove-Item $bakV10 -Recurse -Force -ErrorAction SilentlyContinue }}
 if (Test-Path $dstV10) {{ Copy-Item -Path $dstV10 -Destination $bakV10 -Recurse -Force }}
 
-# 2. Hentikan proses v10 & go2rtc secara bersih
+# 2. Hentikan proses v10, go2rtc & pemilik port {cfg.V10_PORT} secara bersih
 Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -match 'v10\\.backend|go2rtc' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}
-Start-Sleep -Seconds 2
+try {{
+  Get-NetTCPConnection -LocalPort {cfg.V10_PORT} -State Listen -ErrorAction SilentlyContinue | ForEach-Object {{ Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }}
+}} catch {{}}
+for ($w = 0; $w -lt 10; $w++) {{
+  Start-Sleep -Seconds 1
+  $busy = $false
+  try {{ $c = New-Object System.Net.Sockets.TcpClient('127.0.0.1', {cfg.V10_PORT}); $c.Close(); $busy = $true }} catch {{}}
+  if (-not $busy) {{ break }}
+}}
 
-# 3. Salin kode v10 baru (.env, data, dan venv TIDAK disentuh)
+# 3. Salin kode v10 baru (.env, data, dan venv TIDAK disentuh) & bersihkan __pycache__
 try {{
   Copy-Item -Path $srcV10 -Destination $proj -Recurse -Force
+  Get-ChildItem -Path (Join-Path $dstV10 'backend') -Directory -Recurse -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 }} catch {{
   if (Test-Path $bakV10) {{ Copy-Item -Path $bakV10 -Destination $dstV10 -Recurse -Force }}
   Send-Tg '⚠️ Auto-Update gagal saat menyalin file — sistem kembali ke versi sebelumnya.'

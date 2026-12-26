@@ -283,15 +283,15 @@ class PTZPatrolService:
         })
         return d
 
-    def move(self, direction: str, duration: float = 0.8) -> dict:
+    def move(self, direction: str, duration: float | None = None) -> dict:
         d = (direction or "right").strip().lower()
         if d not in ("left", "right", "up", "down", "zoom_in", "zoom_out"):
             return {"ok": False, "message": f"Arah PTZ tidak dikenal: {direction}"}
         if not cfg.RTSP_URL:
             return {"ok": False, "message": "RTSP_URL kamera belum diatur."}
         try:
-            dur = max(0.2, min(3.0, float(duration or 0.8)))
-            res = onvif_move(cfg.RTSP_URL, d, speed=0.5, duration=dur)
+            dur = max(0.15, min(3.0, float(cfg.PTZ_STEP_SEC if duration is None else duration)))
+            res = onvif_move(cfg.RTSP_URL, d, speed=cfg.PTZ_SPEED, duration=dur)
             ok = bool(res.get("ok"))
             msg = str(res.get("message") or res.get("error") or f"PTZ {d}")
             return {"ok": ok, "message": msg}

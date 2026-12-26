@@ -144,14 +144,15 @@ class Sweep180Service:
                 if ff and src:
                     cmd = [
                         ff, "-y", "-hide_banner", "-loglevel", "error",
+                        "-fflags", "+genpts",
                         "-rtsp_transport", "tcp", "-i", src,
                         "-t", str(total_rec_sec),
                         "-c:v", "copy", "-an",
-                        "-movflags", "+faststart",
+                        "-movflags", "+frag_keyframe+empty_moov+faststart",
                         str(out_path),
                     ]
                     try:
-                        ff_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        ff_proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     except Exception:
                         ff_proc = None
 
@@ -189,16 +190,22 @@ class Sweep180Service:
                 if not dry_run:
                     time.sleep(1.0)
 
-            # 4) Tunggu perekaman FFmpeg selesai rapi
+            # 4) Tunggu perekaman FFmpeg selesai rapi (hentikan lembut dengan 'q' agar atom MP4 selalu utuh)
             if ff_proc is not None:
                 try:
                     ff_proc.wait(timeout=max(10, total_rec_sec + 8))
                 except subprocess.TimeoutExpired:
-                    ff_proc.terminate()
                     try:
-                        ff_proc.wait(timeout=3)
+                        if ff_proc.stdin:
+                            ff_proc.stdin.write(b"q\n")
+                            ff_proc.stdin.flush()
+                        ff_proc.wait(timeout=4)
                     except Exception:
-                        ff_proc.kill()
+                        ff_proc.terminate()
+                        try:
+                            ff_proc.wait(timeout=3)
+                        except Exception:
+                            ff_proc.kill()
 
             has_vid = out_path.is_file() and out_path.stat().st_size > 15_000
             size_mb = round(out_path.stat().st_size / (1024 * 1024), 2) if has_vid else 0.0
