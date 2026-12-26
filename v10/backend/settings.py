@@ -271,6 +271,12 @@ class Settings:
         self.CLOUDFLARE_TUNNEL_TOKEN = os.getenv("CLOUDFLARE_TUNNEL_TOKEN", "").strip()
         self.PUBLIC_TUNNEL_URL = os.getenv("PUBLIC_TUNNEL_URL", "").strip().rstrip("/")
 
+        # Auto-Update 100% Otomatis dari GitHub (v18.0)
+        self.AUTO_UPDATE_ENABLED = _b("AUTO_UPDATE_ENABLED", True)
+        self.AUTO_UPDATE_INTERVAL_SEC = max(60, min(3600, _i("AUTO_UPDATE_INTERVAL_SEC", 300)))
+        self.AUTO_UPDATE_REPO = os.getenv("AUTO_UPDATE_REPO", "fr6382211-svg/cctv1211").strip() or "fr6382211-svg/cctv1211"
+        self.AUTO_UPDATE_BRANCH = os.getenv("AUTO_UPDATE_BRANCH", "v10").strip() or "v10"
+
     def update_env(self, updates: dict[str, str]):
         if IS_VERCEL:
             for k, v in updates.items():

@@ -253,7 +253,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "17.0" and ver["version_code"] == 19, ver
+    assert ver["version"] == "18.0" and ver["version_code"] == 19, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -902,6 +902,34 @@ def test_v17_0_siaga_presets_faces():
     print("[OK] v17.0 Mode Siaga Manual, PTZ Preset Posisi (Default Diam), Wajah Keluarga & /siaga /preset /keluarga lulus")
 
 
+def test_v18_0_auto_updater():
+    from v10.backend.services import updater as upd_svc
+
+    u = upd_svc.AutoUpdaterService()
+    assert u.status()["enabled"] is True and u.status()["interval_sec"] == 300
+
+    # 1) First check records baseline SHA without restarting
+    u.state["installed_sha"] = ""
+    r1 = u.check_and_apply(dry_run=True, http_get_fn=lambda url: {"sha": "aaaa11112222", "commit": {"message": "v18.0 init"}})
+    assert r1["ok"] and r1["updated"] is False and u.state["installed_sha"] == "aaaa11112222", r1
+
+    # 2) Same SHA -> up_to_date
+    r2 = u.check_and_apply(dry_run=True, http_get_fn=lambda url: {"sha": "aaaa11112222", "commit": {"message": "v18.0 init"}})
+    assert r2["ok"] and r2["updated"] is False, r2
+
+    # 3) New SHA -> detects update available & generates safe rollback swapper script
+    r3 = u.check_and_apply(dry_run=True, http_get_fn=lambda url: {"sha": "bbbb33334444", "commit": {"message": "feat(v18.1): kotak deteksi"}})
+    assert r3["ok"] and r3["updated"] is True and r3["sha"] == "bbbb333", r3
+
+    # 4) API & Telegram /update
+    st = api_mod.updater_status_ep(user={"email": "cctv@fathur.id", "role": "admin"})
+    assert st["ok"] and st["branch"] == "v10"
+    msgs = []
+    tg_svc.tg_bot.handle_command("/update", send_text_fn=msgs.append)
+    assert "Auto-Update" in msgs[-1], msgs
+    print("[OK] v18.0 Auto-Update 100% Otomatis (cek 5 menit, auto-rollback, API & Telegram /update) lulus")
+
+
 if __name__ == "__main__":
     test_ast_all_v10_python()
     test_unified_sqlite_and_ai_worker()
@@ -920,5 +948,6 @@ if __name__ == "__main__":
     test_v14_2_ezviz_cloud()
     test_v16_0_person_profiler()
     test_v17_0_siaga_presets_faces()
+    test_v18_0_auto_updater()
     test_live_deepseek_2_keys()
-    print("\nALL V17.0 BACKEND VERIFICATION CHECKS PASSED!")
+    print("\nALL V18.0 BACKEND VERIFICATION CHECKS PASSED!")

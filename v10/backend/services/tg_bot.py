@@ -31,7 +31,7 @@ from . import audio as audio_svc
 from . import auth as auth_svc
 from . import ezviz_cloud as ezviz_svc
 from . import siren as siren_svc
-from . import notifier, ptz, report, storage, timelapse, tunnel
+from . import notifier, ptz, report, storage, timelapse, tunnel, updater
 
 _BOT_COMMANDS = [
     {"command": "menu", "description": "Buka Panel Kontrol Interaktif (seperti Aplikasi)"},
@@ -40,6 +40,7 @@ _BOT_COMMANDS = [
     {"command": "preset", "description": "Posisi kamera tersimpan: /preset simpan|ke|hapus"},
     {"command": "home", "description": "Kembalikan kamera ke Posisi Default (Home)"},
     {"command": "keluarga", "description": "Wajah keluarga (anti alarm palsu): /keluarga tambah|daftar"},
+    {"command": "update", "description": "Auto-Update otomatis: /update status|now|on|off"},
     {"command": "video", "description": "Rekam & kirim video live 5 detik 25fps ke chat"},
     {"command": "sirine", "description": "Sirine darurat: /sirine on|off|auto|manual"},
     {"command": "stop", "description": "MATIKAN sirine & lampu darurat seketika"},
@@ -606,6 +607,30 @@ class TelegramBotService:
                 else:
                     msg = "📍 Belum ada posisi kamera tersimpan.\nGeser kamera lewat tombol PTZ, lalu simpan dengan: `/preset simpan Pintu home`"
             _send_txt(msg, self._ptz_markup())
+            return msg
+
+        if cmd == "/update":
+            if arg in ("now", "paksa", "sekarang", "cek"):
+                res = updater.updater.check_and_apply(force=(arg in ("now", "paksa", "sekarang")))
+                msg = f"🔄 Auto-Update: {res.get('message')}"
+            elif arg in ("on", "1", "aktif"):
+                cfg.update_env({"AUTO_UPDATE_ENABLED": "1"})
+                msg = "✅ Auto-Update otomatis DIAKTIFKAN (cek GitHub tiap 5 menit)."
+            elif arg in ("off", "0", "mati"):
+                cfg.update_env({"AUTO_UPDATE_ENABLED": "0"})
+                msg = "⏸️ Auto-Update otomatis DIMATIKAN sementara."
+            else:
+                st = updater.updater.status()
+                msg = (
+                    "🔄 Status Auto-Update Otomatis (v18.0)\n"
+                    f"• Aktif: {'✅ YA' if st['enabled'] else '❌ OFF'} (cek tiap {st['interval_sec'] // 60} menit)\n"
+                    f"• Commit terpasang: `{st['installed_sha'][:7] or '-'}`\n"
+                    f"• Commit GitHub: `{st['remote_sha'][:7] or '-'}`\n"
+                    f"• Terakhir cek: {st['last_check'] or '-'}\n"
+                    f"• Total update otomatis: {st['updates_applied']}x\n"
+                    "Perintah: `/update cek` · `/update now` · `/update on|off`"
+                )
+            _send_txt(msg, self._menu_markup())
             return msg
 
         if cmd == "/home":

@@ -25,6 +25,7 @@ from ..services import tg_bot as tg_bot_svc
 from ..services import tg_live_page
 from ..services import timelapse as timelapse_svc
 from ..services import tunnel as tunnel_svc
+from ..services import updater as updater_svc
 from ..settings import BASE_DIR, V10_DIR, cfg
 from ..video.detector import detector
 from ..video.hub import hub
@@ -223,15 +224,15 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "17.0",
+        "version": "18.0",
         "version_code": 19,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(apk.stat().st_size / 1024, 1) if apk.is_file() else 0,
         "highlights": [
-            "CCTV Satpam v17.0: Mode Siaga Manual (1-Klik App/Telegram), PTZ Preset Posisi Tersimpan (Home Default & Kamera Diam Sebelum Diperintah)",
+            "CCTV Satpam v18.0 (Tahap 1): Auto-Update 100% Otomatis tiap 5 Menit dari GitHub + Auto-Rollback & Lapor Telegram!",
+            "Mode Siaga Manual (1-Klik App/Telegram), PTZ Preset Posisi Tersimpan (Home Default & Kamera Diam Sebelum Diperintah)",
             "Pengenalan Wajah Keluarga vs Orang Asing (Anti Alarm Palsu) + Profil Orang AI & Skor Bahaya 0-100",
-            "Dashboard Baru Lebih Rapi, Reconnect Kamera Lebih Cepat (Anti-Putus) & Notifikasi Anti-Spam",
             "Telegram Mini App Live Video Smooth Tanpa Delay (/live) + Preset Posisi & Kontrol Cepat",
             "Integrasi EZVIZ Cloud API (Lampu Sorot, PTZ Cadangan & Auto-Silence Beep) + Sirine 4-Kanal",
         ],
@@ -542,6 +543,18 @@ def faces_delete_ep(face_id: int, user: dict = Depends(require_admin)):
 @app.get("/api/camera/health")
 def camera_health_ep(limit: int = 20, user: dict = Depends(require_auth)):
     return {"ok": True, "logs": db.list_camera_health(limit=limit)}
+
+
+@app.get("/api/system/updater")
+def updater_status_ep(user: dict = Depends(require_auth)):
+    return {"ok": True, **updater_svc.updater.status()}
+
+
+@app.post("/api/system/update-now")
+def updater_run_now_ep(user: dict = Depends(require_admin)):
+    res = updater_svc.updater.check_and_apply(force=True)
+    db.record_audit(user["email"], user["role"], "auto_update_now", res.get("message", ""))
+    return res
 
 
 @app.post("/api/ptz/patrol-config")
@@ -1026,7 +1039,7 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(time.time() - _BOOT_TS))
     return {
-        "version": "17.0",
+        "version": "18.0",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",
@@ -1049,6 +1062,7 @@ def status_ep(user: dict = Depends(require_auth)):
         "siaga_manual_only": cfg.SIAGA_MANUAL_ONLY,
         "known_faces_count": len(db.list_known_faces()),
         "camera_health": db.list_camera_health(limit=8),
+        "updater": updater_svc.updater.status(),
         "ai": deepseek_pool.get_status(),
         "tunnel": tunnel_svc.tunnel.status(),
         "tg_bot_active": tg_bot_svc.tg_bot.running,
