@@ -277,6 +277,20 @@ class Settings:
         self.AUTO_UPDATE_REPO = os.getenv("AUTO_UPDATE_REPO", "fr6382211-svg/cctv1211").strip() or "fr6382211-svg/cctv1211"
         self.AUTO_UPDATE_BRANCH = os.getenv("AUTO_UPDATE_BRANCH", "v10").strip() or "v10"
 
+        # HUD Kotak Deteksi di Foto & Stream (v18.1)
+        self.HUD_OVERLAY_ENABLED = _b("HUD_OVERLAY_ENABLED", True)
+
+        # Performa Server 24/7 & Auto-Cleanup Disk (v18.2)
+        self.PERF_MAX_AGE_DAYS = max(1, min(30, _i("PERF_MAX_AGE_DAYS", 7)))
+        self.PERF_GC_INTERVAL_MIN = max(10, min(120, _i("PERF_GC_INTERVAL_MIN", 30)))
+
+        # Rekam Sweep 180° Otomatis Tiap 45 Menit (v18.3)
+        self.SWEEP_180_ENABLED = _b("SWEEP_180_ENABLED", True)
+        self.SWEEP_180_INTERVAL_MIN = max(10, min(240, _i("SWEEP_180_INTERVAL_MIN", 45)))
+        self.SWEEP_180_HALF_SEC = max(1.0, min(8.0, _f("SWEEP_180_HALF_SEC", 2.8)))
+        self.SWEEP_180_SEND_DISCORD = _b("SWEEP_180_SEND_DISCORD", True)
+        self.SWEEP_180_SEND_TELEGRAM = _b("SWEEP_180_SEND_TELEGRAM", True)
+
     def update_env(self, updates: dict[str, str]):
         if IS_VERCEL:
             for k, v in updates.items():

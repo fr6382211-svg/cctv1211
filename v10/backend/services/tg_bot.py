@@ -31,7 +31,7 @@ from . import audio as audio_svc
 from . import auth as auth_svc
 from . import ezviz_cloud as ezviz_svc
 from . import siren as siren_svc
-from . import notifier, ptz, report, storage, timelapse, tunnel, updater
+from . import notifier, perf_guard, ptz, report, storage, sweep180, timelapse, tunnel, updater
 
 _BOT_COMMANDS = [
     {"command": "menu", "description": "Buka Panel Kontrol Interaktif (seperti Aplikasi)"},
@@ -41,6 +41,9 @@ _BOT_COMMANDS = [
     {"command": "home", "description": "Kembalikan kamera ke Posisi Default (Home)"},
     {"command": "keluarga", "description": "Wajah keluarga (anti alarm palsu): /keluarga tambah|daftar"},
     {"command": "update", "description": "Auto-Update otomatis: /update status|now|on|off"},
+    {"command": "sweep", "description": "Rekam Sweep 180° (45m): /sweep now|on|off|status"},
+    {"command": "hud", "description": "Kotak deteksi di foto & live: /hud on|off"},
+    {"command": "bersih", "description": "Optimasi RAM & bersihkan file lama server"},
     {"command": "video", "description": "Rekam & kirim video live 5 detik 25fps ke chat"},
     {"command": "sirine", "description": "Sirine darurat: /sirine on|off|auto|manual"},
     {"command": "stop", "description": "MATIKAN sirine & lampu darurat seketika"},
@@ -199,7 +202,8 @@ class TelegramBotService:
                     {"text": f"{'🏠 ' if p['is_home'] else '📍 '}{p['name']}", "callback_data": f"cb:preset_{p['id']}"}
                     for p in chunk
                 ])
-        rows.append([{"text": "🏠 Home", "callback_data": "cb:ptz_home"}, {"text": "📸 Foto", "callback_data": "cb:foto"}, {"text": "⬅️ Menu", "callback_data": "cb:menu"}])
+        rows.append([{"text": "🎥 Sweep 180° Sekarang", "callback_data": "cb:sweep_now"}, {"text": "🏠 Home", "callback_data": "cb:ptz_home"}])
+        rows.append([{"text": "📸 Foto", "callback_data": "cb:foto"}, {"text": "⬅️ Menu", "callback_data": "cb:menu"}])
         return {"inline_keyboard": rows}
 
     def _events_markup(self) -> dict:
@@ -412,14 +416,20 @@ class TelegramBotService:
         if cmd in ("/foto", "/cek"):
             jpg = grab_pic()
             if jpg:
-                cap = (
-                    f"📸 Live CCTV ({datetime.datetime.now().strftime('%d-%m-%Y %H:%M:%S')})\n"
-                    f"• Stream: {'🟢 Aktif' if detector.is_stream_online() else '🟡 Standby'} ({detector.fps} FPS)\n"
-                    f"• Perekam: {'🟢 Merekam' if recorder.running else '⏸️ Menunggu'}"
+                from ..video import hud_overlay
+                recent_dets = detector.latest_detections if (time.time() - detector.latest_detections_ts) < 6.0 else []
+                recent_prof = detector.latest_person_profile if (time.time() - detector.latest_person_profile_ts) < 12.0 else {}
+                cap = hud_overlay.build_concise_caption(
+                    title_prefix="📸 Live CCTV",
+                    detections=recent_dets,
+                    profile=recent_prof,
+                    fps=detector.fps,
+                    siaga_on=cfg.INSTANT_ALARM,
+                    recorder_running=recorder.running,
                 )
                 kb = {"inline_keyboard": [
-                    [{"text": "📸 Foto Ulang", "callback_data": "cb:foto"}, {"text": "🎬 Klip Terakhir", "callback_data": "cb:klip"}],
-                    [{"text": "🕹️ Kontrol PTZ", "callback_data": "cb:ptz"}, {"text": "🏠 Menu", "callback_data": "cb:menu"}],
+                    [{"text": "📸 Foto Ulang", "callback_data": "cb:foto"}, {"text": "🕵️ Analisa", "callback_data": "cb:analisa"}],
+                    [{"text": "🕹️ PTZ & Posisi", "callback_data": "cb:ptz"}, {"text": "🏠 Menu", "callback_data": "cb:menu"}],
                 ]}
                 _send_pic(jpg, cap, kb)
                 return cap
@@ -607,6 +617,54 @@ class TelegramBotService:
                 else:
                     msg = "📍 Belum ada posisi kamera tersimpan.\nGeser kamera lewat tombol PTZ, lalu simpan dengan: `/preset simpan Pintu home`"
             _send_txt(msg, self._ptz_markup())
+            return msg
+
+        if cmd == "/sweep":
+            if arg in ("now", "sekarang", "jalankan", "rekam"):
+                _send_txt("🎥 Memulai rekaman Sweep 180° (Kiri → Kanan → wajib kembali ke posisi semula)... video dikirim ke Telegram & Discord.")
+                res = sweep180.sweep180.run_sweep_once()
+                msg = f"🎥 Sweep 180° selesai: {res.get('message')}"
+            elif arg in ("on", "1", "aktif"):
+                cfg.update_env({"SWEEP_180_ENABLED": "1"})
+                msg = f"✅ Auto Sweep 180° AKTIF (tiap {cfg.SWEEP_180_INTERVAL_MIN} menit → kirim Telegram & Discord → kembali Home)."
+            elif arg in ("off", "0", "mati"):
+                cfg.update_env({"SWEEP_180_ENABLED": "0"})
+                msg = "⏸️ Auto Sweep 180° dimatikan sementara."
+            else:
+                st = sweep180.sweep180.status()
+                msg = (
+                    "🎥 Status Auto Sweep 180°\n"
+                    f"• Aktif: {'✅ YA' if st['enabled'] else '❌ OFF'} (tiap {st['interval_min']} menit)\n"
+                    f"• Durasi per sisi: {st['half_sec']} detik\n"
+                    f"• Terakhir: {st['last_time'] or '-'} ({st['last_msg']})\n"
+                    "Perintah: `/sweep now` · `/sweep on|off`"
+                )
+            _send_txt(msg, self._ptz_markup())
+            return msg
+
+        if cmd == "/hud":
+            if arg in ("on", "1", "aktif"):
+                cfg.update_env({"HUD_OVERLAY_ENABLED": "1"})
+                msg = "✅ Kotak deteksi HUD di Foto Live, Notifikasi & Stream MJPEG: **AKTIF**."
+            elif arg in ("off", "0", "mati"):
+                cfg.update_env({"HUD_OVERLAY_ENABLED": "0"})
+                msg = "⏹️ Kotak deteksi HUD dimatikan (tampilan bersih)."
+            else:
+                msg = f"🎯 Status Kotak Deteksi HUD: **{'AKTIF' if cfg.HUD_OVERLAY_ENABLED else 'OFF'}**. Gunakan `/hud on|off`."
+            _send_txt(msg, self._menu_markup())
+            return msg
+
+        if cmd in ("/bersih", "/perf"):
+            res = perf_guard.perf_guard.run_maintenance()
+            mem = res.get("memory") or {}
+            msg = (
+                "🧹 Optimasi & Pembersihan Server Selesai\n"
+                f"• File dihapus: {res.get('removed', 0)} ({res.get('freed_mb', 0)} MB)\n"
+                f"• GC memori Python: {res.get('gc_collected', 0)} objek dibebaskan\n"
+                f"• RAM bebas: {mem.get('system_free_mb', 0)} MB (terpakai {mem.get('system_used_pct', 0)}%)\n"
+                f"• SQLite WAL: {'✅ OK' if res.get('wal_ok') else '⚠️ Skip'}"
+            )
+            _send_txt(msg, self._menu_markup())
             return msg
 
         if cmd == "/update":
@@ -1043,6 +1101,7 @@ class TelegramBotService:
             "cb:ptz_right": ("/putar kanan", True),
             "cb:ptz_stop": ("/putar stop", True),
             "cb:ptz_home": ("/home", True),
+            "cb:sweep_now": ("/sweep now", False),
             "cb:ptz_patrol": ("/putar patroli", True),
             "cb:events": ("/kejadian", True),
             "cb:events_sus": ("/kejadian bahaya", True),

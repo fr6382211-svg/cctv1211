@@ -1709,6 +1709,33 @@
                 <label class="flex items-center gap-1 text-[11px] text-slate-300"><input type="checkbox" bind:checked={newPresetHome} /> Home</label>
                 <button onclick={savePtzPreset} class="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-bold">💾 Simpan</button>
               </div>
+              <button onclick={async () => { toast('🎥 Memulai Sweep 180° (Kiri → Kanan → Kembali Home)...'); const r = await apiFetch('/api/sweep180/run', { method: 'POST' }); const d = await r.json().catch(() => ({})); toast(d.message || 'Sweep 180° selesai', !d.ok); refreshStatus(); }} class="w-full py-2 rounded-xl bg-sky-500/20 border border-sky-400/40 text-sky-200 text-xs font-bold hover:bg-sky-500/30">
+                🎥 Rekam Sweep 180° Sekarang (Kirim Tele &amp; Discord → Home)
+              </button>
+            </div>
+          </section>
+
+          <!-- v18.4 System Health Strip: Auto-Update, HUD Boxes, Sweep 180° & RAM/Disk -->
+          <section class="grid sm:grid-cols-4 gap-2 text-xs">
+            <div class="rounded-xl border border-white/10 bg-slate-900/70 p-3 flex flex-col gap-1">
+              <span class="text-[10px] uppercase tracking-wider text-slate-400 font-bold">🔄 Auto-Update</span>
+              <span class="font-bold text-emerald-300">v{status?.version || '18.4'} · {status?.updater?.enabled ? 'Otomatis 5m' : 'Manual'}</span>
+              <button onclick={async () => { toast('Memeriksa update GitHub...'); const r = await apiFetch('/api/system/update-now', { method: 'POST' }); const d = await r.json().catch(() => ({})); toast(d.message || 'Selesai', !d.ok); refreshStatus(); }} class="mt-auto px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold">Cek Update</button>
+            </div>
+            <div class="rounded-xl border border-white/10 bg-slate-900/70 p-3 flex flex-col gap-1">
+              <span class="text-[10px] uppercase tracking-wider text-slate-400 font-bold">🎯 Kotak Deteksi HUD</span>
+              <span class="font-bold {status?.hud_enabled !== false ? 'text-emerald-300' : 'text-slate-400'}">{status?.hud_enabled !== false ? 'AKTIF (Live & Foto)' : 'NONAKTIF'}</span>
+              <button onclick={async () => { const next = status?.hud_enabled === false; await apiFetch('/api/hud/toggle', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: next }) }); toast(next ? 'HUD Kotak Deteksi ON' : 'HUD Kotak Deteksi OFF'); refreshStatus(); }} class="mt-auto px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold">{status?.hud_enabled !== false ? 'Matikan' : 'Aktifkan'}</button>
+            </div>
+            <div class="rounded-xl border border-white/10 bg-slate-900/70 p-3 flex flex-col gap-1">
+              <span class="text-[10px] uppercase tracking-wider text-slate-400 font-bold">🎥 Auto Sweep 180°</span>
+              <span class="font-bold text-sky-300">{status?.sweep180?.enabled ? `Tiap ${status.sweep180.interval_min || 45}m` : 'OFF'} · {status?.sweep180?.cycles || 0}x</span>
+              <span class="text-[10px] text-slate-400 truncate">{status?.sweep180?.last_time ? `Terakhir ${status.sweep180.last_time}` : 'Siap merekam'}</span>
+            </div>
+            <div class="rounded-xl border border-white/10 bg-slate-900/70 p-3 flex flex-col gap-1">
+              <span class="text-[10px] uppercase tracking-wider text-slate-400 font-bold">⚡ Performa Server</span>
+              <span class="font-bold text-slate-100">Disk {status?.perf?.disk_free_gb ?? status?.disk_free_gb ?? '-'} GB</span>
+              <button onclick={async () => { const r = await apiFetch('/api/system/perf/clean', { method: 'POST' }); const d = await r.json().catch(() => ({})); toast(`🧹 Bersih: -${d.removed || 0} file (${d.freed_mb || 0} MB)`); refreshStatus(); }} class="mt-auto px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold">Bersihkan RAM/Disk</button>
             </div>
           </section>
         {/if}

@@ -16,6 +16,7 @@ import uuid
 from .. import db
 from ..ai import deepseek_pool, person_profiler, plate_ocr
 from ..settings import cfg, find_ffmpeg, parse_roi
+from . import hud_overlay
 from .hub import hub
 
 _COCO_MAP = {
@@ -50,6 +51,8 @@ class DetectorEngine:
         self._pre_frames: collections.deque = collections.deque(maxlen=60)
         self.latest_person_profile: dict = {}
         self.latest_person_profile_ts: float = 0.0
+        self.latest_detections: list[dict] = []
+        self.latest_detections_ts: float = 0.0
         self._model = None
         self._last_frame = None
 
@@ -294,16 +297,24 @@ class DetectorEngine:
         try:
             import cv2
             fh, fw = frame.shape[:2]
-            ok_j, enc = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 78])
-            if ok_j:
-                jpg = enc.tobytes()
             if self._model is None:
+                annotated = hud_overlay.draw_detection_hud(
+                    self._enhance_night_frame(frame),
+                    self.latest_detections if (time.time() - self.latest_detections_ts) < 4.0 else [],
+                    fps=self.fps, danger_roi_str=cfg.DANGER_ROI,
+                    siaga_on=cfg.INSTANT_ALARM, night_on=self.night_active,
+                    enabled=cfg.HUD_OVERLAY_ENABLED,
+                )
+                ok_j, enc = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 78])
+                if ok_j:
+                    jpg = enc.tobytes()
                 if self.latest_person_profile:
                     return {"ok": True, "found": True, "cached": True, "profile": dict(self.latest_person_profile), "summary": ""}, jpg
                 return {"ok": True, "found": False, "message": "Model YOLO sedang memuat, belum ada orang terdeteksi."}, jpg
             results = self._model.predict(frame, imgsz=cfg.YOLO_IMGSZ, conf=cfg.CONF, verbose=False)
             person_boxes = []
             companion_items: list[str] = []
+            det_objs: list[dict] = []
             for r in results:
                 for box in (r.boxes or []):
                     cid = int(box.cls[0])
@@ -311,8 +322,24 @@ class DetectorEngine:
                     if cid == 0:
                         person_boxes.append((x1, y1, x2, y2, (x2 - x1) * (y2 - y1)))
                     elif cid in person_profiler.COMPANION_COCO:
-                        companion_items.append(person_profiler.COMPANION_COCO[cid][0])
+                        nm, icat = person_profiler.COMPANION_COCO[cid]
+                        companion_items.append(nm)
+                        det_objs.append({"box": (x1, y1, x2, y2), "label": nm, "category": icat, "title": nm, "is_weapon": icat == "weapon"})
+                    elif cid in _COCO_MAP:
+                        lbl_o, cat_o = _COCO_MAP[cid]
+                        det_objs.append({"box": (x1, y1, x2, y2), "label": lbl_o, "category": cat_o, "title": lbl_o})
             if not person_boxes:
+                self.latest_detections = det_objs
+                self.latest_detections_ts = time.time()
+                annotated = hud_overlay.draw_detection_hud(
+                    self._enhance_night_frame(frame), det_objs,
+                    fps=self.fps, danger_roi_str=cfg.DANGER_ROI,
+                    siaga_on=cfg.INSTANT_ALARM, night_on=self.night_active,
+                    enabled=cfg.HUD_OVERLAY_ENABLED,
+                )
+                ok_j, enc = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 78])
+                if ok_j:
+                    jpg = enc.tobytes()
                 return {"ok": True, "found": False, "message": "Saat ini tidak ada orang terdeteksi di depan kamera (kondisi aman/kosong)."}, jpg
             person_boxes.sort(key=lambda b: b[4], reverse=True)
             x1, y1, x2, y2, _ = person_boxes[0]
@@ -349,6 +376,29 @@ class DetectorEngine:
                     prof = ai_res["person_profile"]
                 summary = ai_res.get("summary") or ""
                 provider = ai_res.get("provider") or provider
+            # Bangun kotak deteksi berlabel lengkap untuk foto analisa
+            for idx_p, (px1, py1, px2, py2, _) in enumerate(person_boxes):
+                if idx_p == 0:
+                    t1 = f"ORANG: {prof.get('identity_label', 'Asing')} ({prof.get('threat_score', 0)}/100)"
+                    t2 = f"{prof.get('upper_color', '')} | {prof.get('motion', '')}"
+                    det_objs.insert(0, {
+                        "box": (px1, py1, px2, py2), "label": "Orang", "category": "person",
+                        "title": t1, "subtitle": t2, "verdict": prof.get("danger_verdict", "AMAN"),
+                        "identity_status": prof.get("identity_status", "unconfigured"),
+                    })
+                else:
+                    det_objs.append({"box": (px1, py1, px2, py2), "label": "Orang", "category": "person", "title": f"Orang #{idx_p + 1}"})
+            self.latest_detections = det_objs
+            self.latest_detections_ts = time.time()
+            annotated = hud_overlay.draw_detection_hud(
+                self._enhance_night_frame(frame), det_objs,
+                fps=self.fps, danger_roi_str=cfg.DANGER_ROI,
+                siaga_on=cfg.INSTANT_ALARM, night_on=self.night_active,
+                enabled=cfg.HUD_OVERLAY_ENABLED,
+            )
+            ok_j, enc = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            if ok_j:
+                jpg = enc.tobytes()
             self.latest_person_profile = dict(prof)
             self.latest_person_profile_ts = time.time()
             return {"ok": True, "found": True, "profile": prof, "summary": summary, "provider": provider}, jpg
@@ -453,6 +503,16 @@ class DetectorEngine:
                         pass
                     self.night_active = self.is_night_vision_active()
                     disp_frame = self._enhance_night_frame(frame)
+                    hud_dets = self.latest_detections if (now - self.latest_detections_ts) < 3.5 else []
+                    disp_frame = hud_overlay.draw_detection_hud(
+                        disp_frame,
+                        hud_dets,
+                        fps=self.fps,
+                        danger_roi_str=cfg.DANGER_ROI,
+                        siaga_on=cfg.INSTANT_ALARM,
+                        night_on=self.night_active,
+                        enabled=cfg.HUD_OVERLAY_ENABLED,
+                    )
                     q_jpg = 72 if self.mjpeg_clients > 0 else 75
                     ok_live, enc_live = cv2.imencode(".jpg", disp_frame, [cv2.IMWRITE_JPEG_QUALITY, q_jpg])
                     if ok_live:
@@ -487,7 +547,11 @@ class DetectorEngine:
                             else:
                                 other_hits.append((lbl, cat, x1, y1, x2, y2))
 
-                    # Update pelacak gerak orang di setiap frame deteksi agar analisis mondar-mandir/lari akurat
+                    # Update pelacak gerak orang & kotak HUD di setiap frame deteksi
+                    hud_boxes: list[dict] = []
+                    for (lbl_o, cat_o, ox1, oy1, ox2, oy2) in other_hits:
+                        hud_boxes.append({"box": (ox1, oy1, ox2, oy2), "label": lbl_o, "category": cat_o, "title": lbl_o})
+
                     if person_boxes:
                         person_boxes.sort(key=lambda b: b[4], reverse=True)
                         px1, py1, px2, py2, _ = person_boxes[0]
@@ -495,9 +559,44 @@ class DetectorEngine:
                         cy_n = ((py1 + py2) / 2.0) / max(1, fh)
                         w_n = max(1, px2 - px1) / max(1, fw)
                         h_n = max(1, py2 - py1) / max(1, fh)
+                        motion = person_profiler.behavior_tracker.observe(cx_n, cy_n, w_n, h_n, now_ts=now)
+                        live_p = person_profiler.build_person_profile(
+                            frame[py1:py2, px1:px2],
+                            box_wh_norm=(w_n, h_n),
+                            motion=motion,
+                            nearby_items=companion_items,
+                            person_count=len(person_boxes),
+                            is_night=self._is_night_hours() or self.is_night_vision_active(),
+                            in_danger_zone=self.point_in_danger_zone(cx_n, cy_n),
+                            instant_alarm=cfg.INSTANT_ALARM,
+                        )
+                        live_p["ts"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        self.latest_person_profile = live_p
+                        self.latest_person_profile_ts = now
+                        for idx_p, (bx1, by1, bx2, by2, _) in enumerate(person_boxes):
+                            if idx_p == 0:
+                                hud_boxes.insert(0, {
+                                    "box": (bx1, by1, bx2, by2), "label": "Orang", "category": "person",
+                                    "title": f"{live_p.get('identity_label', 'ORANG')} ({live_p.get('threat_score', 0)}/100)",
+                                    "subtitle": f"Baju {live_p.get('upper_color', '-')} | {live_p.get('motion', '-')}",
+                                    "verdict": live_p.get("danger_verdict", "AMAN"),
+                                    "identity_status": live_p.get("identity_status", "unconfigured"),
+                                    "suspicious": live_p.get("danger_verdict") in ("BERBAHAYA", "KRITIS"),
+                                })
+                            else:
+                                hud_boxes.append({"box": (bx1, by1, bx2, by2), "label": "Orang", "category": "person", "title": f"Orang #{idx_p + 1}"})
+                        self.latest_detections = hud_boxes
+                        self.latest_detections_ts = now
+
                         if now - last_event_ts >= 8.0:
                             last_event_ts = now
-                            ok_jpg, enc = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                            ann_ev = hud_overlay.draw_detection_hud(
+                                self._enhance_night_frame(frame), hud_boxes,
+                                fps=self.fps, danger_roi_str=cfg.DANGER_ROI,
+                                siaga_on=cfg.INSTANT_ALARM, night_on=self.night_active,
+                                enabled=cfg.HUD_OVERLAY_ENABLED,
+                            )
+                            ok_jpg, enc = cv2.imencode(".jpg", ann_ev, [cv2.IMWRITE_JPEG_QUALITY, 78])
                             self.handle_detection(
                                 "Orang", "person", enc.tobytes() if ok_jpg else None,
                                 crop_img=frame[py1:py2, px1:px2],
@@ -506,33 +605,26 @@ class DetectorEngine:
                                 nearby_items=companion_items,
                                 person_count=len(person_boxes),
                             )
-                        else:
-                            # Tetap update profil live & lintasan meski belum cooldown event baru
-                            motion = person_profiler.behavior_tracker.observe(cx_n, cy_n, w_n, h_n, now_ts=now)
-                            live_p = person_profiler.build_person_profile(
-                                frame[py1:py2, px1:px2],
-                                box_wh_norm=(w_n, h_n),
-                                motion=motion,
-                                nearby_items=companion_items,
-                                person_count=len(person_boxes),
-                                is_night=self._is_night_hours() or self.is_night_vision_active(),
-                                in_danger_zone=self.point_in_danger_zone(cx_n, cy_n),
-                                instant_alarm=cfg.INSTANT_ALARM,
+                    else:
+                        self.latest_detections = hud_boxes
+                        self.latest_detections_ts = now
+                        if other_hits and (now - last_event_ts >= 8.0):
+                            last_event_ts = now
+                            lbl, cat, x1, y1, x2, y2 = other_hits[0]
+                            ann_ev = hud_overlay.draw_detection_hud(
+                                self._enhance_night_frame(frame), hud_boxes,
+                                fps=self.fps, danger_roi_str=cfg.DANGER_ROI,
+                                siaga_on=cfg.INSTANT_ALARM, night_on=self.night_active,
+                                enabled=cfg.HUD_OVERLAY_ENABLED,
                             )
-                            live_p["ts"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                            self.latest_person_profile = live_p
-                            self.latest_person_profile_ts = now
-                    elif other_hits and (now - last_event_ts >= 8.0):
-                        last_event_ts = now
-                        lbl, cat, x1, y1, x2, y2 = other_hits[0]
-                        ok_jpg, enc = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
-                        cx_n = ((x1 + x2) / 2.0) / max(1, fw)
-                        cy_n = ((y1 + y2) / 2.0) / max(1, fh)
-                        crop = frame[y1:y2, x1:x2] if cat == "vehicle" else None
-                        self.handle_detection(
-                            lbl, cat, enc.tobytes() if ok_jpg else None,
-                            crop_img=crop, box_center_norm=(cx_n, cy_n),
-                        )
+                            ok_jpg, enc = cv2.imencode(".jpg", ann_ev, [cv2.IMWRITE_JPEG_QUALITY, 78])
+                            cx_n = ((x1 + x2) / 2.0) / max(1, fw)
+                            cy_n = ((y1 + y2) / 2.0) / max(1, fh)
+                            crop = frame[y1:y2, x1:x2] if cat == "vehicle" else None
+                            self.handle_detection(
+                                lbl, cat, enc.tobytes() if ok_jpg else None,
+                                crop_img=crop, box_center_norm=(cx_n, cy_n),
+                            )
                 except Exception as e:
                     self.last_error = str(e)
             cap.release()

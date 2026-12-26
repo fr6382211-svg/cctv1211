@@ -408,7 +408,8 @@ def send_alert_async(event: dict, jpg_bytes: bytes | None = None):
 
 
 def _dispatch(event: dict, jpg_bytes: bytes | None):
-    from ..ai import person_profiler
+    from ..video import hud_overlay
+    from ..video.detector import detector
 
     prof = event.get("person_profile") if isinstance(event.get("person_profile"), dict) else {}
     verdict = str(prof.get("danger_verdict") or "").upper()
@@ -418,11 +419,17 @@ def _dispatch(event: dict, jpg_bytes: bytes | None):
         title = f"✅ Keluarga ({prof.get('identity_name', 'Dikenal')}): {event.get('label', 'Orang')}"
     else:
         title = f"{'🚨 SIAGA' if event.get('suspicious') else '📌 Deteksi'}: {event.get('label', 'Aktivitas')}"
-    reasons = event.get("reasons") or []
-    r_line = f"\n• Catatan: {', '.join(reasons[:2])}" if reasons else ""
-    p_lines = person_profiler.format_profile_lines(prof)
-    p_block = f"\n{p_lines}" if p_lines else ""
-    text = f"{title}\n• Waktu: {event.get('ts', '')}{r_line}{p_block}"
+    dets = detector.latest_detections if (time.time() - detector.latest_detections_ts) < 10.0 else [{"label": event.get("label", "Objek")}]
+    text = hud_overlay.build_concise_caption(
+        title_prefix=title,
+        ts=str(event.get("ts", "")),
+        detections=dets,
+        profile=prof,
+        reasons=event.get("reasons") or [],
+        plate=str(event.get("plate_number") or ""),
+        fps=detector.fps,
+        siaga_on=cfg.INSTANT_ALARM,
+    )
     img = jpg_bytes or b""
 
     if cfg.TELEGRAM_TOKEN and cfg.TELEGRAM_CHAT_ID:
@@ -440,10 +447,32 @@ def _dispatch(event: dict, jpg_bytes: bytes | None):
             send_telegram_text(text, reply_markup=kb)
 
     if cfg.DISCORD_WEBHOOK_URL:
-        send_discord_message(title, f"Waktu: {event.get('ts', '')}{r_line}{p_block}", suspicious=bool(event.get("suspicious")), jpg_bytes=img)
+        send_discord_message(title, text, suspicious=bool(event.get("suspicious")), jpg_bytes=img)
 
     if cfg.FONNTE_TOKEN and cfg.WA_TARGET:
         send_whatsapp_fonnte(text, jpg_bytes=img)
+
+
+def send_discord_video(video_path: pathlib.Path, title: str, description: str = "") -> tuple[bool, str]:
+    """Kirim video MP4 (misal Sweep 180° otomatis) ke webhook Discord (batas aman 24MB)."""
+    url = (cfg.DISCORD_WEBHOOK_URL or "").strip()
+    if not (url and video_path and video_path.is_file()):
+        return False, "Discord Webhook atau video tidak tersedia"
+    try:
+        sz = video_path.stat().st_size
+        if sz == 0 or sz > 24 * 1024 * 1024:
+            return False, f"Ukuran video di luar batas Discord ({round(sz / (1024 * 1024), 1)} MB)"
+        embed = {
+            "title": title[:250],
+            "description": description[:1500],
+            "color": 0x0EA5E9,
+            "footer": {"text": f"CCTV Satpam · {cfg.CAMERA_ID}"},
+        }
+        pj = json.dumps({"username": "CCTV Satpam", "embeds": [embed]}, ensure_ascii=False)
+        _post_multipart(url, {"payload_json": pj}, "files[0]", video_path.name, video_path.read_bytes(), "video/mp4", timeout=45.0)
+        return True, "Video terkirim ke Discord"
+    except Exception as e:
+        return False, str(e)[:140]
 
 
 def send_test_all(jpg_bytes: bytes = b"") -> dict:

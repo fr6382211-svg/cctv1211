@@ -17,7 +17,7 @@ from . import db
 from .ai.worker import ai_worker
 from .api.app import app
 from .services import ezviz_cloud as ezviz_svc
-from .services import notifier, ptz, storage, tg_bot, timelapse, tunnel, updater
+from .services import notifier, perf_guard, ptz, storage, sweep180, tg_bot, timelapse, tunnel, updater
 from .settings import IS_VERCEL, cfg
 from .video.detector import detector
 from .video.hub import hub
@@ -41,6 +41,7 @@ def boot_services():
     ptz.ptz_patrol._is_person_active_fn = detector.is_person_active
     ptz.ptz_patrol._grab_photo_fn = lambda: hub.snapshot_jpeg(timeout=4.0) or detector.latest_jpg or None
     ptz.ptz_patrol._send_photo_fn = notifier.send_patrol_photo_all
+    sweep180.sweep180._is_busy_fn = lambda: detector.is_person_active()
     recorder.start()
     detector.start()
     watchdog.start()
@@ -50,6 +51,8 @@ def boot_services():
     tg_bot.tg_bot.start()
     tg_bot.tg_bot.start_daily_report()
     timelapse.timelapse.start()
+    perf_guard.perf_guard.start()
+    sweep180.sweep180.start()
     updater.updater.start()
     if not IS_VERCEL and ezviz_svc.ezviz_cloud.is_configured() and not cfg.EZVIZ_CLOUD_SIREN:
         threading.Thread(target=ezviz_svc.ezviz_cloud.silence_camera_beep, daemon=True, name="v14-ezviz-silence").start()

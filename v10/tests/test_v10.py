@@ -253,7 +253,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "18.0" and ver["version_code"] == 19, ver
+    assert ver["version"] == "18.4" and ver["version_code"] == 19, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -930,6 +930,54 @@ def test_v18_0_auto_updater():
     print("[OK] v18.0 Auto-Update 100% Otomatis (cek 5 menit, auto-rollback, API & Telegram /update) lulus")
 
 
+def test_v18_4_hud_perf_and_sweep180():
+    from v10.backend.services import perf_guard as perf_svc
+    from v10.backend.services import sweep180 as sw_svc
+    from v10.backend.video import hud_overlay as hud
+
+    # 1) Tahap 2: Concise 4-5 line captions (person & empty area)
+    cap_person = hud.build_concise_caption(
+        detections=[{"label": "Orang"}],
+        profile={
+            "danger_verdict": "WASPADA", "threat_score": 45,
+            "identity_label": "ORANG ASING", "person_count": 1,
+            "activity": "Mendekati pintu", "upper_color": "Merah", "lower_color": "Hitam",
+            "motion": "Berjalan mendekat", "items": ["Tas Ransel"],
+        },
+        fps=20.5, siaga_on=False, recorder_running=True,
+    )
+    lines_p = [ln for ln in cap_person.splitlines() if ln.strip()]
+    assert 4 <= len(lines_p) <= 5 and "WASPADA" in cap_person and "ORANG ASING" in cap_person and "Atasan Merah" in cap_person, cap_person
+
+    cap_empty = hud.build_concise_caption(detections=[], fps=18.0, recorder_running=True)
+    assert "AMAN" in cap_empty and "area kosong" in cap_empty, cap_empty
+
+    # 2) Tahap 3: Server Performance Guard & disk cleanup
+    res_p = perf_svc.perf_guard.run_maintenance()
+    assert res_p["ok"] and "gc_collected" in res_p and "memory" in res_p, res_p
+
+    # 3) Tahap 4: Sweep 180° moves left -> right -> ALWAYS returns home even if error occurs
+    moves = []
+    home_called = []
+    sw = sw_svc.Sweep180Service(
+        move_fn=lambda d, dur: (moves.append((d, round(dur, 1))), {"ok": True, "message": f"{d}"})[1],
+        home_fn=lambda: (home_called.append(True), {"ok": True, "message": "Home"})[1],
+    )
+    r_sw = sw.run_sweep_once(record_video=False, dry_run=True)
+    assert r_sw["returned_home"] is True and home_called == [True], r_sw
+    assert moves[0][0] == "left" and any(m[0] == "right" for m in moves), moves
+
+    # 4) Telegram /hud, /bersih, /sweep
+    msgs = []
+    tg_svc.tg_bot.handle_command("/hud", send_text_fn=msgs.append)
+    assert "HUD" in msgs[-1]
+    tg_svc.tg_bot.handle_command("/bersih", send_text_fn=msgs.append)
+    assert "Optimasi" in msgs[-1]
+    tg_svc.tg_bot.handle_command("/sweep", send_text_fn=msgs.append)
+    assert "Sweep 180" in msgs[-1]
+    print("[OK] v18.4 Tahap 2-5 (HUD Kotak & Caption 4-5 baris, Performa 24/7, Sweep 180° 45m -> Home, UI & Telegram) lulus")
+
+
 if __name__ == "__main__":
     test_ast_all_v10_python()
     test_unified_sqlite_and_ai_worker()
@@ -949,5 +997,6 @@ if __name__ == "__main__":
     test_v16_0_person_profiler()
     test_v17_0_siaga_presets_faces()
     test_v18_0_auto_updater()
+    test_v18_4_hud_perf_and_sweep180()
     test_live_deepseek_2_keys()
-    print("\nALL V18.0 BACKEND VERIFICATION CHECKS PASSED!")
+    print("\nALL V18.4 BACKEND VERIFICATION CHECKS PASSED!")

@@ -17,10 +17,12 @@ from ..services import audio as audio_svc
 from ..services import auth as auth_svc
 from ..services import ezviz_cloud as ezviz_svc
 from ..services import notifier as notifier_svc
+from ..services import perf_guard as perf_svc
 from ..services import ptz as ptz_svc
 from ..services import report as report_svc
 from ..services import siren as siren_svc
 from ..services import storage as storage_svc
+from ..services import sweep180 as sweep_svc
 from ..services import tg_bot as tg_bot_svc
 from ..services import tg_live_page
 from ..services import timelapse as timelapse_svc
@@ -224,17 +226,17 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "18.0",
+        "version": "18.4",
         "version_code": 19,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
         "size_kb": round(apk.stat().st_size / 1024, 1) if apk.is_file() else 0,
         "highlights": [
-            "CCTV Satpam v18.0 (Tahap 1): Auto-Update 100% Otomatis tiap 5 Menit dari GitHub + Auto-Rollback & Lapor Telegram!",
-            "Mode Siaga Manual (1-Klik App/Telegram), PTZ Preset Posisi Tersimpan (Home Default & Kamera Diam Sebelum Diperintah)",
-            "Pengenalan Wajah Keluarga vs Orang Asing (Anti Alarm Palsu) + Profil Orang AI & Skor Bahaya 0-100",
-            "Telegram Mini App Live Video Smooth Tanpa Delay (/live) + Preset Posisi & Kontrol Cepat",
-            "Integrasi EZVIZ Cloud API (Lampu Sorot, PTZ Cadangan & Auto-Silence Beep) + Sirine 4-Kanal",
+            "CCTV Satpam v18.4: Upgrade Total Tahap 1-5 Selesai!",
+            "Tahap 1: Auto-Update 100% Otomatis tiap 5 Menit dari GitHub + Auto-Rollback & Lapor Telegram",
+            "Tahap 2: Kotak Deteksi Warna-Warni + Label Objek/Identitas/Baju/Skor Bahaya di Foto Live, Notifikasi & MJPEG + Caption Padat 4-5 Baris",
+            "Tahap 3: Penjaga Performa Server 24/7 (GC RAM, WAL Checkpoint, Auto-Bersih Disk)",
+            "Tahap 4: Rekam Sweep 180° Otomatis Tiap 45 Menit (Kiri -> Kanan -> Kirim Telegram & Discord -> WAJIB Kembali Home!)",
         ],
     }
 
@@ -557,6 +559,57 @@ def updater_run_now_ep(user: dict = Depends(require_admin)):
     return res
 
 
+@app.get("/api/system/perf")
+def perf_status_ep(user: dict = Depends(require_auth)):
+    return {"ok": True, **perf_svc.perf_guard.status()}
+
+
+@app.post("/api/system/perf/clean")
+def perf_clean_ep(user: dict = Depends(require_admin)):
+    res = perf_svc.perf_guard.run_maintenance()
+    db.record_audit(user["email"], user["role"], "perf_clean", f"-{res.get('removed', 0)} file, {res.get('freed_mb', 0)} MB")
+    return res
+
+
+@app.post("/api/hud/toggle")
+def hud_toggle_ep(req: AlarmReq, user: dict = Depends(require_admin)):
+    cfg.update_env({"HUD_OVERLAY_ENABLED": "1" if req.enabled else "0"})
+    db.record_audit(user["email"], user["role"], "hud_toggle", f"enabled={req.enabled}")
+    return {"ok": True, "hud_enabled": cfg.HUD_OVERLAY_ENABLED}
+
+
+@app.get("/api/sweep180/status")
+def sweep180_status_ep(user: dict = Depends(require_auth)):
+    return {"ok": True, **sweep_svc.sweep180.status(), "videos": sweep_svc.sweep180.list_videos(8)}
+
+
+@app.post("/api/sweep180/run")
+def sweep180_run_ep(user: dict = Depends(require_admin)):
+    db.record_audit(user["email"], user["role"], "sweep180_manual", "Jalankan rekaman Sweep 180° manual")
+    return sweep_svc.sweep180.run_sweep_once()
+
+
+class Sweep180CfgReq(BaseModel):
+    enabled: bool = True
+    interval_min: int = 45
+    half_sec: float = 2.8
+    send_discord: bool = True
+    send_telegram: bool = True
+
+
+@app.post("/api/sweep180/config")
+def sweep180_cfg_ep(req: Sweep180CfgReq, user: dict = Depends(require_admin)):
+    cfg.update_env({
+        "SWEEP_180_ENABLED": "1" if req.enabled else "0",
+        "SWEEP_180_INTERVAL_MIN": str(max(10, min(240, int(req.interval_min or 45)))),
+        "SWEEP_180_HALF_SEC": str(max(1.0, min(8.0, float(req.half_sec or 2.8)))),
+        "SWEEP_180_SEND_DISCORD": "1" if req.send_discord else "0",
+        "SWEEP_180_SEND_TELEGRAM": "1" if req.send_telegram else "0",
+    })
+    db.record_audit(user["email"], user["role"], "sweep180_config", f"on={req.enabled}, {req.interval_min}m")
+    return {"ok": True, "sweep180": sweep_svc.sweep180.status()}
+
+
 @app.post("/api/ptz/patrol-config")
 def ptz_patrol_cfg_ep(req: PatrolConfigReq, user: dict = Depends(require_admin)):
     st = ptz_svc.ptz_patrol.update_patrol(
@@ -796,7 +849,7 @@ def media_clean_file_ep(kind: str, filename: str, level: str = "", user: dict = 
 
 @app.get("/api/media/{kind}/{filename}")
 def media_file_ep(kind: str, filename: str, user: dict = Depends(require_auth)):
-    if kind not in ("foto", "klip", "rekaman", "timelapse"):
+    if kind not in ("foto", "klip", "rekaman", "timelapse", "sweep180"):
         raise HTTPException(400, "Tipe media tidak valid.")
     safe_name = filename.replace("/", "").replace("\\", "").replace("..", "")
     target = (cfg.DATA_DIR / kind / safe_name).resolve()
@@ -1039,7 +1092,7 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(time.time() - _BOOT_TS))
     return {
-        "version": "18.0",
+        "version": "18.4",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",
@@ -1063,6 +1116,9 @@ def status_ep(user: dict = Depends(require_auth)):
         "known_faces_count": len(db.list_known_faces()),
         "camera_health": db.list_camera_health(limit=8),
         "updater": updater_svc.updater.status(),
+        "perf": perf_svc.perf_guard.status(),
+        "sweep180": sweep_svc.sweep180.status(),
+        "hud_enabled": cfg.HUD_OVERLAY_ENABLED,
         "ai": deepseek_pool.get_status(),
         "tunnel": tunnel_svc.tunnel.status(),
         "tg_bot_active": tg_bot_svc.tg_bot.running,
