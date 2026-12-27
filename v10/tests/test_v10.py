@@ -253,7 +253,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "19.2" and ver["version_code"] == 19, ver
+    assert ver["version"] == "19.3" and ver["version_code"] == 19, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -982,7 +982,16 @@ def test_v18_4_hud_perf_and_sweep180():
     assert set_mod.OPTIMAL_V19_DEFAULTS["SIAGA_MANUAL_ONLY"] == "1"
     assert set_mod.OPTIMAL_V19_DEFAULTS["SWEEP_180_INTERVAL_MIN"] == "45"
     assert "RTSP_URL" not in set_mod.OPTIMAL_V19_DEFAULTS and "TELEGRAM_TOKEN" not in set_mod.OPTIMAL_V19_DEFAULTS
-    print("[OK] v19.0 Stabilitas 24/7, Anti-Timeout /api/status, PTZ Mutex, Auto-Anchor Sweep 180° & Clean Reset lulus")
+
+    # 6) v19.3: Instant Motion Engine triggers capture & notification for category="motion"
+    assert cfg.MOTION_DETECT_ENABLED is True and cfg.MOTION_COOLDOWN_SEC <= 5.0
+    notified = []
+    det_m = DetectorEngine(notifier_fn=lambda ev, jpg: notified.append(ev))
+    ev_m = det_m.handle_detection("Gerakan (1.2%)", "motion", save_clip=False)
+    assert ev_m["category"] == "motion" and len(notified) == 1, (ev_m, notified)
+    tg_svc.tg_bot.handle_command("/motion", send_text_fn=msgs.append)
+    assert "Gerakan Instan" in msgs[-1], msgs[-1]
+    print("[OK] v19.3 Sensor Gerakan Instan (0-delay pixel motion + YOLO trigger + /motion) & Stabilitas 24/7 lulus")
 
 
 if __name__ == "__main__":

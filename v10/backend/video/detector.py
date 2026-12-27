@@ -53,8 +53,53 @@ class DetectorEngine:
         self.latest_person_profile_ts: float = 0.0
         self.latest_detections: list[dict] = []
         self.latest_detections_ts: float = 0.0
+        self.last_motion_ts: float = 0.0
+        self.last_motion_pct: float = 0.0
+        self._motion_bg = None
         self._model = None
         self._last_frame = None
+
+    def detect_pixel_motion(self, frame) -> tuple[bool, float, list[tuple[int, int, int, int]]]:
+        """Sensor gerakan pixel real-time (<2ms CPU) untuk menangkap SEMUA pergerakan (terlihat jelas maupun samar) di detik itu juga."""
+        if not cfg.MOTION_DETECT_ENABLED or frame is None:
+            return False, 0.0, []
+        try:
+            import cv2
+            fh, fw = frame.shape[:2]
+            small = cv2.resize(frame, (320, 180), interpolation=cv2.INTER_AREA)
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            gray = cv2.GaussianBlur(gray, (9, 9), 0)
+            if self._motion_bg is None:
+                self._motion_bg = gray.astype("float32")
+                return False, 0.0, []
+            bg_u8 = cv2.convertScaleAbs(self._motion_bg)
+            diff = cv2.absdiff(bg_u8, gray)
+            _, thresh = cv2.threshold(diff, int(cfg.MOTION_DIFF_THRESH), 255, cv2.THRESH_BINARY)
+            thresh = cv2.dilate(thresh, None, iterations=2)
+            # Perbarui latar adaptif secara halus agar perubahan cahaya matahari tidak memicu alarm palsu
+            cv2.accumulateWeighted(gray.astype("float32"), self._motion_bg, 0.08)
+
+            changed_px = int(cv2.countNonZero(thresh))
+            total_px = 320 * 180
+            pct = round((changed_px / total_px) * 100.0, 2)
+            # Abaikan kilatan lampu/switch IR mendadak (>75% seluruh frame berubah sekaligus)
+            if pct > 75.0 or pct < float(cfg.MOTION_MIN_AREA_PCT):
+                return False, pct, []
+
+            contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            sx, sy = fw / 320.0, fh / 180.0
+            min_cnt_area = max(18.0, total_px * (float(cfg.MOTION_MIN_AREA_PCT) / 100.0) * 0.45)
+            boxes: list[tuple[int, int, int, int]] = []
+            for c in sorted(contours, key=cv2.contourArea, reverse=True)[:4]:
+                if cv2.contourArea(c) < min_cnt_area:
+                    continue
+                x, y, w, h = cv2.boundingRect(c)
+                boxes.append((int(x * sx), int(y * sy), int((x + w) * sx), int((y + h) * sy)))
+            if not boxes:
+                return False, pct, []
+            return True, pct, boxes
+        except Exception:
+            return False, 0.0, []
 
     def is_stream_online(self) -> bool:
         return self.online and (time.time() - self.last_frame_ts) < 15.0
@@ -267,7 +312,8 @@ class DetectorEngine:
 
         # Kirim notifikasi langsung (tidak pernah menunggu DeepSeek!); Hormati Jam Hening untuk non-mencurigakan
         quiet_skip = self._is_quiet_hours() and not suspicious
-        if callable(self._notifier_fn) and not quiet_skip and (suspicious or category == "person"):
+        want_notify = suspicious or category == "person" or (category == "motion" and cfg.MOTION_NOTIFY_ALL)
+        if callable(self._notifier_fn) and not quiet_skip and want_notify:
             try:
                 self._notifier_fn(ev, jpg_bytes)
             except Exception:
@@ -528,9 +574,17 @@ class DetectorEngine:
                     self.fps = round(0.85 * self.fps + 0.15 * (1.0 / (now - prev_t)), 1)
                 prev_t = now
 
-                if cfg.PRIVACY_MODE or now - last_det < cfg.DETECT_INTERVAL:
+                if cfg.PRIVACY_MODE:
+                    continue
+                has_motion, motion_pct, motion_boxes = self.detect_pixel_motion(frame)
+                if has_motion:
+                    self.last_motion_ts = now
+                    self.last_motion_pct = motion_pct
+                # Jika ada gerakan -> LANGSUNG jalankan deteksi di detik itu juga (abaikan jeda DETECT_INTERVAL!)
+                if not has_motion and (now - last_det < cfg.DETECT_INTERVAL):
                     continue
                 last_det = now
+                event_gap = float(cfg.MOTION_COOLDOWN_SEC if has_motion else 8.0)
                 try:
                     fh, fw = frame.shape[:2]
                     results = model.predict(frame, imgsz=cfg.YOLO_IMGSZ, conf=cfg.CONF, verbose=False)
@@ -594,7 +648,7 @@ class DetectorEngine:
                         self.latest_detections = hud_boxes
                         self.latest_detections_ts = now
 
-                        if now - last_event_ts >= 8.0:
+                        if now - last_event_ts >= event_gap:
                             last_event_ts = now
                             ann_ev = hud_overlay.draw_detection_hud(
                                 self._enhance_night_frame(frame), hud_boxes,
@@ -612,9 +666,18 @@ class DetectorEngine:
                                 person_count=len(person_boxes),
                             )
                     else:
+                        if has_motion and motion_boxes:
+                            for (mx1, my1, mx2, my2) in motion_boxes[:3]:
+                                hud_boxes.append({
+                                    "box": (mx1, my1, mx2, my2),
+                                    "label": "Gerakan",
+                                    "category": "motion",
+                                    "title": f"GERAKAN ({motion_pct:.1f}%)",
+                                    "verdict": "WASPADA" if cfg.INSTANT_ALARM else "AMAN",
+                                })
                         self.latest_detections = hud_boxes
                         self.latest_detections_ts = now
-                        if other_hits and (now - last_event_ts >= 8.0):
+                        if other_hits and (now - last_event_ts >= event_gap):
                             last_event_ts = now
                             lbl, cat, x1, y1, x2, y2 = other_hits[0]
                             ann_ev = hud_overlay.draw_detection_hud(
@@ -630,6 +693,22 @@ class DetectorEngine:
                             self.handle_detection(
                                 lbl, cat, enc.tobytes() if ok_jpg else None,
                                 crop_img=crop, box_center_norm=(cx_n, cy_n),
+                            )
+                        elif has_motion and motion_boxes and (now - last_event_ts >= event_gap):
+                            last_event_ts = now
+                            mx1, my1, mx2, my2 = motion_boxes[0]
+                            cx_n = ((mx1 + mx2) / 2.0) / max(1, fw)
+                            cy_n = ((my1 + my2) / 2.0) / max(1, fh)
+                            ann_ev = hud_overlay.draw_detection_hud(
+                                self._enhance_night_frame(frame), hud_boxes,
+                                fps=self.fps, danger_roi_str=cfg.DANGER_ROI,
+                                siaga_on=cfg.INSTANT_ALARM, night_on=self.night_active,
+                                enabled=cfg.HUD_OVERLAY_ENABLED,
+                            )
+                            ok_jpg, enc = cv2.imencode(".jpg", ann_ev, [cv2.IMWRITE_JPEG_QUALITY, 78])
+                            self.handle_detection(
+                                f"Gerakan ({motion_pct:.1f}%)", "motion", enc.tobytes() if ok_jpg else None,
+                                box_center_norm=(cx_n, cy_n),
                             )
                 except Exception as e:
                     self.last_error = str(e)

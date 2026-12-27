@@ -277,6 +277,13 @@ class Settings:
         self.AUTO_UPDATE_REPO = os.getenv("AUTO_UPDATE_REPO", "fr6382211-svg/cctv1211").strip() or "fr6382211-svg/cctv1211"
         self.AUTO_UPDATE_BRANCH = os.getenv("AUTO_UPDATE_BRANCH", "v10").strip() or "v10"
 
+        # Deteksi Pergerakan Instan Pixel-Level (v19.3 — tangkap setiap gerakan di detik itu juga!)
+        self.MOTION_DETECT_ENABLED = _b("MOTION_DETECT_ENABLED", True)
+        self.MOTION_MIN_AREA_PCT = max(0.05, min(15.0, _f("MOTION_MIN_AREA_PCT", 0.35)))
+        self.MOTION_DIFF_THRESH = max(8, min(60, _i("MOTION_DIFF_THRESH", 18)))
+        self.MOTION_COOLDOWN_SEC = max(1.5, min(30.0, _f("MOTION_COOLDOWN_SEC", 3.0)))
+        self.MOTION_NOTIFY_ALL = _b("MOTION_NOTIFY_ALL", True)
+
         # HUD Kotak Deteksi di Foto & Stream (v18.1)
         self.HUD_OVERLAY_ENABLED = _b("HUD_OVERLAY_ENABLED", True)
 

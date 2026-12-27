@@ -43,6 +43,7 @@ _BOT_COMMANDS = [
     {"command": "update", "description": "Auto-Update otomatis: /update status|now|on|off"},
     {"command": "sweep", "description": "Rekam Sweep 180° (45m): /sweep now|on|off|status"},
     {"command": "hud", "description": "Kotak deteksi di foto & live: /hud on|off"},
+    {"command": "motion", "description": "Sensor gerakan instan: /motion on|off|sensitif|normal"},
     {"command": "bersih", "description": "Optimasi RAM & bersihkan file lama server"},
     {"command": "reset", "description": "Setel ulang semua fitur ke default optimal (.env & preset aman)"},
     {"command": "video", "description": "Rekam & kirim video live 5 detik 25fps ke chat"},
@@ -641,6 +642,29 @@ class TelegramBotService:
                     "Perintah: `/sweep now` · `/sweep on|off`"
                 )
             _send_txt(msg, self._ptz_markup())
+            return msg
+
+        if cmd == "/motion":
+            if arg in ("on", "1", "aktif"):
+                cfg.update_env({"MOTION_DETECT_ENABLED": "1", "MOTION_NOTIFY_ALL": "1"})
+                msg = "✅ Sensor Gerakan Instan AKTIF (menangkap semua pergerakan di detik itu juga!)."
+            elif arg in ("off", "0", "mati"):
+                cfg.update_env({"MOTION_DETECT_ENABLED": "0"})
+                msg = "⏸️ Sensor Gerakan Instan dimatikan (hanya deteksi YOLO)."
+            elif arg in ("sensitif", "tinggi", "high"):
+                cfg.update_env({"MOTION_DETECT_ENABLED": "1", "MOTION_MIN_AREA_PCT": "0.18", "MOTION_DIFF_THRESH": "14"})
+                msg = "⚡ Sensor Gerakan disetel ke **SUPER SENSITIF** (gerakan sangat halus/samar langsung tertangkap!)."
+            elif arg in ("normal", "sedang"):
+                cfg.update_env({"MOTION_DETECT_ENABLED": "1", "MOTION_MIN_AREA_PCT": "0.35", "MOTION_DIFF_THRESH": "18"})
+                msg = "🎯 Sensor Gerakan disetel ke **NORMAL** (0.35% area, ambang 18)."
+            else:
+                msg = (
+                    "⚡ Status Sensor Gerakan Instan (v19.3)\n"
+                    f"• Aktif: {'✅ YA' if cfg.MOTION_DETECT_ENABLED else '❌ OFF'}\n"
+                    f"• Sensitivitas: area ≥ {cfg.MOTION_MIN_AREA_PCT}% · ambang {cfg.MOTION_DIFF_THRESH} · jeda {cfg.MOTION_COOLDOWN_SEC}s\n"
+                    "Perintah: `/motion on|off|sensitif|normal`"
+                )
+            _send_txt(msg, self._menu_markup())
             return msg
 
         if cmd == "/hud":
