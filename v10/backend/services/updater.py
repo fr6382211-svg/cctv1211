@@ -144,9 +144,9 @@ for ($w = 0; $w -lt 10; $w++) {{
   if (-not $busy) {{ break }}
 }}
 
-# 3. Salin kode v10 baru (.env, data, dan venv TIDAK disentuh) & bersihkan __pycache__
+# 3. Salin isi folder v10 baru langsung ke $dstV10 (.env, data, dan venv TIDAK disentuh) & bersihkan __pycache__
 try {{
-  Copy-Item -Path $srcV10 -Destination $proj -Recurse -Force
+  Copy-Item -Path (Join-Path $srcV10 '*') -Destination $dstV10 -Recurse -Force
   Get-ChildItem -Path (Join-Path $dstV10 'backend') -Directory -Recurse -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 }} catch {{
   if (Test-Path $bakV10) {{ Copy-Item -Path $bakV10 -Destination $dstV10 -Recurse -Force }}
@@ -284,6 +284,8 @@ Send-Tg '⚠️ Auto-Update gagal verifikasi 90 detik -> AUTO-ROLLBACK ke versi 
                 stderr=subprocess.DEVNULL,
                 creationflags=flags,
             )
+            # Keluar bersih setelah 1.5 detik agar port 8000 langsung bebas untuk versi baru
+            threading.Timer(1.5, lambda: os._exit(0)).start()
             return {
                 "ok": True,
                 "updated": True,
