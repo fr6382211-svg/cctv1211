@@ -146,10 +146,13 @@ for ($w = 0; $w -lt 10; $w++) {{
 
 # 3. Salin isi folder v10 baru langsung ke $dstV10 (.env, data, dan venv TIDAK disentuh) & bersihkan __pycache__
 try {{
+  if (-not (Test-Path $dstV10)) {{ New-Item -ItemType Directory -Path $dstV10 -Force | Out-Null }}
   Copy-Item -Path (Join-Path $srcV10 '*') -Destination $dstV10 -Recurse -Force
+  $nested = Join-Path $dstV10 'v10'
+  if (Test-Path $nested) {{ Remove-Item $nested -Recurse -Force -ErrorAction SilentlyContinue }}
   Get-ChildItem -Path (Join-Path $dstV10 'backend') -Directory -Recurse -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 }} catch {{
-  if (Test-Path $bakV10) {{ Copy-Item -Path $bakV10 -Destination $dstV10 -Recurse -Force }}
+  if (Test-Path $bakV10) {{ Copy-Item -Path (Join-Path $bakV10 '*') -Destination $dstV10 -Recurse -Force }}
   Send-Tg '⚠️ Auto-Update gagal saat menyalin file — sistem kembali ke versi sebelumnya.'
   Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', (Join-Path $proj 'v10\\scripts\\run_v10.bat') -WorkingDirectory $proj -WindowStyle Minimized
   exit 1
@@ -179,7 +182,8 @@ Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -match 'v10\\.bac
 Start-Sleep -Seconds 2
 if (Test-Path $bakV10) {{
   Remove-Item $dstV10 -Recurse -Force -ErrorAction SilentlyContinue
-  Copy-Item -Path $bakV10 -Destination $dstV10 -Recurse -Force
+  New-Item -ItemType Directory -Path $dstV10 -Force | Out-Null
+  Copy-Item -Path (Join-Path $bakV10 '*') -Destination $dstV10 -Recurse -Force
 }}
 Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', (Join-Path $proj 'v10\\scripts\\run_v10.bat') -WorkingDirectory $proj -WindowStyle Minimized
 Send-Tg '⚠️ Auto-Update gagal verifikasi 90 detik -> AUTO-ROLLBACK ke versi sebelumnya berhasil dijalankan!'

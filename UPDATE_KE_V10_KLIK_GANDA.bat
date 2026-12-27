@@ -41,7 +41,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "if(Test-Path $ext){Remove-Item $ext -Recurse -Force}; Expand-Archive -Path $zip -DestinationPath $ext -Force; " ^
   "$src=Get-ChildItem -Path $ext -Directory | Select-Object -First 1; " ^
   "$v10src=Join-Path $src.FullName 'v10'; if(-not (Test-Path $v10src)){throw 'Folder v10 tidak ditemukan di ZIP'}; " ^
-  "$v10dst=Join-Path '%PROJ%' 'v10'; Copy-Item -Path $v10src -Destination '%PROJ%' -Recurse -Force; " ^
+  "$v10dst=Join-Path '%PROJ%' 'v10'; if(-not (Test-Path $v10dst)){New-Item -ItemType Directory -Path $v10dst -Force | Out-Null}; " ^
+  "Copy-Item -Path (Join-Path $v10src '*') -Destination $v10dst -Recurse -Force; " ^
+  "$nested=Join-Path $v10dst 'v10'; if(Test-Path $nested){Remove-Item $nested -Recurse -Force -ErrorAction SilentlyContinue}; " ^
+  "Get-ChildItem -Path (Join-Path $v10dst 'backend') -Directory -Recurse -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue; " ^
   "Remove-Item $zip -Force -ErrorAction SilentlyContinue; Remove-Item $ext -Recurse -Force -ErrorAction SilentlyContinue; " ^
   "Write-Host '      Kode v10 berhasil diperbarui! (.env, data, dan venv aman)'"
 if errorlevel 1 (
