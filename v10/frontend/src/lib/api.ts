@@ -121,6 +121,14 @@ export function saveSession(s: Session) {
   } catch {}
 }
 
+export function getSession(): Session | null {
+  const token = getToken();
+  if (!token) return null;
+  const email = localStorage.getItem('cctv_v10_email') || 'admin@cctv.local';
+  const role = (localStorage.getItem('cctv_v10_role') === 'viewer' ? 'viewer' : 'admin') as 'admin' | 'viewer';
+  return { access_token: token, refresh_token: getRefreshToken(), email, role };
+}
+
 export function clearSession() {
   localStorage.removeItem('cctv_v10_token');
   localStorage.removeItem('cctv_v10_refresh');
