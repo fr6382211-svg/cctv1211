@@ -1016,7 +1016,7 @@
       discordUrl = d.notify.discord_webhook_url || '';
       waTarget = d.notify.wa_target || '';
       dailyEnabled = d.notify.daily_report_enabled !== false;
-      dailyTime = d.notify.daily_report_time || '07:00';
+      dailyTime = d.notify.daily_report_time || '06:00';
     }
     if (status?.patrol) {
       patEnabled = status.patrol.enabled !== false;
@@ -1663,9 +1663,21 @@
                 <button onclick={togglePrivacy} class="py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 {status?.privacy_mode ? 'bg-amber-500 text-slate-950' : 'bg-white/10 hover:bg-white/15 text-slate-100'}">
                   <EyeOff size={13} /> {status?.privacy_mode ? 'Privasi: ON' : 'Privasi'}
                 </button>
-                <a href={mediaUrl('/api/report/daily.html')} target="_blank" rel="noopener" class="py-2 rounded-xl bg-white/10 hover:bg-white/15 text-slate-100 font-semibold text-xs flex items-center justify-center gap-1">
-                  <FileText size={13} /> Laporan PDF
+                <a href={mediaUrl('/api/report/daily.pdf')} target="_blank" rel="noopener" class="py-2 rounded-xl bg-gradient-to-r from-emerald-500/25 to-cyan-500/20 border border-emerald-400/40 hover:from-emerald-500/35 hover:to-cyan-500/30 text-emerald-100 font-bold text-xs flex items-center justify-center gap-1 shadow-sm">
+                  <FileText size={13} /> Unduh PDF
                 </a>
+              </div>
+              <div class="rounded-xl border border-emerald-500/25 bg-gradient-to-br from-slate-950/90 via-slate-900/80 to-emerald-950/30 p-3 flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                    <FileText size={13} /> Laporan PDF Otomatis {dailyTime || '06:00'} WIB
+                  </div>
+                  <p class="text-[11px] text-slate-400 mt-0.5 truncate">Grafik 24 jam, bukti foto, profil orang, plat &amp; audit</p>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <a href={mediaUrl('/api/report/daily.pdf')} target="_blank" rel="noopener" class="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px]">PDF</a>
+                  <a href={mediaUrl('/api/report/daily.html')} target="_blank" rel="noopener" class="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 font-semibold text-[11px]">Web</a>
+                </div>
               </div>
             </div>
 

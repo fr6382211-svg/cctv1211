@@ -189,14 +189,21 @@ class SimplePDF:
             f"1 0 0 1 {x:.2f} {y:.2f} Tm ({clean}) Tj ET"
         )
 
-    def banner(self, title: str, subtitle: str, meta_right: str = ""):
-        h = 62.0
-        self.rect(0, self.H - h, self.W, h, fill=(15, 23, 42))
-        self.rect(0, self.H - h, self.W, 3.5, fill=(16, 185, 129))
-        self.text(self.MARGIN_X, self.H - 26, title, size=15.5, bold=True, color=(255, 255, 255))
-        self.text(self.MARGIN_X, self.H - 44, subtitle, size=9.2, color=(203, 213, 225))
+    def banner(self, title: str, subtitle: str, meta_right: str = "", alert: bool = False):
+        h = 70.0
+        # Header gelap premium + aksen emerald/merah
+        self.rect(0, self.H - h, self.W, h, fill=(11, 18, 32))
+        accent = (220, 38, 38) if alert else (16, 185, 129)
+        self.rect(0, self.H - h, self.W, 4.0, fill=accent)
+        self.text(self.MARGIN_X, self.H - 25, "CCTV SATPAM  |  SECURITY DOSSIER", size=7.8, bold=True, color=accent)
+        self.text(self.MARGIN_X, self.H - 43, title, size=15.0, bold=True, color=(255, 255, 255))
+        self.text(self.MARGIN_X, self.H - 58, subtitle, size=8.6, color=(148, 163, 184))
         if meta_right:
-            self.text(self.W - self.MARGIN_X - 155, self.H - 26, meta_right, size=8.5, bold=True, color=(52, 211, 153))
+            pill_w = 138.0
+            pill_x = self.W - self.MARGIN_X - pill_w
+            pill_bg = (127, 29, 29) if alert else (6, 78, 59)
+            self.rect(pill_x, self.H - 42, pill_w, 22, fill=pill_bg, stroke=accent, line_w=0.9)
+            self.text(pill_x + 10, self.H - 34, meta_right[:24], size=8.2, bold=True, color=(255, 255, 255))
         self.y = self.H - h - 14
 
     def section_title(self, num: str, title: str):
@@ -211,19 +218,21 @@ class SimplePDF:
         """items: [(label, value, accent_rgb), ...]"""
         if not items:
             return
-        self.ensure_space(52)
+        self.ensure_space(56)
         gap = 8.0
         n = len(items)
         card_w = (self.content_w - gap * (n - 1)) / n
-        card_h = 44.0
+        card_h = 46.0
         top_y = self.y
         for idx, (lbl, val, accent) in enumerate(items):
             x = self.MARGIN_X + idx * (card_w + gap)
-            self.rect(x, top_y - card_h, card_w, card_h, fill=(248, 250, 252), stroke=(203, 213, 225), line_w=0.7)
-            self.rect(x, top_y - 3, card_w, 3, fill=accent)
-            self.text(x + 8, top_y - 15, lbl[:24], size=7.8, color=(100, 116, 139))
-            self.text(x + 8, top_y - 33, str(val)[:20], size=13.0, bold=True, color=accent)
-        self.y -= card_h + 10
+            # Soft shadow effect
+            self.rect(x + 1.5, top_y - card_h - 1.5, card_w, card_h, fill=(226, 232, 240))
+            self.rect(x, top_y - card_h, card_w, card_h, fill=(255, 255, 255), stroke=(203, 213, 225), line_w=0.6)
+            self.rect(x, top_y - 3.5, card_w, 3.5, fill=accent)
+            self.text(x + 8, top_y - 16, lbl[:24], size=7.3, bold=True, color=(100, 116, 139))
+            self.text(x + 8, top_y - 35, str(val)[:20], size=13.5, bold=True, color=accent)
+        self.y -= card_h + 11
 
     def paragraph_box(self, heading: str, body: str, bg=(248, 250, 252), border=(203, 213, 225)):
         lines = _wrap_text(body, max_chars=96)
@@ -240,36 +249,41 @@ class SimplePDF:
         self.y -= box_h + 10
 
     def hourly_chart(self, hour_counts: list[tuple[int, int, int]]):
-        """Grafik batang 24 jam: [(jam 0..23, total, suspicious), ...]."""
-        self.ensure_space(115)
-        box_h = 104.0
+        """Grafik batang 24 jam dengan gridline horizontal: [(jam 0..23, total, suspicious), ...]."""
+        self.ensure_space(122)
+        box_h = 112.0
         top_y = self.y
         self.rect(self.MARGIN_X, top_y - box_h, self.content_w, box_h, fill=(255, 255, 255), stroke=(203, 213, 225))
         max_val = max([t for _, t, _ in hour_counts] + [1])
-        chart_x = self.MARGIN_X + 12
-        chart_w = self.content_w - 24
+        chart_x = self.MARGIN_X + 26
+        chart_w = self.content_w - 38
         base_y = top_y - box_h + 22
-        max_bar_h = 62.0
+        max_bar_h = 66.0
+        # Gridlines 0%, 50%, 100%
+        for frac in (0.5, 1.0):
+            gy = base_y + frac * max_bar_h
+            self.line(chart_x, gy, chart_x + chart_w, gy, color=(226, 232, 240), line_w=0.45)
+            self.text(self.MARGIN_X + 6, gy - 2.5, str(int(round(max_val * frac))), size=6.4, color=(148, 163, 184))
         slot_w = chart_w / 24.0
         bar_w = max(6.0, slot_w - 4.0)
-        self.line(chart_x, base_y, chart_x + chart_w, base_y, color=(148, 163, 184), line_w=0.7)
+        self.line(chart_x, base_y, chart_x + chart_w, base_y, color=(148, 163, 184), line_w=0.8)
         for h, tot, sus in hour_counts:
             x = chart_x + h * slot_w + 2
             bh = (tot / max_val) * max_bar_h if tot > 0 else 1.5
             self.rect(x, base_y, bar_w, bh, fill=(14, 165, 233) if tot > 0 else (226, 232, 240))
             if sus > 0:
-                sh = max(2.0, (sus / max_val) * max_bar_h)
+                sh = max(2.5, (sus / max_val) * max_bar_h)
                 self.rect(x, base_y, bar_w, sh, fill=(220, 38, 38))
             if tot > 0:
-                self.text(x, base_y + bh + 2, str(tot), size=6.2, color=(51, 65, 85))
+                self.text(x, base_y + bh + 2, str(tot), size=6.2, bold=True, color=(30, 41, 59))
             if h % 2 == 0:
                 self.text(x - 1, base_y - 10, f"{h:02d}", size=6.5, color=(100, 116, 139))
         # Legenda
-        self.rect(self.MARGIN_X + 12, top_y - 13, 7, 7, fill=(14, 165, 233))
-        self.text(self.MARGIN_X + 22, top_y - 12, "Total Aktivitas", size=7.3, color=(71, 85, 105))
-        self.rect(self.MARGIN_X + 95, top_y - 13, 7, 7, fill=(220, 38, 38))
-        self.text(self.MARGIN_X + 105, top_y - 12, "Mencurigakan", size=7.3, color=(71, 85, 105))
-        self.text(self.W - self.MARGIN_X - 115, top_y - 12, f"Puncak: {max_val} kejadian/jam", size=7.3, color=(71, 85, 105))
+        self.rect(self.MARGIN_X + 12, top_y - 14, 8, 8, fill=(14, 165, 233))
+        self.text(self.MARGIN_X + 23, top_y - 13, "Total Aktivitas", size=7.4, bold=True, color=(51, 65, 85))
+        self.rect(self.MARGIN_X + 98, top_y - 14, 8, 8, fill=(220, 38, 38))
+        self.text(self.MARGIN_X + 109, top_y - 13, "Mencurigakan", size=7.4, bold=True, color=(51, 65, 85))
+        self.text(self.W - self.MARGIN_X - 125, top_y - 13, f"Puncak: {max_val} kejadian/jam", size=7.4, color=(71, 85, 105))
         self.y -= box_h + 10
 
     def table(self, headers: list[str], col_widths: list[float], rows: list[list[str]], font_size: float = 7.8):

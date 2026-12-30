@@ -210,9 +210,10 @@ def render_daily_report_pdf(day: str = "", window_hours: int = 24, save_copy: bo
     # Banner Utama
     status_badge = "STATUS: WASPADA" if d["suspicious_events"] > 0 else "STATUS: AMAN"
     pdf.banner(
-        title="LAPORAN KEAMANAN HARIAN CCTV SATPAM",
+        title="LAPORAN KEAMANAN HARIAN",
         subtitle=f"Kamera: {d['camera_id']}  |  Periode: {d['period_label']}",
         meta_right=f"{status_badge} | {d['day']}",
+        alert=bool(d["suspicious_events"] > 0),
     )
 
     # Bagian 1: Ringkasan Eksekutif & KPI
