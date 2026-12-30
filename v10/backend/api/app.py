@@ -207,7 +207,7 @@ class NotifyConfigReq(BaseModel):
     fonnte_token: str = ""
     wa_target: str = ""
     daily_report_enabled: bool = True
-    daily_report_time: str = "07:00"
+    daily_report_time: str = "06:00"
 
 
 class CameraConfigReq(BaseModel):
@@ -226,7 +226,7 @@ class DangerZoneReq(BaseModel):
 def app_version():
     apk = BASE_DIR / "CCTV-Satpam.apk"
     return {
-        "version": "19.4",
+        "version": "19.5",
         "version_code": 19,
         "standalone": True,
         "download_url": "/CCTV-Satpam.apk",
@@ -813,6 +813,17 @@ def report_daily_html_ep(day: str = "", user: dict = Depends(require_auth)):
     return HTMLResponse(content=report_svc.render_daily_report_html(day=day))
 
 
+@app.get("/api/report/daily.pdf")
+def report_daily_pdf_ep(day: str = "", window_hours: int = 24, user: dict = Depends(require_auth)):
+    pdf_b, d, _ = report_svc.render_daily_report_pdf(day=day, window_hours=window_hours, save_copy=True)
+    fname = f"Laporan_CCTV_{d['day']}.pdf"
+    return Response(
+        content=pdf_b,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
 # --- Events, Media & Analytics ---
 @app.get("/api/events")
 def events_ep(limit: int = 50, suspicious_only: bool = False, q: str = "", user: dict = Depends(require_auth)):
@@ -1012,7 +1023,7 @@ def config_notify_ep(req: NotifyConfigReq, user: dict = Depends(require_admin)):
         "DISCORD_WEBHOOK_URL": req.discord_webhook_url.strip(),
         "WA_TARGET": req.wa_target.strip(),
         "DAILY_REPORT_ENABLED": "1" if req.daily_report_enabled else "0",
-        "DAILY_REPORT_TIME": (req.daily_report_time or "07:00")[:5],
+        "DAILY_REPORT_TIME": (req.daily_report_time or "06:00")[:5],
     }
     if req.telegram_token.strip():
         updates["TELEGRAM_TOKEN"] = req.telegram_token.strip()
@@ -1111,7 +1122,7 @@ def status_ep(user: dict = Depends(require_auth)):
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(now_t - _BOOT_TS))
     res = {
-        "version": "19.4",
+        "version": "19.5",
         "user_email": user["email"],
         "user_role": user["role"],
         "uptime_human": f"{uptime_s // 3600}j {(uptime_s % 3600) // 60}m",

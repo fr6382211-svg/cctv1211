@@ -176,11 +176,13 @@ def send_telegram_document(file_bytes: bytes, filename: str, caption: str = "", 
     cid = (chat_id or cfg.TELEGRAM_CHAT_ID or "").strip()
     if not (cfg.TELEGRAM_TOKEN and cid and file_bytes):
         return False
+    fn = filename or "dokumen.txt"
+    mime = "application/pdf" if fn.lower().endswith(".pdf") else "application/octet-stream"
     try:
         _post_multipart(
             f"https://api.telegram.org/bot{cfg.TELEGRAM_TOKEN}/sendDocument",
             {"chat_id": cid, "caption": caption[:1000]},
-            "document", filename or "dokumen.txt", file_bytes, "application/octet-stream", timeout=25.0,
+            "document", fn, file_bytes, mime, timeout=30.0,
         )
         return True
     except Exception:
@@ -221,6 +223,28 @@ def download_telegram_file(file_id: str) -> tuple[bytes, str]:
         return raw, ext
     except Exception:
         return b"", ""
+
+
+def send_discord_document(
+    file_bytes: bytes, filename: str, title: str, description: str
+) -> tuple[bool, str]:
+    url = (cfg.DISCORD_WEBHOOK_URL or "").strip()
+    if not url or not file_bytes:
+        return False, "Discord Webhook belum diisi"
+    embed: dict = {
+        "title": title[:250],
+        "description": description[:1800],
+        "color": 0x10B981,
+        "footer": {"text": f"CCTV Satpam · {cfg.CAMERA_ID}"},
+    }
+    fn = filename or "laporan.pdf"
+    mime = "application/pdf" if fn.lower().endswith(".pdf") else "application/octet-stream"
+    try:
+        pj = json.dumps({"username": "CCTV Satpam", "embeds": [embed]}, ensure_ascii=False)
+        _post_multipart(url, {"payload_json": pj}, "files[0]", fn, file_bytes, mime, timeout=25.0)
+        return True, "Terkirim ke Discord"
+    except Exception as e:
+        return False, f"Gagal kirim file Discord: {e}"
 
 
 def send_discord_message(

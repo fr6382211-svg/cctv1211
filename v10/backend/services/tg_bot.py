@@ -63,7 +63,7 @@ _BOT_COMMANDS = [
     {"command": "drive", "description": "Status Google Drive, rekaman lokal & Timelapse"},
     {"command": "timelapse", "description": "Buat & kirim video Timelapse hari ini"},
     {"command": "plat", "description": "Daftar plat nomor tersering"},
-    {"command": "laporan", "description": "Laporan keamanan + kirim file HTML PDF-ready"},
+    {"command": "laporan", "description": "Laporan keamanan PDF lengkap + grafik & bukti foto"},
     {"command": "patroli", "description": "Atur patroli malam PTZ: /patroli on|off"},
     {"command": "alarm", "description": "Mode Siaga Penuh: /alarm on|off"},
     {"command": "privasi", "description": "Mode Privasi (jeda deteksi): /privasi on|off"},
@@ -860,17 +860,23 @@ class TelegramBotService:
                 _send_txt(msg, self._drive_markup())
             return msg
 
-        if cmd == "/laporan":
-            d = report.build_report_data()
+        if cmd in ("/laporan", "/pdf"):
+            day_arg = arg_rest.strip()[:10] if arg_rest.strip() and len(arg_rest.strip()) >= 10 else ""
+            pdf_b, d, saved_p = report.render_daily_report_pdf(day=day_arg, window_hours=24, save_copy=True)
             msg = (
-                f"📋 Laporan Keamanan ({d['day']})\n"
-                f"• Total kejadian: {d['total_events']} (Mencurigakan: {d['suspicious_events']})\n"
-                f"• Kamera: {'Online' if d['camera_online'] else 'Offline'} | Perekam: {'Aktif' if d['recorder_running'] else 'Standby'}\n\n"
+                f"📋 Laporan Keamanan PDF ({d['period_label']})\n"
+                f"• Total: {d['total_events']} | Mencurigakan: {d['suspicious_events']} | Orang: {d['person_events']} | Kendaraan: {d['vehicle_events']}\n"
+                f"• Kamera: {'Online' if d['camera_online'] else 'Offline'} | Perekam: {'Aktif' if d['recorder_running'] else 'Standby'} | Disk Bebas: {d['disk_free_gb']} GB\n\n"
                 f"Ringkasan ({d['ai_provider']}):\n{d['ai_summary']}"
             )
             _send_txt(msg, self._events_markup())
-            html_b = report.render_daily_report_html(day=d["day"]).encode("utf-8")
-            _send_doc(html_b, f"laporan_keamanan_{d['day']}.html", f"📄 Laporan Siap Cetak / PDF ({d['day']})")
+            fname = f"Laporan_CCTV_{d['day']}.pdf"
+            _send_doc(pdf_b, fname, f"📄 Laporan Keamanan Lengkap PDF ({d['period_label']})")
+            if cfg.DISCORD_WEBHOOK_URL:
+                try:
+                    notifier.send_discord_document(pdf_b, fname, f"📄 Laporan Keamanan Harian ({d['day']})", msg)
+                except Exception:
+                    pass
             return msg
 
         if cmd == "/plat":
@@ -1309,7 +1315,7 @@ class TelegramBotService:
                     today = now.strftime("%Y-%m-%d")
                     if now.strftime("%H:%M") == cfg.DAILY_REPORT_TIME and last_sent_day != today:
                         last_sent_day = today
-                        self.handle_command("/ringkas")
+                        self.handle_command("/laporan")
             except Exception:
                 pass
             self._stop.wait(25.0)

@@ -253,7 +253,7 @@ def test_v11_telegram_ffmpeg_analytics_and_rbac():
         cfg.INSTANT_ALARM = old_alarm
 
     ver = api_mod.app_version()
-    assert ver["version"] == "19.4" and ver["version_code"] == 19, ver
+    assert ver["version"] == "19.5" and ver["version_code"] == 19, ver
     print("[OK] Telegram Bot 2-Arah (/foto, /status, /alarm, /plat, /help), Analitik, FFmpeg finder & RBAC 403 lulus")
 
 
@@ -408,7 +408,7 @@ def test_v12_3_telegram_app_parity_and_sync():
             send_text_fn=texts.append,
             send_doc_fn=lambda fb, fn, cap: docs.append((fb, fn)) or True,
         )
-        assert any(fn.startswith("laporan_keamanan_") and fn.endswith(".html") for _, fn in docs)
+        assert any(fn.startswith("Laporan_CCTV_") and fn.endswith(".pdf") for _, fn in docs)
 
         ans = tg_svc.tg_bot.handle_command("apakah garasi aman sekarang?", send_text_fn=texts.append)
         assert "DeepSeek" in ans and "aman" in ans

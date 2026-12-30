@@ -158,7 +158,7 @@ class Settings:
         self.PLATE_OCR_ENABLED = _b("PLATE_OCR_ENABLED", True)
         self.INSTANT_ALARM = _b("INSTANT_ALARM", False)
         self.DAILY_REPORT_ENABLED = _b("DAILY_REPORT_ENABLED", True)
-        self.DAILY_REPORT_TIME = os.getenv("DAILY_REPORT_TIME", "07:00").strip()[:5] or "07:00"
+        self.DAILY_REPORT_TIME = os.getenv("DAILY_REPORT_TIME", "06:00").strip()[:5] or "06:00"
         self.ROI = os.getenv("ROI", "0,0,1,1").strip() or "0,0,1,1"
         self.DANGER_ROI = os.getenv("DANGER_ROI", "").strip()
         self.LOITER_SECONDS = max(5.0, _f("LOITER_SECONDS", 15.0))
@@ -370,6 +370,8 @@ OPTIMAL_V19_DEFAULTS = {
     "AUTO_UPDATE_INTERVAL_SEC": "300",
     "DETECT_INTERVAL": "0.9",
     "YOLO_IMGSZ": "320",
+    "DAILY_REPORT_ENABLED": "1",
+    "DAILY_REPORT_TIME": "06:00",
     "V19_CLEAN_RESET": "1",
 }
 
