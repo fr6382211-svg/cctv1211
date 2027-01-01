@@ -354,10 +354,10 @@ def uji_telegram_lengkap():
     from v10.satpam import bot as b
     db.x("INSERT OR IGNORE INTO presets(id,name,token,home) VALUES(77,'Gerbang','t',0)")
     for ketik, tombol in {"/menu": "menu", "/foto@satpam_bot": "photo", "/dengar 20": "listen:20", "/lampu mati": "light:off", "/ptz kiri": "ptz:kiri", "/preset gerbang": "preset:77", "/motion sensitif": "motion:sensitif",
-                          "/sirine off": "siren:off", "/ai siapa datang?": "ai:siapa datang?", "/pdf": "report", "/aneh": "menu", "/": "menu"}.items():
+                          "/sirine off": "siren:off", "/ai siapa datang?": "ai:siapa datang?", "/pdf": "report", "/aneh": "", "/": "", "/siaga off": "mode:normal", "/privasi on": "mode:privasi", "/sirine auto": "set:siren_auto:on", "/patroli 30": "patrol:30", "/putar kiri": "ptz:kiri", "/kejadian bahaya": "events:penting"}.items():
         assert b.command(ketik) == tombol, (ketik, b.command(ketik))
     for c, _ in b.COMMANDS:
-        assert c == "menu" or b.command("/" + c) != "menu" or c in ("ptz",), c
+        assert b.command("/" + c), c
     cfg.update({"telegram_token": "1:uji", "telegram_chat": "42"})
     kirim, asli, b.tg = [], b.tg, lambda m, **k: kirim.append((m, k)) or {}
     try:
@@ -387,6 +387,99 @@ def uji_telegram_lengkap():
     assert masuk(data(42)) == 200 and c.get("/api/settings").status_code == 200
     auth._fails.clear()
     cfg.update({"telegram_token": "", "telegram_chat": "", "public_url": ""})
+
+
+def uji_semua_tombol_telegram():
+    """Tekan setiap tombol yang pernah dikirim bot, mulai dari menu, perintah ketikan, dan tombol sistem lama. Semuanya harus dijawab."""
+    import re
+    import urllib.error
+    from v10.satpam import app as aplikasi, bot as b, camera
+    kirim, foto, semula = [], TMP / "contoh.mp4", dict(cfg._v)
+    foto.write_bytes(b"x" * 100)
+
+    def tg(m, **k):
+        if m == "getFile":
+            return {"result": {"file_path": "a/b.jpg"}}
+        if m == "editMessageText" and k["message_id"] == 404:
+            raise OSError("pesan terlalu lama")
+        kirim.append((m, k))
+        return {}
+
+    class Rekam:
+        def __init__(self, *a, **k):
+            pass
+
+        def done(self, *a):
+            foto.write_bytes(b"x" * 100)
+            return foto
+    ganti = [(b, "tg", tg), (b, "Shot", Rekam), (camera.hub, "photo", lambda: b"jpg"), (camera.hub, "play", lambda *a: (True, "Diputar")), (camera, "to_wav", lambda *a: b"w"), (camera, "light", lambda on: (True, "Lampu")),
+             (camera.ezviz, "quiet", lambda: (True, "Senyap")), (camera.keeper, "hunt", lambda: (False, "Tidak ada")), (b.detector, "analyze", lambda: {"items": [], "photo": b"jpg"}), (b.detector.faces, "add", lambda n, r: (True, f"Wajah {n} tersimpan")),
+             (aplikasi, "sweep", lambda: ""), (aplikasi, "reboot", lambda w: "Dimulai ulang"), (aplikasi, "shutdown", lambda *a: None), (b.updater, "apply", lambda **k: "Sudah versi terbaru"), (alerts, "http", lambda *a, **k: b"raw"),
+             (b.time, "sleep", lambda s: None), *[(camera.ptz, n, f) for n, f in (("move", lambda *a: None), ("goto", lambda *a: None), ("stop", lambda: None), ("remove", lambda i: None), ("save", lambda n, h=False: {"name": n}))]]
+    asli = [(o, n, getattr(o, n)) for o, n, _ in ganti]
+    for o, n, f in ganti:
+        setattr(o, n, f)
+    cfg.update({"telegram_token": "1:uji", "telegram_chat": "42", "siren_camera": False, "siren_light": False})
+    eid = db.add_event("orang", "Orang", "waspada", ["jam rawan"])
+    db.set_event(eid, clip="uji/klip.mp4")
+    try:
+        nomor = iter(range(1, 10 ** 6))
+
+        def tekan(data, mid=7):
+            kirim.clear()
+            b.bot.handle({"callback_query": {"id": str(next(nomor)), "data": data, "from": {"first_name": "F"}, "message": {"message_id": mid, "chat": {"id": 42}}}})
+            return [k for k in kirim if k[0] != "answerCallbackQuery"]
+
+        def tulis(**isi):
+            kirim.clear()
+            b.bot.handle({"message": {"message_id": 1, "chat": {"id": 42}, "from": {"first_name": "F"}, "date": time.time(), **isi}})
+            return list(kirim)
+
+        def periksa(asal, hasil):
+            assert hasil, f"{asal} tidak dijawab"
+            kata = " ".join(str(k.get("text") or k.get("caption") or "") for _, k in hasil)
+            assert "tidak dikenal" not in kata and "Belum berhasil" not in kata, (asal, kata[:200])
+            return {t["callback_data"] for _, k in hasil for r in (k.get("reply_markup") or {}).get("inline_keyboard", []) for t in r if "callback_data" in t}
+        sumber = (pathlib.Path(b.__file__).parent)
+        antre = {"menu"} | {"cb:" + k for k in b.OLD} | {"cb:preset_77"}
+        antre |= {x for f in ("app.py", "siren.py", "updater.py", "detect.py") for x in re.findall(r'\("[^"]+", "([a-z]+(?::[a-z]+)?)"\)', (sumber / f).read_text(encoding="utf-8")) if x.split(":")[0] in ("siren", "photo", "menu", "link", "update")}
+        lama = (sumber.parent / "backend" / "services").glob("*.py")
+        for x in {x for f in lama for x in re.findall(r'"callback_data": "(cb:\w+)"', f.read_text(encoding="utf-8"))}:
+            assert x[3:] in b.OLD, f"tombol lama {x} belum punya fungsi"
+        for c, _ in b.COMMANDS:
+            antre |= periksa("/" + c, tulis(text="/" + c))
+        sudah = set()
+        while antre - sudah:
+            t = sorted(antre - sudah)[0]
+            sudah.add(t)
+            antre |= periksa(t, tekan(t))
+        assert len(sudah) > 90, len(sudah)
+        assert periksa("menu lama", tekan("settings", 404))
+        for t in ("/sirine auto", "/sirine manual", "/siaga off", "/privasi off", "/malam siaga", "/malam biasa", "/patroli 30", "/patroli off", "/update off", "/update on", "/ezviz", "/ezviz diam", "/ezviz set a@b.id rahasia id", "/preset simpan Pagar", "foto", "lampu mati", "apa kabar rumah malam ini?"):
+            periksa(t, tulis(text=t))
+        assert cfg.mode == "normal" and cfg.ezviz_account == "a@b.id"
+        assert "tidak dikenal" in str(tulis(text="/ngawur")) and "tidak dikenal" in str(tekan("ngawur:1"))
+        periksa("suara", tulis(voice={"file_id": "v"}))
+        periksa("stiker", tulis(sticker={}))
+        assert "Siapa nama" in str(tulis(photo=[{"file_id": "f"}])) and "Wajah Budi tersimpan" in str(tulis(text="Budi"))
+        assert "Wajah Ani tersimpan" in str(tulis(photo=[{"file_id": "f"}], caption="wajah Ani"))
+        tekan("savepos:")
+        assert "Posisi Gerbang Depan tersimpan" in str(tulis(text="Gerbang Depan"))
+
+        def basi(m, **k):
+            if m == "answerCallbackQuery":
+                raise urllib.error.HTTPError("u", 400, "query is too old", {}, io.BytesIO(b""))
+            return tg(m, **k)
+        b.siren.stop("uji")
+        b.tg = basi
+        assert "tidak dijalankan" in str(tekan("siren:on")) and not b.siren.active, "sirine tidak boleh menyala dari tombol yang basi"
+    finally:
+        for o, n, f in asli:
+            setattr(o, n, f)
+        b.siren.stop("uji")
+        b.siren._snooze = 0
+        db.x("DELETE FROM events WHERE id=?", eid)
+        cfg._v = semula  # semua saklar sudah ditekan
 
 
 def uji_ringkasan_ai():
