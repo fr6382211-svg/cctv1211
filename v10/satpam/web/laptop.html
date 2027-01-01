@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="id">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="kunci" content="__KUNCI__"><title>CCTV: layar laptop</title>
+<link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"></head>
+<body><div class="lap">
+<header><h1>CCTV Satpam di laptop ini</h1><p class="dim">Halaman ini cukup dipakai dengan mouse. Semua pengetikan dilakukan di HP.</p></header>
+<div id="warn"></div>
+<div class="two">
+<section class="card"><h2>Hubungkan HP</h2><p>Klik tombol di bawah, lalu arahkan kamera HP ke kode yang muncul.</p><button class="main" id="qr">Tampilkan kode untuk HP</button><div id="codes" class="qr"></div></section>
+<section class="card"><h2>Keadaan</h2><div id="stat"></div>
+<button id="auto" hidden>Nyalakan CCTV tanpa login Windows</button>
+<button id="siren" class="alarm" hidden>Matikan sirine</button>
+<button id="restart">Mulai ulang aplikasi CCTV</button><button id="reboot">Mulai ulang laptop</button></section>
+</div></div><div id="toast" role="status" aria-live="polite"></div>
+<dialog id="ask"><div class="in"><p></p><div class="row"><button class="main">Ya</button><button>Batal</button></div></div></dialog>
+<script type="module" src="/laptop.js"></script></body></html>

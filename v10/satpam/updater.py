@@ -1,0 +1,147 @@
+"""Pembaruan: versi baru diunduh ke folder terpisah, diuji dulu, lalu dipakai. Versi lama tidak ditimpa."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zipfile
+
+from . import alerts
+from .core import DATA, NO_WINDOW, OLD_DATA, cfg, log, mask
+from .store import db
+from .supervisor import UPDATE, load_state, release_root, save_state
+
+state = {"checked": 0.0, "error": "", "available": "", "message": "", "busy": False}
+_lock = threading.Lock()
+
+
+def current() -> str:
+    st = load_state()
+    if st.get("current"):
+        return st["current"]
+    if st.get("baseline"):
+        return st["baseline"]
+    try:  # versi yang dipasang oleh sistem lama
+        return json.loads((OLD_DATA / "updater_state.json").read_text(encoding="utf-8")).get("installed_sha") or ""
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def check() -> str:
+    """Tanya GitHub. Mengembalikan SHA versi baru, atau kosong bila sudah terbaru."""
+    d = json.loads(alerts.http(f"https://api.github.com/repos/{cfg.update_repo}/commits/{cfg.update_branch}", headers={"Accept": "application/vnd.github+json"}, timeout=20))
+    sha = str(d.get("sha") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise OSError("jawaban GitHub tidak dikenal")
+    state.update(checked=time.time(), error="", message=str(d["commit"]["message"]).splitlines()[0][:120])
+    have = current()
+    if not have:
+        save_state(baseline=sha)
+        have = sha
+    state["available"] = sha if sha != have else ""
+    return state["available"]
+
+
+def _unpack(raw: bytes, dest: pathlib.Path):
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        if sum(i.file_size for i in z.infolist()) > 300_000_000:
+            raise OSError("isi pembaruan terlalu besar")
+        for i in z.infolist():
+            parts = pathlib.PurePosixPath(i.filename).parts[1:]
+            if i.is_dir() or not parts or parts[0] != "v10" or ".." in parts or any(":" in p or "\\" in p for p in parts) or i.filename.endswith(".apk"):
+                continue
+            out = dest.joinpath(*parts)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(z.read(i))
+
+
+def install(sha: str) -> str:
+    """Unduh, uji, lalu jadikan versi berikutnya. Server tidak dihentikan bila ada yang gagal."""
+    dest = DATA / "releases" / sha
+    tmp = pathlib.Path(tempfile.mkdtemp(dir=DATA, prefix="unduh-"))
+    try:
+        _unpack(alerts.http(f"https://codeload.github.com/{cfg.update_repo}/zip/{sha}", timeout=180), tmp)
+        if not (tmp / "v10" / "satpam" / "app.py").is_file():
+            raise OSError("versi ini tidak berisi sistem baru")
+        with tempfile.TemporaryDirectory() as td:
+            env = {**os.environ, "SATPAM_HOME": td, "V10_DATA_DIR": td, "V10_ENV_FILE": str(pathlib.Path(td) / ".env"), "PYTHONPATH": str(tmp), "PYTHONDONTWRITEBYTECODE": "1"}
+            r = subprocess.run([sys.executable, "-m", "v10.satpam.app", "--periksa"], cwd=tmp, env=env, capture_output=True, text=True, errors="ignore", timeout=180, creationflags=NO_WINDOW)
+        if r.returncode:
+            raise OSError("versi baru tidak lolos pemeriksaan: " + (r.stderr.strip().splitlines() or ["?"])[-1][:120])
+        shutil.rmtree(dest, ignore_errors=True)
+        dest.parent.mkdir(exist_ok=True)
+        tmp.replace(dest)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if not release_root(sha):
+        raise OSError("pembaruan tidak lengkap")
+    st = load_state()
+    save_state(previous=st.get("current", ""), current=sha, announce=sha)
+    return sha
+
+
+def apply(force: bool = False) -> str:
+    """Pesan hasil untuk ditampilkan. Bila berhasil, server dimulai ulang beberapa detik kemudian."""
+    if not _lock.acquire(blocking=False):
+        return "Pembaruan sedang berjalan"
+    state["busy"] = True
+    try:
+        sha = check()
+        if not sha:
+            return "Sudah versi terbaru"
+        if sha in load_state().get("bad", []):
+            if not force:
+                return "Versi terbaru pernah gagal menyala, jadi dilewati"
+            save_state(bad=[b for b in load_state()["bad"] if b != sha])
+        install(sha)
+        db.audit("sistem", "pembaruan", sha[:7])
+        from .app import shutdown
+        threading.Timer(2, shutdown, (UPDATE,)).start()
+        return f"Versi {sha[:7]} lolos pemeriksaan dan sedang dipasang"
+    except Exception as e:
+        state["error"] = mask(e)[:200]
+        log.warning("Pembaruan gagal: %s", e)
+        return f"Pembaruan gagal: {state['error']}"
+    finally:
+        state["busy"] = False
+        _lock.release()
+
+
+def announce():
+    """Setelah menyala, kabari hasil pembaruan."""
+    st = load_state()
+    if st.get("failed"):
+        alerts.send(f"⚠️ Versi baru {st['failed'][:7]} gagal menyala. Saya kembali ke versi sebelumnya dan CCTV tetap bekerja.", level="waspada")
+        save_state(failed="", announce="")
+    elif st.get("announce") and st["announce"] == st.get("good"):
+        alerts.send(f"✅ Sistem CCTV diperbarui ke versi {st['announce'][:7]}.")
+        save_state(announce="")
+
+
+def loop(stop: threading.Event):
+    from .siren import siren
+    asked, n = "", 0
+    while not stop.wait(60):
+        n += 1
+        announce()
+        if cfg.update_mode == "mati" or n % 5 or not os.getenv("SATPAM_SUPERVISED") or siren.active:
+            continue
+        try:
+            sha = check()
+            if not sha or sha in load_state().get("bad", []):
+                continue
+            if cfg.update_mode == "otomatis":
+                apply()
+            elif sha != asked:
+                asked = sha
+                alerts.send(f"⬆️ Ada versi baru: {state['message']}", only="telegram", buttons=[[("Pasang sekarang", "update:yes")]])
+        except Exception as e:
+            state["error"] = mask(e)[:200]

@@ -1,0 +1,227 @@
+"""Titik mulai server. Dijalankan oleh pengawas (supervisor.py)."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+from . import VERSION, core
+from .core import DATA, NO_WINDOW, WINDOWS, atomic_write, cfg, log
+from .store import db, import_old
+
+BOOT = time.time()
+stop = threading.Event()
+exit_code = 0
+_threads: dict[str, threading.Thread] = {}
+
+
+def service(name: str, fn, *args):
+    """Jalankan satu bagian sistem; bila berhenti karena kesalahan, dinyalakan lagi sendiri."""
+    def runner():
+        pause = 2
+        while not stop.is_set():
+            began = time.time()
+            try:
+                fn(*args)
+            except Exception:
+                log.exception("Bagian '%s' berhenti, dinyalakan lagi", name)
+            pause = 2 if time.time() - began > 120 else min(60, pause * 2)
+            stop.wait(pause)
+    _threads[name] = threading.Thread(target=runner, daemon=True, name=name)
+    _threads[name].start()
+
+
+def shutdown(code: int = 0):
+    global exit_code
+    exit_code = code
+    stop.set()
+
+
+def reboot(who: str) -> str:
+    db.audit(who, "mulai ulang laptop")
+    if not WINDOWS:
+        return "Hanya bisa di laptop Windows"
+    subprocess.Popen(["shutdown", "/r", "/t", "8", "/c", "Dimulai ulang dari aplikasi CCTV"], creationflags=NO_WINDOW)
+    return "Laptop dimulai ulang, tunggu sekitar 3 menit"
+
+
+def autostart_ready() -> bool | None:
+    """Apakah server menyala sendiri sebelum login Windows (dibuat oleh windows/pasang.ps1)."""
+    return (DATA / "autostart.ok").is_file() if WINDOWS else None
+
+
+def status() -> dict:
+    from . import ai, alerts, backup, deps, tunnel, updater
+    from .bot import state as bot_state
+    from .camera import hub, keeper, reader
+    from .detect import detector
+    from .record import recorder
+    from .siren import siren
+    du = shutil.disk_usage(DATA)
+    info = hub.info() if hub.proc else {"video": "", "audio": False, "speaker": False, "viewers": 0}
+    problems = []
+    if not cfg.rtsp_url:
+        problems.append("Kamera belum diatur")
+    elif not reader.online() and time.time() - BOOT > 60:
+        problems.append("Kamera terputus: " + (keeper.detail or reader.error or "sedang dicari"))
+    if recorder.wanted() and not recorder.running and reader.online() and time.time() - BOOT > 90:
+        problems.append("Rekaman tidak berjalan: " + (recorder.error or "sedang dimulai"))
+    if detector.error:
+        problems.append(detector.error)
+    if info["video"] == "h265":
+        problems.append("Kamera memakai H.265, siaran langsung bisa gelap di sebagian HP. Ubah ke H.264 di aplikasi EZVIZ.")
+    if du.free / 1e9 < cfg.min_free_gb:
+        problems.append("Disk laptop hampir penuh")
+    if not alerts.channels():
+        problems.append("Belum ada tujuan notifikasi")
+    for ch, s in alerts.status().items():
+        if s["error"]:
+            problems.append(f"Notifikasi {ch} bermasalah: {s['error']}")
+    if autostart_ready() is False:
+        problems.append("Laptop belum diatur menyala sendiri sebelum login Windows")
+    return {
+        "version": VERSION, "release": (updater.current() or "")[:7], "uptime": int(time.time() - BOOT), "mode": cfg.mode, "problems": problems,
+        "camera": {"name": cfg.camera_name, "online": reader.online(), "configured": bool(cfg.rtsp_url), "state": keeper.state, "detail": keeper.detail, **info},
+        "recorder": {"running": recorder.running, "wanted": recorder.wanted(), "error": recorder.error},
+        "detector": {"ready": detector.model is not None, "error": detector.error, "fps": detector.fps, "boxes": detector.boxes, "event": bool(detector.event)},
+        "siren": siren.status(), "disk": {"free": round(du.free / 1e9, 1), "total": round(du.total / 1e9, 1)},
+        "notify": alerts.status(), "telegram_bot": bot_state, "tunnel": {"url": tunnel.link(), "error": tunnel.error if cfg.tunnel else ""},
+        "backup": {"gdrive": {**backup.state["gdrive"], "on": backup.drive_ready()}, "r2": {**backup.state["r2"], "on": backup.r2_ready()}},
+        "update": updater.state, "ai": {"on": ai.ready(), "error": ai.last_error}, "packages": deps.state, "autostart": autostart_ready(),
+    }
+
+
+def arm_clock(ev: threading.Event):
+    """Ganti mode sesuai jadwal, hanya pada saat jamnya lewat, supaya pilihan manual tidak ditimpa."""
+    was = None
+    while not ev.wait(5):
+        if not cfg.arm_schedule:
+            was = None
+            continue
+        now = core.in_window(cfg.arm_start, cfg.arm_end)
+        last = db.meta("arm_window")
+        if str(now) != last:
+            db.set_meta("arm_window", str(now))
+            if cfg.mode != "privasi" and (last or now):
+                cfg.update({"mode": "siaga" if now else "normal"})
+                from . import alerts
+                alerts.send("🛡 Mode siaga aktif sesuai jadwal." if now else "🏠 Mode siaga selesai sesuai jadwal.")
+        was = now
+
+
+def note_pids(ev: threading.Event):
+    from . import tunnel
+    from .camera import hub, reader
+    from .record import recorder
+    while True:
+        pids = [p.pid for p in (hub.proc, reader.proc, recorder.proc, tunnel.proc) if p and p.poll() is None]
+        atomic_write(DATA / "pids.json", json.dumps(pids).encode())
+        if ev.wait(15):
+            return
+
+
+def start_services():
+    from . import alerts, auth, backup, deps, report, tunnel, updater
+    from .bot import bot
+    from .camera import hub, keeper, reader
+    from .detect import detector
+    from .record import recorder
+    auth.first_admin()
+    import_old(db)
+    last_stop = db.meta("running")
+    db.set_meta("running", "ya")
+    log.info("Satpam %s menyala", VERSION)
+    for ch in ("telegram", "discord", "wa"):
+        service(f"kirim-{ch}", alerts.worker, ch, stop)
+    if last_stop == "ya":
+        alerts.send("🔌 CCTV menyala lagi setelah berhenti mendadak (listrik mati atau laptop dimulai ulang).")
+    service("penjaga", keeper.loop, stop)
+    hub.start()
+    service("gambar", reader.loop, stop)
+    service("rekam", recorder.loop, stop)
+    service("rawat", recorder.care, stop)
+    service("deteksi", detector.loop, stop)
+    service("telegram", bot.loop, stop)
+    service("cadangan", backup.loop, stop)
+    service("laporan", report.loop, stop)
+    service("tunnel", tunnel.loop, stop)
+    service("pembaruan", updater.loop, stop)
+    service("paket", deps.loop, stop)
+    service("jadwal", arm_clock, stop)
+    service("patroli", patrol_loop, stop)
+    service("pid", note_pids, stop)
+
+    def changed(keys):
+        if "rtsp_url" in keys:
+            db.set_meta("cam_mac", "")
+            threading.Thread(target=hub.restart, daemon=True).start()
+    cfg.on_change(changed)
+
+
+def patrol_loop(ev: threading.Event):
+    from . import alerts
+    from .camera import hub, ptz, reader
+    from .detect import detector
+    last = time.time()
+    while not ev.wait(10):
+        if not (cfg.patrol and cfg.mode != "privasi" and reader.online()) or time.time() - last < cfg.patrol_minutes * 60 or detector.event:
+            continue
+        last = time.time()
+        ok, msg = ptz.patrol()
+        raw = hub.photo()
+        if raw and ok:
+            p = core.TMP / f"patroli-{int(last)}.jpg"
+            p.write_bytes(raw)
+            alerts.send("🔄 Patroli selesai, keadaan saat ini.", p, "photo")
+        elif not ok:
+            log.info("Patroli dilewati: %s", msg)
+
+
+def main():
+    from . import server
+    if "--periksa" in sys.argv:  # dipakai sebelum memasang versi baru
+        from . import ai, alerts, auth, backup, bot, camera, deps, detect, record, report, siren, tunnel, updater  # noqa: F401
+        server.build()
+        status()
+        print("OK", VERSION)
+        return
+    core.setup_logging("server")
+    threading.Thread(target=_safe_start, daemon=True, name="mulai").start()
+    try:
+        server.serve(stop)
+    finally:
+        stop.set()
+        from . import tunnel
+        from .camera import hub, reader
+        from .record import recorder
+        recorder.stop()
+        for p in (reader.proc, tunnel.proc):
+            if p and p.poll() is None:
+                p.kill()
+        hub.stop()
+        db.set_meta("running", "")
+        log.info("Server berhenti")
+        logging_flush()
+        os._exit(exit_code)  # thread yang menunggu jaringan tidak boleh menahan proses
+
+
+def _safe_start():
+    try:
+        start_services()
+    except Exception:
+        log.exception("Gagal memulai")
+        shutdown(1)
+
+
+def logging_flush():
+    for h in log.handlers:
+        h.flush()
+
+
+if __name__ == "__main__":
+    from v10.satpam.app import main as run  # satu salinan modul, supaya tombol mulai ulang menyentuh server yang benar
+    run()

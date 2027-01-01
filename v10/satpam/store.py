@@ -1,0 +1,206 @@
+"""Database SQLite: kejadian, pengguna, sesi, antrean kirim, rekaman, wajah, plat, posisi kamera, dan jejak aksi."""
+from __future__ import annotations
+
+import json
+import pathlib
+import sqlite3
+import threading
+import time
+import uuid
+
+from .core import DATA, OLD_DATA, log
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS events(
+  id TEXT PRIMARY KEY, start REAL NOT NULL, end REAL, kind TEXT NOT NULL, label TEXT NOT NULL,
+  level TEXT NOT NULL DEFAULT 'normal', reasons TEXT NOT NULL DEFAULT '[]', who TEXT NOT NULL DEFAULT '',
+  plate TEXT NOT NULL DEFAULT '', photo TEXT NOT NULL DEFAULT '', clip TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '', starred INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS ev_start ON events(start DESC);
+CREATE TABLE IF NOT EXISTS recordings(
+  name TEXT PRIMARY KEY, start REAL NOT NULL, seconds REAL NOT NULL, bytes INTEGER NOT NULL, drive INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS rec_start ON recordings(start);
+CREATE TABLE IF NOT EXISTS users(
+  name TEXT PRIMARY KEY, pass TEXT NOT NULL, role TEXT NOT NULL, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions(
+  hash TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL, device TEXT NOT NULL DEFAULT '',
+  created REAL NOT NULL, seen REAL NOT NULL, expires REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS outbox(
+  id INTEGER PRIMARY KEY, channel TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL DEFAULT '',
+  file TEXT NOT NULL DEFAULT '', extra TEXT NOT NULL DEFAULT '{}', created REAL NOT NULL,
+  next REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS ob_next ON outbox(channel, next);
+CREATE TABLE IF NOT EXISTS uploads(target TEXT, path TEXT, bytes INTEGER, at REAL, PRIMARY KEY(target, path));
+CREATE TABLE IF NOT EXISTS plates(
+  plate TEXT PRIMARY KEY, owner TEXT NOT NULL DEFAULT '', known INTEGER NOT NULL DEFAULT 0,
+  seen INTEGER NOT NULL DEFAULT 1, first REAL NOT NULL, last REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS faces(id INTEGER PRIMARY KEY, name TEXT NOT NULL, vec TEXT NOT NULL, photo TEXT NOT NULL DEFAULT '', created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS presets(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, token TEXT NOT NULL, home INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at REAL NOT NULL, who TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
+"""
+
+
+class Store:
+    def __init__(self, path: pathlib.Path | None = None):
+        self.path = path or DATA / "satpam.db"
+        self._lock = threading.RLock()
+        self._con = self._open()
+
+    def _connect(self) -> sqlite3.Connection:
+        con = sqlite3.connect(self.path, timeout=15, check_same_thread=False, isolation_level=None)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA synchronous=NORMAL")
+        if con.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
+            con.close()
+            raise sqlite3.DatabaseError("quick_check gagal")
+        con.executescript(SCHEMA)
+        return con
+
+    def _open(self) -> sqlite3.Connection:
+        try:
+            return self._connect()
+        except sqlite3.OperationalError:
+            raise  # terkunci atau disk penuh: bukan rusak, jangan disingkirkan
+        except sqlite3.DatabaseError as e:
+            bad = self.path.with_name(f"satpam.rusak-{int(time.time())}.db")
+            log.error("Database rusak (%s), disimpan sebagai %s", e, bad.name)
+            for suf in ("", "-wal", "-shm"):
+                p = pathlib.Path(f"{self.path}{suf}")
+                if p.exists():
+                    p.rename(f"{bad}{suf}")
+            con = self._connect()
+            self._salvage(con, bad)
+            return con
+
+    @staticmethod
+    def _salvage(con, bad: pathlib.Path):
+        try:
+            old = sqlite3.connect(bad, timeout=5)
+        except sqlite3.Error:
+            return
+        for t in ("users", "faces", "presets", "plates", "events", "recordings", "audit", "meta"):
+            try:
+                for row in old.execute(f"SELECT * FROM {t}"):
+                    con.execute(f"INSERT OR IGNORE INTO {t} VALUES({','.join('?' * len(row))})", row)
+            except sqlite3.DatabaseError:
+                continue
+        old.close()
+
+    def q(self, sql: str, *args) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self._con.execute(sql, args).fetchall()]
+
+    def one(self, sql: str, *args) -> dict | None:
+        rows = self.q(sql, *args)
+        return rows[0] if rows else None
+
+    def x(self, sql: str, *args) -> int:
+        with self._lock:
+            cur = self._con.execute(sql, args)
+            return cur.lastrowid if sql.lstrip()[:6].upper() == "INSERT" else cur.rowcount
+
+    def meta(self, k: str, default: str = "") -> str:
+        r = self.one("SELECT v FROM meta WHERE k=?", k)
+        return r["v"] if r else default
+
+    def set_meta(self, k: str, v: str):
+        self.x("INSERT INTO meta VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", k, v)
+
+    def audit(self, who: str, action: str, detail: str = "", ip: str = ""):
+        self.x("INSERT INTO audit(at,who,action,detail,ip) VALUES(?,?,?,?,?)", time.time(), who, action, detail[:300], ip)
+
+    # --- kejadian
+    def add_event(self, kind: str, label: str, level: str = "normal", reasons: list | None = None, **kw) -> str:
+        eid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        self.x("INSERT INTO events(id,start,kind,label,level,reasons,who,plate,photo) VALUES(?,?,?,?,?,?,?,?,?)",
+               eid, kw.get("start") or time.time(), kind, label, level, json.dumps(reasons or [], ensure_ascii=False),
+               kw.get("who", ""), kw.get("plate", ""), kw.get("photo", ""))
+        return eid
+
+    def set_event(self, eid: str, **kw):
+        if "reasons" in kw:
+            kw["reasons"] = json.dumps(kw["reasons"], ensure_ascii=False)
+        allowed = {"end", "label", "level", "reasons", "who", "plate", "photo", "clip", "note", "starred"}
+        cols = [k for k in kw if k in allowed]
+        if cols:
+            self.x(f"UPDATE events SET {','.join(f'{c}=?' for c in cols)} WHERE id=?", *[kw[c] for c in cols], eid)
+
+    def event(self, eid: str) -> dict | None:
+        return self._ev(self.one("SELECT * FROM events WHERE id=?", eid))
+
+    @staticmethod
+    def _ev(r: dict | None) -> dict | None:
+        if r:
+            try:
+                r["reasons"] = json.loads(r["reasons"])
+            except ValueError:
+                r["reasons"] = []
+        return r
+
+    def events(self, limit=40, before: float = 0, kind="", level="", start: float = 0, end: float = 0) -> list[dict]:
+        cond, args = ["1"], []
+        for sql, v in (("start<?", before), ("kind=?", kind), ("start>=?", start), ("start<?", end)):
+            if v:
+                cond.append(sql)
+                args.append(v)
+        if level == "penting":
+            cond.append("level!='normal'")
+        rows = self.q(f"SELECT * FROM events WHERE {' AND '.join(cond)} ORDER BY start DESC LIMIT ?", *args, max(1, min(500, int(limit))))
+        return [self._ev(r) for r in rows]
+
+    def seen_plate(self, plate: str) -> dict:
+        now = time.time()
+        self.x("INSERT INTO plates(plate,first,last) VALUES(?,?,?) ON CONFLICT(plate) DO UPDATE SET seen=seen+1,last=excluded.last", plate, now, now)
+        return self.one("SELECT * FROM plates WHERE plate=?", plate)
+
+
+def import_old(db: Store):
+    """Salin sekali data penting dari database lama (kejadian, plat, posisi, wajah). Database lama hanya dibaca."""
+    src = OLD_DATA / "v10.db"
+    if db.meta("imported") or not src.is_file():
+        return
+    def ts(s):
+        try:
+            return time.mktime(time.strptime(str(s)[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S"))
+        except ValueError:
+            return time.time()
+    counts = {}
+    try:
+        old = sqlite3.connect(f"{src.as_uri()}?mode=ro", uri=True, timeout=10)
+        old.row_factory = sqlite3.Row
+    except sqlite3.Error as e:
+        log.warning("Data lama tidak bisa dibuka: %s", e)
+        return
+    def each(table, fn):
+        try:
+            for r in old.execute(f"SELECT * FROM {table}"):
+                fn(dict(r))
+                counts[table] = counts.get(table, 0) + 1
+        except (sqlite3.DatabaseError, KeyError) as e:
+            log.warning("Tabel lama %s dilewati: %s", table, e)
+    def old_media(p):
+        name = pathlib.PurePath(str(p or "").replace("\\", "/")).name
+        for d in ("foto", "klip"):
+            if name and (OLD_DATA / d / name).is_file():
+                return f"lama/{d}/{name}"
+        return ""
+    try:
+        reasons = lambda r: r if str(r).startswith("[") else "[]"
+        each("events", lambda r: db.x(
+            "INSERT OR IGNORE INTO events(id,start,end,kind,label,level,reasons,plate,photo,clip,note) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            f"lama-{r['uid']}", ts(r["ts"]), ts(r["ts"]), {"person": "orang", "vehicle": "kendaraan", "animal": "hewan"}.get(r["category"], "gerakan"),
+            r["label"], "waspada" if r["suspicious"] else "normal", reasons(r["reasons"]), r.get("plate_number", ""),
+            old_media(r["photo_path"]), old_media(r["clip_path"]), r.get("ai_summary", "")))
+        each("plates", lambda r: db.x("INSERT OR IGNORE INTO plates VALUES(?,?,?,?,?,?)", r["plate"], r["owner_label"], r["is_known"], r["seen_count"], ts(r["first_seen"]), ts(r["last_seen"])))
+        each("ptz_presets", lambda r: r["onvif_token"] and db.x("INSERT OR IGNORE INTO presets(name,token,home) VALUES(?,?,?)", r["name"], r["onvif_token"], r["is_home"]))
+        # Ciri wajah lama (sebelum v20) memakai rumus lain dan tidak bisa dipakai.
+        each("known_faces", lambda r: len(json.loads(r["embedding_json"])) == 128 and db.x("INSERT INTO faces(name,vec,created) VALUES(?,?,?)", r["name"], r["embedding_json"], ts(r["created_ts"])))
+    finally:
+        old.close()
+    db.set_meta("imported", json.dumps(counts))
+    log.info("Data lama disalin: %s", counts)
+
+
+db = Store()
