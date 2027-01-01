@@ -20,7 +20,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import VERSION, ai, alerts, app as application, auth, camera, report, selfset, tunnel, updater
+from . import VERSION, ai, alerts, app as application, auth, camera, cuaca, komando, report, selfset, tunnel, updater
 from .core import RECORDINGS, cfg, log, mask
 from .detect import detector
 from .record import media_path, remove_event
@@ -84,6 +84,14 @@ def admin(r: Request) -> dict:
     s = viewer(r)
     if s["role"] != "admin":
         raise HTTPException(403, "Hanya admin yang bisa melakukan ini")
+    return s
+
+
+def officer(r: Request) -> dict:
+    """Petugas: memeriksa dan menangani kejadian, tanpa mengubah pengaturan."""
+    s = viewer(r)
+    if s["role"] not in ("admin", "petugas"):
+        raise HTTPException(403, "Hanya admin dan petugas yang bisa melakukan ini")
     return s
 
 
@@ -160,7 +168,7 @@ def build() -> FastAPI:
     _common(a, 12_000_000)
     from .compat import mount, old_events
     mount(a)
-    V, A = Depends(viewer), Depends(admin)
+    V, A, O = Depends(viewer), Depends(admin), Depends(officer)
 
     def secure(r: Request) -> bool:
         return via_tunnel(r) or r.url.scheme == "https"
@@ -174,7 +182,7 @@ def build() -> FastAPI:
     @a.post("/api/login")
     async def login(r: Request):
         d = await body(r)
-        tok, who = await run_in_threadpool(auth.login, text(d, "name"), text(d, "password", 500), client_ip(r), r.headers.get("user-agent", ""))
+        tok, who = await run_in_threadpool(auth.login, text(d, "name"), text(d, "password", 500), client_ip(r), r.headers.get("user-agent", ""), text(d, "code", 10))
         return logged_in(r, tok, who)
 
     @a.post("/api/pair")
@@ -205,7 +213,7 @@ def build() -> FastAPI:
     def state(s=V):
         d = application.status()
         if s["role"] != "admin":
-            d = {k: d[k] for k in ("version", "mode", "camera", "recorder", "detector", "siren", "disk", "uptime")} | {"problems": []}
+            d = {k: d[k] for k in ("version", "mode", "camera", "recorder", "detector", "siren", "disk", "uptime", "masks", "open")} | {"problems": []}
         d["presets"] = db.q("SELECT id,name,home FROM presets ORDER BY home DESC,name")
         return d
 
@@ -217,7 +225,7 @@ def build() -> FastAPI:
         return {"mode": cfg.mode}
 
     @a.post("/api/siren")
-    async def siren_ep(r: Request, s=A):
+    async def siren_ep(r: Request, s=O):
         d = await body(r)
         if d.get("on"):
             siren.start(f"Dinyalakan dari aplikasi oleh {s['name']}", s["name"])
@@ -386,6 +394,8 @@ def build() -> FastAPI:
     @a.delete("/api/events/{eid}")
     def event_del(eid: str, s=A):
         e = db.event(eid)
+        if e and db.one("SELECT 1 FROM incidents WHERE id=? AND evidence!='{}'", eid):
+            raise HTTPException(409, "Kejadian ini dikunci sebagai bukti. Lepas kuncinya dulu di Komando.")
         if e:
             remove_event(e)
             db.audit(s["name"], "hapus kejadian", eid)
@@ -394,6 +404,8 @@ def build() -> FastAPI:
     @a.get("/api/media/{eid}/{what}")
     def media(eid: str, what: str, dl: int = 0, s=V):
         e = db.event(eid)
+        if dl and e:
+            db.audit(s["name"], "unduh " + {"photo": "foto", "clip": "klip"}.get(what, what), eid)
         p = media_path(e[what]) if e and what in ("photo", "clip") else None
         return send_file(p, p.name if p and dl else "")
 
@@ -413,7 +425,55 @@ def build() -> FastAPI:
     def recording(name: str, dl: int = 0, s=V):
         p = RECORDINGS / name
         ok = re.fullmatch(r"[\d_-]+\.mp4", name) and p.is_file()
+        if dl and ok:
+            db.audit(s["name"], "unduh rekaman", name)
         return send_file(p if ok else None, name if dl else "")
+
+    # --- pusat komando
+    @a.get("/api/command")
+    def command(days: int = 7, s=O):
+        d = komando.overview(min(366, max(1, days)))
+        return d if s["role"] == "admin" else {**d, "people": [], "city": ""}
+
+    @a.post("/api/incidents/{eid}")
+    async def incident(eid: str, r: Request, s=O):
+        d = await body(r)
+        what = text(d, "do")
+        if what == "lepas" and s["role"] != "admin":
+            raise HTTPException(403, "Hanya admin yang bisa melepas kunci bukti")
+        return await run_in_threadpool(komando.act, eid, what, s["name"], text(d, "value", 400))
+
+    @a.get("/api/incidents/{eid}")
+    def incident_get(eid: str, s=O):
+        return komando.view(komando.ensure(eid))
+
+    @a.get("/api/incidents/{eid}/evidence")
+    def evidence(eid: str, s=O):
+        ok, msg = komando.check_evidence(eid)
+        return {"ok": ok, "message": msg}
+
+    @a.post("/api/emergency")
+    async def emergency(r: Request, s=O):
+        return await run_in_threadpool(komando.emergency, s["name"], text(await body(r), "note", 200))
+
+    @a.post("/api/duty")
+    async def duty(r: Request, s=O):
+        d = await body(r)
+        if d.get("on"):
+            komando.start_duty(text(d, "who", 40) or s["name"])
+            return {"message": "Giliran jaga dimulai"}
+        note = await run_in_threadpool(komando.end_duty, text(d, "note", 300))
+        alerts.send(note)
+        return {"message": "Serah terima dikirim ke notifikasi", "text": note}
+
+    @a.post("/api/report/{period}")
+    def report_period(period: str, s=A):
+        now = time.time()
+        days = {"mingguan": 7, "bulanan": 30}.get(period)
+        if not days:
+            raise HTTPException(404, "Jenis laporan tidak ada")
+        p, _ = report.build(report._day(now - (days - 1) * 86400), now, period)
+        return send_file(p, p.name)
 
     # --- orang & plat
     @a.get("/api/people")
@@ -532,7 +592,7 @@ def build() -> FastAPI:
     # --- pengguna & perangkat
     @a.get("/api/users")
     def users(s=A):
-        return {"users": db.q("SELECT name,role FROM users ORDER BY name"),
+        return {"users": [{**u, "two": auth.two_factor(u["name"])} for u in db.q("SELECT name,role FROM users ORDER BY name")],
                 "devices": [{**d, "id": d["hash"][:16], "hash": None, "me": d["hash"] == s["hash"]} for d in db.q("SELECT hash,name,role,device,seen FROM sessions WHERE expires>? ORDER BY seen DESC", time.time())],
                 "audit": db.q("SELECT at,who,action,detail FROM audit ORDER BY id DESC LIMIT 60")}
 
@@ -549,13 +609,28 @@ def build() -> FastAPI:
         db.audit(s["name"], "hapus akun", name)
         return {"ok": True}
 
+    @a.post("/api/users/{name}/2fa")
+    async def two_factor(name: str, r: Request, s=A):
+        d = await body(r)
+        if d.get("off"):
+            auth.two_factor_off(name)
+            db.audit(s["name"], "verifikasi dua langkah dimatikan", name, client_ip(r))
+        elif d.get("code"):
+            auth.two_factor_confirm(name, text(d, "code", 10))
+            db.audit(s["name"], "verifikasi dua langkah menyala", name, client_ip(r))
+        else:
+            secret, url = auth.two_factor_begin(name)
+            return {"secret": secret, "qr": qr_svg(url)}
+        return {"ok": True}
+
     @a.delete("/api/devices/{did}")
     def device_del(did: str, s=A):
         return {"ok": bool(re.fullmatch(r"[0-9a-f]{16}", did) and db.x("DELETE FROM sessions WHERE substr(hash,1,16)=?", did))}
 
     @a.post("/api/invite")
     async def invite(r: Request, s=A):
-        role = "admin" if text(await body(r), "role") == "admin" else "penonton"
+        role = text(await body(r), "role")
+        role = role if role in ("admin", "petugas") else "penonton"
         code = auth.new_code(role)
         return {"links": [{"label": n, "url": f"{u}/#kode={code}", "qr": qr_svg(f"{u}/#kode={code}")} for n, u in base_urls()], "minutes": 10}
 

@@ -1,10 +1,12 @@
 """Masuk dan izin. Sesi acak yang bisa dicabut, kode QR sekali pakai untuk HP baru, dan pembatas tebakan password."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
 import secrets
+import struct
 import threading
 import time
 import urllib.error
@@ -47,7 +49,7 @@ def set_user(name: str, password: str, role: str):
     name = name.strip().lower()
     if not 2 <= len(name) <= 80 or any(c.isspace() for c in name):
         raise ValueError("Nama pengguna 2 sampai 80 huruf, tanpa spasi")
-    if role not in ("admin", "penonton"):
+    if role not in ("admin", "petugas", "penonton"):
         raise ValueError("Peran tidak dikenal")
     if len(password) < 8 or password.lower() in WEAK or password.lower() == name:
         raise ValueError("Password minimal 8 huruf dan tidak mudah ditebak")
@@ -67,7 +69,47 @@ def drop_user(name: str):
     if u and u["role"] == "admin" and _admins() <= 1:
         raise ValueError("Harus ada minimal satu admin")
     db.x("DELETE FROM users WHERE name=?", name)
+    two_factor_off(name)
     db.x("DELETE FROM sessions WHERE name=?", name)
+
+
+# --- kode dua langkah (TOTP, cocok dengan Google Authenticator dan sejenisnya)
+_pending: dict[str, str] = {}
+
+
+def totp(secret: str, step: int) -> str:
+    h = hmac.new(base64.b32decode(secret), struct.pack(">Q", step), hashlib.sha1).digest()
+    o = h[-1] & 15
+    return f"{(struct.unpack('>I', h[o:o + 4])[0] & 0x7FFFFFFF) % 1000000:06d}"
+
+
+def _code_step(secret: str, code: str) -> int:
+    """Nomor langkah waktu bila kodenya cocok, 0 bila tidak. Jam HP boleh meleset setengah menit."""
+    now = int(time.time() // 30)
+    return next((s for s in (now, now - 1, now + 1) if hmac.compare_digest(totp(secret, s), code.strip().replace(" ", "").encode("ascii", "ignore").decode())), 0)
+
+
+def two_factor(name: str) -> bool:
+    return bool(db.meta("totp:" + name))
+
+
+def two_factor_begin(name: str) -> tuple[str, str]:
+    if not db.one("SELECT 1 FROM users WHERE name=?", name):
+        raise ValueError("Akun tidak ada")
+    _pending[name] = s = base64.b32encode(secrets.token_bytes(20)).decode()
+    return s, f"otpauth://totp/CCTV:{name}?secret={s}&issuer=CCTV"
+
+
+def two_factor_confirm(name: str, code: str):
+    s = _pending.get(name)
+    if not s or not _code_step(s, code):
+        raise ValueError("Kode belum cocok. Pastikan jam HP otomatis, lalu coba kode terbaru.")
+    db.set_meta("totp:" + name, s)
+    _pending.pop(name, None)
+
+
+def two_factor_off(name: str):
+    db.x("DELETE FROM meta WHERE k IN (?,?)", "totp:" + name, "totp_last:" + name)
 
 
 # --- pembatas tebakan
@@ -114,7 +156,7 @@ def session(token: str) -> dict | None:
     return s
 
 
-def login(name: str, password: str, ip: str, device: str = "") -> tuple[str, dict]:
+def login(name: str, password: str, ip: str, device: str = "", code: str = "") -> tuple[str, dict]:
     wait = blocked(ip)
     if wait:
         raise PermissionError(f"Terlalu banyak percobaan. Coba lagi {max(1, wait // 60)} menit lagi.")
@@ -125,6 +167,17 @@ def login(name: str, password: str, ip: str, device: str = "") -> tuple[str, dic
     if not role:
         failed(ip)
         raise PermissionError("Nama atau password salah")
+    if two_factor(name):
+        if not code:
+            raise PermissionError("Kode 6 angka dari aplikasi autentikator dibutuhkan")
+        with _lock:
+            step = _code_step(db.meta("totp:" + name), code)
+            good = step > int(db.meta("totp_last:" + name) or 0)   # satu kode hanya berlaku sekali
+            if good:
+                db.set_meta("totp_last:" + name, str(step))
+        if not good:
+            failed(ip)
+            raise PermissionError("Kode 6 angka salah atau sudah dipakai")
     with _lock:
         _fails.pop(ip, None)
     db.audit(name, "masuk", device, ip)

@@ -8,7 +8,7 @@ import time
 import urllib.error
 import urllib.parse
 
-from . import ai, alerts, auth, backup, camera, core, report, tunnel, updater
+from . import ai, alerts, auth, backup, camera, core, cuaca, komando, report, tunnel, updater
 from .alerts import keyboard, tg
 from .core import cfg, log, mask
 from .detect import detector
@@ -30,6 +30,8 @@ def menu() -> list:
             [("🚨 Sirine", "siren:ask"), ("🔕 Matikan", "siren:off"), ("💡 Lampu", "light:on"), ("🌑 Lampu", "light:off")],
             [("👪 Keluarga", "faces"), ("🚗 Plat", "plates"), ("👁 Sensor gerak", "motion:")],
             [("📊 Status", "status"), ("📋 Laporan PDF", "report"), ("⏩ Timelapse", "flash")],
+            [("🧭 Pusat komando", "command"), ("🆘 Darurat", "sos:ask")],
+            [("🌦 Cuaca & gempa", "weather"), ("☎️ Kontak", "contacts"), ("👮 Jaga", "duty")],
             [("🔗 Buka aplikasi", "link")],
             [("⚙️ Pengaturan", "settings"), ("☁️ Cadangan", "drive"), ("❔ Bantuan", "help")],
             [("⬆️ Perbarui", "update:yes"), ("♻️ Mulai ulang", "restart:ask")]]
@@ -47,14 +49,15 @@ def status_text() -> str:
 
 
 COMMANDS = (("menu", "Semua tombol"), ("live", "Live video di dalam Telegram"), ("foto", "Foto sekarang"), ("analisa", "Siapa dan sedang apa sekarang"), ("video", "Video 6 detik"), ("dengar", "Dengar suara sekitar kamera"),
-            ("klip", "Klip kejadian terakhir"), ("kejadian", "Kejadian terbaru"), ("siaga", "Mode siaga"), ("normal", "Mode normal"), ("privasi", "Mode privasi"), ("sirine", "Nyalakan sirine"), ("stop", "Matikan sirine"),
+            ("klip", "Klip kejadian terakhir"), ("kejadian", "Kejadian terbaru"), ("siaga", "Mode siaga"), ("normal", "Mode normal"), ("privasi", "Mode privasi"), ("sirine", "Nyalakan sirine"), ("komando", "Kejadian yang belum ditangani dan kondisi sistem"), ("darurat", "Tombol darurat"), ("kinerja", "Angka kinerja 7 hari"), ("jaga", "Mulai jaga: /jaga Budi"), ("serah", "Selesai jaga dan serah terima"), ("cuaca", "Cuaca dan gempa"), ("kota", "Kota rumah: /kota Bandung"), ("kontak", "Nomor darurat"), ("mingguan", "Laporan 7 hari"), ("bulanan", "Laporan 30 hari"), ("stop", "Matikan sirine"),
             ("lampu", "Lampu kamera: /lampu atau /lampu mati"), ("ptz", "Geser kamera: /ptz kiri"), ("preset", "Posisi tersimpan"), ("sweep", "Putaran 180° sambil merekam"), ("keluarga", "Wajah yang dikenal"), ("plat", "Plat yang terlihat"),
             ("motion", "Sensor gerak: on, off, sensitif, normal"), ("pdf", "Laporan PDF hari ini"), ("timelapse", "Hari ini dalam video singkat"), ("status", "Keadaan CCTV"), ("pengaturan", "Nyalakan atau matikan fitur"), ("analitik", "Angka hari ini"), ("ringkas", "Ringkasan hari ini"), ("drive", "Keadaan cadangan"), ("cari", "Cari kamera di Wi-Fi"), ("audit", "Tindakan terakhir"), ("patroli", "Putaran otomatis: on, off, atau menit"), ("ai", "Tanya AI"), ("link", "Buka aplikasi"), ("update", "Periksa pembaruan"), ("restart", "Mulai ulang"), ("reset", "Kembalikan setelan deteksi"), ("help", "Semua perintah"))
 QUICK = {"start": "menu", "menu": "menu", "help": "help", "bantuan": "help", "foto": "photo", "cek": "photo", "klip": "clip:last", "video": "video", "live": "live", "analisa": "analyze", "profil": "analyze", "orang": "analyze",
          "kejadian": "events", "events": "events", "terakhir": "clip:last", "status": "status", "link": "link", "remote": "link", "luar": "link", "laporan": "report", "pdf": "report", "timelapse": "flash", "restart": "restart:ask",
          "sweep": "sweep", "putaran": "sweep", "keluarga": "faces", "wajah": "faces", "plat": "plates", "reset": "reset:ask", "home": "ptz:home", "stop": "siren:off", "matikan": "siren:off", "analitik": "stats", "analytics": "stats",
          "ringkas": "recap", "summary": "recap", "drive": "drive", "sync": "sync", "cari": "hunt", "audit": "audit", "bersih": "clean", "perf": "clean", "audio": "audio", "hud": "hud", "pengaturan": "settings", "setelan": "settings", "atur": "settings",
-         "normal": "mode:normal"}
+         "normal": "mode:normal", "komando": "command", "insiden": "command", "darurat": "sos:ask", "sos": "sos:ask", "kinerja": "kpi", "kpi": "kpi", "cuaca": "weather", "gempa": "weather", "kontak": "contacts",
+         "mingguan": "report:mingguan", "bulanan": "report:bulanan"}
 ON, OFF = ("on", "1", "aktif", "nyala", "hidup", "bunyi"), ("off", "0", "mati", "stop", "henti", "berhenti")
 # Tombol pada pesan dari sistem lama yang masih ada di riwayat chat.
 OLD = {"menu": "menu", "siren_on": "siren:ask", "siren_stop": "siren:off", "light_on": "light:on", "light_off": "light:off", "foto": "photo", "live": "live", "video": "video", "analisa": "analyze", "dengar": "listen:10", "klip": "clip:last",
@@ -62,8 +65,9 @@ OLD = {"menu": "menu", "siren_on": "siren:ask", "siren_stop": "siren:off", "ligh
        "analytics": "stats", "report": "report", "drive": "drive", "sync": "sync", "timelapse": "flash", "plates": "plates", "ringkas": "recap", "heal": "hunt", "ai_test": "ai:", "audit": "audit", "link": "link", "ptz": "presets", "settings": "settings",
        "toggle_alarm": "flip:siaga", "toggle_privasi": "flip:privasi", "toggle_patrol": "set:patrol", "toggle_siren_auto": "set:siren_auto", "toggle_night_action": "set:night_siaga", "cleanup": "clean"}
 SWITCHES = (("siren_auto", "Sirine otomatis"), ("siren_hold", "Sirine terus"), ("night_siaga", "Siaga di jam rawan"), ("arm_schedule", "Siaga terjadwal"), ("night_light", "Lampu otomatis"), ("patrol", "Putaran otomatis"), ("notify_motion", "Sensor gerak"),
-            ("detect_vehicle", "Deteksi kendaraan"), ("detect_animal", "Deteksi hewan"), ("detect_fall", "Deteksi jatuh"), ("daily_report", "Laporan harian"), ("ai_events", "Ringkasan AI"))
+            ("detect_vehicle", "Deteksi kendaraan"), ("detect_animal", "Deteksi hewan"), ("detect_fall", "Deteksi jatuh"), ("daily_report", "Laporan harian"), ("ai_events", "Ringkasan AI"), ("detect_fire", "Indikasi api"), ("weather_alert", "Peringatan cuaca"), ("weekly_report", "Laporan mingguan"))
 BACK = [("☰ Menu", "menu")]
+DOT = ("⚪", "🔵", "🟡", "🟠", "🔴")
 
 
 def command(text: str) -> str:
@@ -72,6 +76,12 @@ def command(text: str) -> str:
     word, arg = head.split("@")[0].lower(), arg.strip()
     low = arg.lower()
     onoff = "on" if low in ON else "off" if low in OFF else ""
+    if word == "jaga":
+        return f"duty:on:{arg}" if arg else "duty"
+    if word in ("serah", "selesaijaga"):
+        return f"duty:off:{arg}"
+    if word == "kota":
+        return f"city:{arg}"
     if word == "dengar":
         return f"listen:{arg if arg.isdigit() else 10}"
     if word in ("lampu", "light"):
@@ -202,8 +212,9 @@ class Bot:
         elif cmd == "status":
             self.say(chat, status_text(), [[("☰ Menu", "menu")]])
         elif cmd == "report":
-            self.say(chat, "Laporan hari ini sedang dibuat...")
-            pdf, text = report.build(report._day(time.time()), time.time())
+            self.say(chat, f"Laporan {arg or 'hari ini'} sedang dibuat...")
+            days = {"mingguan": 7, "bulanan": 30}.get(arg, 1)
+            pdf, text = report.build(report._day(time.time() - (days - 1) * 86400), time.time(), arg if days > 1 else "")
             tg("sendDocument", file=("document", pdf.name, pdf.read_bytes()), chat_id=chat, caption=text[:1000], reply_markup=keyboard([BACK]))
         elif cmd == "live":
             b = live_button()
@@ -337,6 +348,55 @@ class Bot:
                 cfg.update({f.key: f.default for f in core.FIELDS if f.group == "Deteksi"})
                 db.audit(who, "setelan deteksi dikembalikan")
                 self.say(chat, "Setelan deteksi sudah kembali ke bawaan.", [[("☰ Menu", "menu")]])
+        elif cmd == "command":
+            self.command_room(chat)
+        elif cmd == "inc":
+            what, _, rest = arg.partition(":")
+            eid, _, value = rest.partition(":")
+            if what == "lihat":
+                self.incident(chat, komando.view(komando.ensure(eid)))
+            elif what in ("benar", "palsu", "ambil", "selesai", "langkah", "kunci", "buka"):
+                i = komando.act(eid, what, who, value)
+                self.incident(chat, i, mid if what == "langkah" else 0)
+            else:
+                return None
+        elif cmd == "sos":
+            if arg == "yes":
+                komando.emergency(who)
+                return "🆘 Darurat dijalankan: sirine menyala dan semua tujuan notifikasi dikabari."
+            self.say(chat, "Jalankan tombol darurat? Sirine menyala dan semua tujuan notifikasi dikabari.\n\n" + komando.contacts_text(), [[("🆘 Ya, darurat", "sos:yes"), ("Batal", "menu")]])
+        elif cmd == "contacts":
+            self.say(chat, komando.contacts_text() + "\n\nTambah kontak sendiri di aplikasi: Atur > Pusat komando.", [[("🆘 Darurat", "sos:ask"), ("☰ Menu", "menu")]])
+        elif cmd == "kpi":
+            now = time.time()
+            self.say(chat, "📈 Angka kinerja 7 hari\n" + "\n".join({None: "▫️", True: "✅", False: "⚠️"}[k["ok"]] + " " + komando.kpi_line(k) for k in komando.kpi(now - 7 * 86400, now)), [[("🧭 Komando", "command"), ("📋 PDF 7 hari", "report:mingguan")], BACK])
+        elif cmd == "weather":
+            self.say(chat, cuaca.text(), [[("🔄 Perbarui", "weather:new"), ("🏙 Ganti kota", "city:")], BACK] if arg != "new" else [BACK])
+            if arg == "new":
+                cuaca.wake.set()
+        elif cmd == "city":
+            if not arg:
+                self.expect(chat, "kota")
+                return "Ketik nama kota atau kabupaten rumah, contoh: Bandung"
+            cfg.update({"city": arg[:60]})
+            try:
+                cuaca.refresh()
+            except ValueError as e:
+                return f"⚠️ {e}"
+            self.say(chat, cuaca.text(), [BACK])
+        elif cmd == "duty":
+            way, _, value = arg.partition(":")
+            if way == "on":
+                if not value:
+                    self.expect(chat, "jaga")
+                    return "Ketik nama yang berjaga, contoh: Budi"
+                d = komando.start_duty(value)
+                return f"👮 {d['who']} mulai berjaga. Ketik /serah saat selesai."
+            if way == "off":
+                self.say(chat, komando.end_duty(value) if komando.on_duty() else "Tidak ada yang sedang berjaga.", [[("👮 Mulai jaga", "duty:on:"), ("☰ Menu", "menu")]])
+            else:
+                d = komando.on_duty()
+                self.say(chat, f"👮 Yang berjaga: {d['who']}, sejak {time.strftime('%d/%m %H:%M', time.localtime(d['start']))}" if d else "👮 Belum ada yang berjaga.", [[("Ganti" if d else "Mulai jaga", "duty:on:")] + ([("Selesai & serah terima", "duty:off:")] if d else []), BACK])
         elif cmd == "link":
             from .server import base_urls
             code = auth.new_code()
@@ -357,6 +417,37 @@ class Bot:
         else:
             return None
         return ""
+
+    def command_room(self, chat):
+        now = time.time()
+        rows, d, env = komando.incidents("buka", 8), komando.on_duty(), komando.state
+        known = lambda v, yes, no: "belum diketahui" if v is None else yes if v else no
+        bad = [k for k in komando.kpi(now - 7 * 86400, now) if k["ok"] is False]
+        lines = ["🧭 Pusat komando", f"Yang berjaga: {d['who'] if d else 'belum ada'}", f"Internet {known(env['net'], 'tersambung', 'terputus')}, listrik laptop {known(env['power'], 'terhubung', 'padam')}" + (f", baterai {env['battery']}%" if env["battery"] is not None else ""),
+                 "Kejadian terbuka:" if rows else "Tidak ada kejadian yang menunggu."]
+        lines += [f"{DOT[i['urgency']]} {time.strftime('%d/%m %H:%M', time.localtime(i['opened']))} {i['event']['who'] or i['event']['label']}: {i['status_label'].lower()}" for i in rows]
+        lines += ["Di bawah sasaran: " + ", ".join(k["label"].lower() for k in bad)] if bad else []
+        self.say(chat, "\n".join(lines), [[(f"{DOT[i['urgency']]} {time.strftime('%H:%M', time.localtime(i['opened']))} {i['event']['label']}"[:40], f"inc:lihat:{i['id']}")] for i in rows] + [[("📈 Kinerja", "kpi"), ("👮 Jaga", "duty"), ("🆘 Darurat", "sos:ask")], BACK])
+
+    def incident(self, chat, i: dict, mid: int = 0):
+        """Satu berkas kejadian dengan tombol langkah berikutnya."""
+        e, eid = i["event"], i["id"]
+        text = "\n".join([f"{DOT[i['urgency']]} {i['type_label']} · {i['urgency_label']}", f"{e['who'] or e['label']}, {time.strftime('%d/%m %H:%M:%S', time.localtime(i['opened']))}", *(["Alasan: " + ", ".join(e["reasons"])] if e["reasons"] else []),
+                          f"Status: {i['status_label']}" + (f", oleh {i['officer']}" if i["officer"] else ""), *(["🔒 Bukti dikunci"] if i["locked"] else []), "", "Riwayat:", *(f"{time.strftime('%H:%M', time.localtime(t))} {w}: {n}" for t, w, n in i["log"][-5:])])
+        if i["status"] in komando.OPEN:
+            keys = [[("✅ Benar", f"inc:benar:{eid}"), ("❌ Alarm palsu", f"inc:palsu:{eid}")]] if i["status"] == "baru" else [[("🏁 Selesai", f"inc:selesai:{eid}"), ("❌ Alarm palsu", f"inc:palsu:{eid}")]]
+            keys += [[(("✅ " if s["done"] else "⬜ ") + s["text"], f"inc:langkah:{eid}:{n}")] for n, s in enumerate(i["sop"])]
+        else:
+            keys = [[("↩️ Buka lagi", f"inc:buka:{eid}")]]
+        last = [] if i["locked"] or not e["photo"] else [("🔒 Kunci bukti", f"inc:kunci:{eid}")]
+        keys += [([("🎬 Klip", f"clip:{eid}")] if e["clip"] else []) + last + [("🧭 Komando", "command")], BACK]
+        if mid:
+            try:
+                tg("editMessageText", chat_id=chat, message_id=mid, text=text[:4000], reply_markup=keyboard(keys))
+                return
+            except Exception:
+                pass
+        self.say(chat, text, keys)
 
     @staticmethod
     def ezviz(arg: str) -> str:
@@ -460,7 +551,7 @@ class Bot:
                 if what == "wajah":
                     self.face(chat, value, text)
                 else:
-                    self.reply(chat, self.act(chat, f"savepos:{text}", who))
+                    self.reply(chat, self.act(chat, {"kota": "city:", "jaga": "duty:on:"}.get(what, "savepos:") + text, who))
             elif text and len(text.split()) <= 2 and command(text) and text.split()[0].lower() not in ("ai", "orang", "normal"):
                 self.reply(chat, self.act(chat, command(text), who))  # "foto" atau "lampu mati" tanpa garis miring
             elif text:

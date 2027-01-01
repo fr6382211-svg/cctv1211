@@ -415,7 +415,7 @@ def uji_semua_tombol_telegram():
     ganti = [(b, "tg", tg), (b, "Shot", Rekam), (camera.hub, "photo", lambda: b"jpg"), (camera.hub, "play", lambda *a: (True, "Diputar")), (camera, "to_wav", lambda *a: b"w"), (camera, "light", lambda on: (True, "Lampu")),
              (camera.ezviz, "quiet", lambda: (True, "Senyap")), (camera.keeper, "hunt", lambda: (False, "Tidak ada")), (b.detector, "analyze", lambda: {"items": [], "photo": b"jpg"}), (b.detector.faces, "add", lambda n, r: (True, f"Wajah {n} tersimpan")),
              (aplikasi, "sweep", lambda: ""), (aplikasi, "reboot", lambda w: "Dimulai ulang"), (aplikasi, "shutdown", lambda *a: None), (b.updater, "apply", lambda **k: "Sudah versi terbaru"), (alerts, "http", lambda *a, **k: b"raw"),
-             (b.time, "sleep", lambda s: None), *[(camera.ptz, n, f) for n, f in (("move", lambda *a: None), ("goto", lambda *a: None), ("stop", lambda: None), ("remove", lambda i: None), ("save", lambda n, h=False: {"name": n}))]]
+             (b.cuaca, "refresh", lambda *a: None), (b.time, "sleep", lambda s: None), *[(camera.ptz, n, f) for n, f in (("move", lambda *a: None), ("goto", lambda *a: None), ("stop", lambda: None), ("remove", lambda i: None), ("save", lambda n, h=False: {"name": n}))]]
     asli = [(o, n, getattr(o, n)) for o, n, _ in ganti]
     for o, n, f in ganti:
         setattr(o, n, f)
@@ -455,7 +455,7 @@ def uji_semua_tombol_telegram():
             antre |= periksa(t, tekan(t))
         assert len(sudah) > 90, len(sudah)
         assert periksa("menu lama", tekan("settings", 404))
-        for t in ("/sirine auto", "/sirine manual", "/siaga off", "/privasi off", "/malam siaga", "/malam biasa", "/patroli 30", "/patroli off", "/update off", "/update on", "/ezviz", "/ezviz diam", "/ezviz set a@b.id rahasia id", "/preset simpan Pagar", "foto", "lampu mati", "apa kabar rumah malam ini?"):
+        for t in ("/sirine auto", "/sirine manual", "/siaga off", "/privasi off", "/malam siaga", "/malam biasa", "/patroli 30", "/patroli off", "/update off", "/update on", "/ezviz", "/ezviz diam", "/ezviz set a@b.id rahasia id", "/preset simpan Pagar", "/jaga Budi", "/serah kunci di laci", "/kota Bandung", "/mingguan", "foto", "lampu mati", "apa kabar rumah malam ini?"):
             periksa(t, tulis(text=t))
         assert cfg.mode == "normal" and cfg.ezviz_account == "a@b.id"
         assert "tidak dikenal" in str(tulis(text="/ngawur")) and "tidak dikenal" in str(tekan("ngawur:1"))
@@ -463,6 +463,10 @@ def uji_semua_tombol_telegram():
         periksa("stiker", tulis(sticker={}))
         assert "Siapa nama" in str(tulis(photo=[{"file_id": "f"}])) and "Wajah Budi tersimpan" in str(tulis(text="Budi"))
         assert "Wajah Ani tersimpan" in str(tulis(photo=[{"file_id": "f"}], caption="wajah Ani"))
+        tekan("duty:on:")
+        assert "Ani mulai berjaga" in str(tulis(text="Ani"))
+        b.komando.end_duty()
+        periksa("laporan", tekan(f"inc:lihat:{eid}"))
         tekan("savepos:")
         assert "Posisi Gerbang Depan tersimpan" in str(tulis(text="Gerbang Depan"))
 
@@ -531,6 +535,226 @@ def uji_laporan_lengkap():
     assert db.events(1, kind="orang")[0]["profile"]["top"] == "merah"
     for x in (a, b_):
         db.x("DELETE FROM events WHERE id=?", x)
+
+
+def uji_komando_kejadian():
+    """Dari peringatan sampai selesai: berkas, pengingat, bukti, tombol darurat, dan angka kinerja."""
+    from v10.satpam import camera, komando as k
+    from v10.satpam.core import MEDIA
+    kirim, asli = [], (alerts.send, camera.hub.photo, camera.hub.play)
+    alerts.send = lambda *a, **b: kirim.append(a[0])
+    camera.hub.photo, camera.hub.play = lambda: b"jpg", lambda *a: (True, "Diputar")
+    now = time.time()
+    buat = lambda label, level, why, kind="orang", lalu=0: db.add_event(kind, label, level, why, start=now - lalu)
+    db.x("DELETE FROM incidents")
+    db.x("DELETE FROM events")
+    db.set_meta("komando_sejak", str(now - 80000))
+    cfg.update({"escalate_minutes": 5, "contacts": "Pak RT 0812-3456-789, Satpam: 08129"})
+    ids = []
+    try:
+        a = buat("Orang", "bahaya", ["saat siaga"], lalu=400)
+        biasa = buat("Orang", "normal", [])
+        putus = buat("Internet terputus", "waspada", [], "sistem", 500)
+        pulih = buat("Internet tersambung lagi", "normal", [], "sistem", 100)
+        ids += [a, biasa, putus, pulih]
+        k.sync(now)
+        buka = k.incidents()
+        assert [i["id"] for i in buka if i["id"] in ids] == [a] and buka[0]["urgency"] == 4 and buka[0]["type"] == "kriminal", buka
+        assert k.ensure(putus)["status"] == "pulih"
+        assert sum("Belum diperiksa" in t for t in kirim) == 1, kirim
+        k.sync(now + 5)
+        assert sum("Belum diperiksa" in t for t in kirim) == 1, "pengingat kedua menunggu lebih lama"
+        k.sync(now + 700)
+        k.sync(now + 5000)
+        assert sum("Belum diperiksa" in t for t in kirim) == 2, "paling banyak dua kali"
+        i = k.act(a, "benar", "Budi")
+        assert i["status"] == "ditangani" and i["officer"] == "Budi" and i["verified"]
+        assert k.act(a, "langkah", "Budi", "1")["sop"][1]["done"]
+        try:
+            k.act(a, "kunci", "Budi")
+            raise AssertionError("tanpa foto tidak bisa dikunci")
+        except ValueError:
+            pass
+        (MEDIA / "uji").mkdir(exist_ok=True)
+        (MEDIA / "uji" / "b.jpg").write_bytes(b"asli")
+        db.set_event(a, photo="uji/b.jpg")
+        assert k.act(a, "kunci", "Budi")["locked"] and k.check_evidence(a)[0]
+        login(app)
+        assert app.delete(f"/api/events/{a}", headers=H).status_code == 409 and db.event(a)
+        (MEDIA / "uji" / "b.jpg").write_bytes(b"diubah")
+        assert not k.check_evidence(a)[0]
+        k.act(a, "selesai", "Budi", "Tamu salah alamat")
+        assert a not in [x["id"] for x in k.incidents()]
+        b_ = buat("Orang", "waspada", ["jam rawan"], lalu=60)
+        ids.append(b_)
+        k.sync(now)
+        k.act(b_, "palsu", "Budi")
+        v = {x["key"]: x for x in k.kpi(now - 3600, now + 60)}
+        assert v["false"]["value"] == 50 and v["checked"]["value"] == 100 and v["false"]["ok"] is False, v
+        k.start_duty("Budi")
+        d = k.emergency("Budi")
+        ids.append(d["id"])
+        assert d["urgency"] == 4 and d["event"]["photo"] and any("DARURAT" in t and "0812" in t for t in kirim)
+        teks = k.end_duty("kunci di laci")
+        assert "Tombol darurat" in teks and "kunci di laci" in teks and not k.on_duty()
+    finally:
+        from v10.satpam.siren import siren
+        siren.stop("uji")
+        siren._snooze = 0
+        time.sleep(.2)
+        alerts.send, camera.hub.photo, camera.hub.play = asli
+        for x in ids:
+            db.x("DELETE FROM events WHERE id=?", x)
+        db.x("DELETE FROM incidents")
+
+
+def uji_peran_petugas():
+    login(app)
+    assert app.post("/api/users", json={"name": "satpam1", "password": "rahasia-satpam", "role": "petugas"}, headers=H).status_code == 200
+    c, v = (TestClient(server.build(), base_url="http://127.0.0.1:18000") for _ in range(2))
+    assert login(c, "satpam1", "rahasia-satpam").status_code == 200 and login(v, "ibu", "rahasia-ibu").status_code == 200
+    eid = db.add_event("orang", "Orang", "waspada", ["jam rawan"])
+    assert c.get("/api/command").status_code == 200 and v.get("/api/command").status_code == 403
+    assert c.post(f"/api/incidents/{eid}", json={"do": "benar"}, headers=H).json()["officer"] == "satpam1"
+    assert c.post(f"/api/incidents/{eid}", json={"do": "lepas"}, headers=H).status_code == 403
+    assert c.get("/api/settings").status_code == 403 and c.post("/api/mode", json={"mode": "privasi"}, headers=H).status_code == 403
+    assert v.post(f"/api/incidents/{eid}", json={"do": "palsu"}, headers=H).status_code == 403
+    db.x("DELETE FROM events WHERE id=?", eid)
+    db.x("DELETE FROM incidents")
+
+
+def uji_dua_langkah():
+    assert auth.totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 59 // 30) == "287082", "contoh resmi RFC 6238"
+    login(app)
+    s = app.post("/api/users/ibu/2fa", json={}, headers=H).json()["secret"]
+    assert app.post("/api/users/ibu/2fa", json={"code": "000"}, headers=H).status_code == 400 and not auth.two_factor("ibu")
+    kode = auth.totp(s, int(time.time() // 30))
+    assert app.post("/api/users/ibu/2fa", json={"code": kode}, headers=H).status_code == 200
+    c = TestClient(server.build(), base_url="http://127.0.0.1:18000")
+    masuk = lambda k: c.post("/api/login", json={"name": "ibu", "password": "rahasia-ibu", "code": k}, headers=H)
+    assert "Kode 6 angka" in masuk("").json()["detail"]
+    kode = auth.totp(s, int(time.time() // 30))
+    assert masuk(kode).status_code == 200 and masuk(kode).status_code == 401, "satu kode sekali pakai"
+    auth.two_factor_off("ibu")
+    assert masuk("").status_code == 200
+    auth._fails.clear()
+
+
+def uji_listrik_internet():
+    from v10.satpam import komando as k
+    kirim, asli = [], alerts.send
+    alerts.send = lambda *a, **b: kirim.append(a[0])
+    db.x("DELETE FROM health")
+    try:
+        w, t = k.Watch(), time.time() - 600
+        w.last = t
+        for n in range(40):
+            putus, padam = 10 <= n < 20, 12 <= n < 24
+            w.tick(t + n * 15, True, True, n % 2 == 0, True, not putus, not padam, 15 if n > 18 else 90)
+        assert sum("Internet rumah tersambung lagi" in x for x in kirim) == 1 and sum("Listrik padam" in x for x in kirim) == 1, kirim
+        assert sum("Baterai laptop CCTV tinggal" in x for x in kirim) == 1 and sum("Listrik menyala lagi" in x for x in kirim) == 1
+        a = k.availability(t, t + 600)
+        assert a["cam"] == 100 and 45 < a["rec"] < 55 and 70 < a["net"] < 80, a
+    finally:
+        alerts.send = asli
+        db.x("DELETE FROM health")
+        db.x("DELETE FROM events WHERE kind='sistem'")
+
+
+def uji_arah_parkir_hitung():
+    db.x("DELETE FROM counts")
+    motor = lambda x: [("kendaraan", "Motor", (x, .5, x + .1, .7))]
+    cfg.update({"zones": [{"type": "searah", "points": [[.5, 1], [.5, 0]]}], "detect_odd": False})
+    assert _ada(_adegan(lambda t: motor(.8 - t * .1), 6), "salah arah") and not _ada(_adegan(lambda t: motor(.1 + t * .1), 6), "salah arah")
+    assert {r["what"]: r["n"] for r in db.q("SELECT what,n FROM counts")} == {"Motor": 2}
+    cfg.update({"zones": [{"type": "parkir", "points": [[.4, .4], [.9, .4], [.9, .9], [.4, .9]]}], "park_seconds": 20})
+    datang = lambda t: motor(min(.55, .1 + t * .1))
+    assert not _ada(_adegan(datang, 15), "parkir di area terlarang") and _ada(_adegan(datang, 40), "parkir di area terlarang")
+    assert sum("parkir di area terlarang" in r for _, _, r in _adegan(datang, 200)) == 1, "dilaporkan sekali"
+    cfg.update({"zones": [], "detect_odd": True})
+
+
+def uji_indikasi_api():
+    import numpy as np
+    from v10.satpam import detect
+    rng = np.random.default_rng(1)
+
+    def putar(gambar):
+        d, hasil = detect.Detector(), []
+        d._open = lambda kind, *a: hasil.append(kind)
+        for i in range(40):
+            d._fire(gambar(i), 6e9 + i / 2)
+        return hasil
+    dasar = np.full((180, 320, 3), 60, np.uint8)
+
+    def api(i):
+        f = dasar.copy()
+        for x in range(140, 180):
+            f[120 - int(rng.integers(10, 50)):120, x] = (60, 160, 250)
+        return f
+
+    def lampu(i):
+        f = dasar.copy()
+        f[80:110, 140:180] = (60, 160, 250)
+        return f
+
+    def lewat(i):
+        f = dasar.copy()
+        f[80:110, 5 + i * 6:45 + i * 6] = (60, 160, 250)
+        return f
+    assert putar(api) == ["api"] and not putar(lampu) and not putar(lewat) and not putar(lambda i: np.repeat(api(i)[..., :1], 3, 2))
+
+
+def uji_cuaca_gempa():
+    from v10.satpam import cuaca as c
+    kirim, asli, now = [], (alerts.send, alerts.http), time.time()
+    iso = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(now - 300))
+    gempa = {"DateTime": iso, "Magnitude": "5.6", "Kedalaman": "10 km", "Wilayah": "Dekat Cianjur", "Potensi": "Tidak berpotensi tsunami", "Coordinates": "-6.86,107.01"}
+    lain = {"DateTime": iso.replace("+00:00", "Z"), "Magnitude": "4.0", "point": {"coordinates": "140.1,-2.5"}, "Wilayah": "Papua"}
+    assert c.parse_quakes({"Infogempa": {"gempa": gempa}})[0]["lat"] == -6.86 and c.parse_quakes({"gempa": [lain]})[0]["lon"] == 140.1
+    tulis = time.strftime("%Y-%m-%dT%H:%M:%S+07:00", time.gmtime(now - 300 + 7 * 3600))
+    assert c.parse_quakes({**gempa, "DateTime": tulis})[0]["at"] == int(now - 300)
+
+    def http(url, *a, **k):
+        if "geocoding" in url:
+            return json.dumps({"results": [{"latitude": -6.92, "longitude": 107.6, "name": "Bandung", "admin1": "Jawa Barat"}]}).encode()
+        if "open-meteo" in url:
+            return json.dumps({"current": {"temperature_2m": 24, "precipitation": 1, "weather_code": 63, "wind_gusts_10m": 20}, "daily": {"precipitation_sum": [72], "precipitation_probability_max": [90], "wind_gusts_10m_max": [30], "weather_code": [65]}}).encode()
+        if "www.bmkg" in url:
+            raise OSError("alamat baru mati, pakai cadangan")
+        return json.dumps({"Infogempa": {"gempa": [gempa, lain] if "dirasakan" in url else gempa}}).encode()
+    alerts.send, alerts.http = (lambda *a, **b: kirim.append(a[0])), http
+    try:
+        cfg.update({"city": "Bandung"})
+        db.set_meta("cuaca_kabar", "")
+        db.set_meta("gempa_kabar", "0")
+        c.refresh()
+        c.refresh()
+        assert len(kirim) == 2 and "72 mm" in kirim[0] and "M5.6" in kirim[1] and "BMKG" in kirim[1], kirim
+        assert 60 < c.state["quakes"][0]["km"] < 70 and "Bandung" in c.text()
+    finally:
+        alerts.send, alerts.http = asli
+        cfg.update({"city": ""})
+        db.x("DELETE FROM events WHERE kind='sistem'")
+
+
+def uji_area_privasi():
+    import numpy as np
+    from v10.satpam.core import blur_filter, blur_zones
+    f = np.full((100, 200, 3), 200, np.uint8)
+    assert blur_zones(f) is f and blur_filter() == ""
+    cfg.update({"zones": [{"type": "samar", "points": [[0, 0], [.5, 0], [.5, .5], [0, .5]]}]})
+    g = blur_zones(f)
+    assert g[10, 10, 0] == 40 and g[90, 190, 0] == 200 and f[10, 10, 0] == 200 and "drawbox" in blur_filter()
+    cfg.update({"zones": []})
+
+
+def uji_laporan_berkala():
+    from v10.satpam import report
+    t = lambda *a: time.mktime((*a, 0, 0, 0, 0, 0, -1))
+    assert report.months_back(t(2027, 1, 1)) == t(2026, 12, 1) and report.months_back(t(2027, 3, 1)) == t(2027, 2, 1)
+    pdf, teks = report.build(report._day(time.time() - 6 * 86400), time.time(), "mingguan")
+    assert "mingguan" in pdf.name and "mingguan" in teks and pdf.stat().st_size > 20_000
 
 
 def uji_satu_pengawas():
