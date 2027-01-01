@@ -19,8 +19,8 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import VERSION, ai, alerts, app as application, auth, camera, report, tunnel, updater
-from .core import HOME, NO_WINDOW, RECORDINGS, WINDOWS, cfg, log, mask
+from . import VERSION, ai, alerts, app as application, auth, camera, report, selfset, tunnel, updater
+from .core import RECORDINGS, cfg, log, mask
 from .detect import detector
 from .record import media_path, remove_event
 from .siren import siren
@@ -443,6 +443,11 @@ def build() -> FastAPI:
     def update(s=A):
         return {"message": updater.apply(force=True)}
 
+    @a.post("/api/autostart")
+    def autostart(s=A):
+        db.audit(s["name"], "minta menyala sebelum login")
+        return {"message": selfset.run_setup()}
+
     @a.post("/api/restart")
     async def restart(r: Request, s=A):
         if (await body(r)).get("what") == "laptop":
@@ -551,28 +556,13 @@ def build_console() -> FastAPI:
             siren.stop("laptop")
             return {"message": "Sirine dimatikan"}
         if what == "autostart":
-            return {"message": run_setup()}
+            return {"message": selfset.run_setup()}
         raise HTTPException(404)
 
     @c.get("/{name}")
     def files(name: str):
         return page(name if name in ("laptop.js", "style.css", "icon.svg") else "-")
     return c
-
-
-def run_setup() -> str:
-    """Buka pemasang dengan izin administrator. Windows menampilkan tombol Ya yang cukup diklik."""
-    import subprocess
-    from .siren import session_zero
-    if not WINDOWS:
-        return "Hanya untuk laptop Windows"
-    if session_zero():
-        return "Sudah aktif: server ini menyala sebelum login"
-    ps = HOME / "v10" / "satpam" / "windows" / "pasang.ps1"
-    who = os.getenv("USERDOMAIN", ".") + "\\" + os.getenv("USERNAME", "")
-    inner = f'-NoProfile -ExecutionPolicy Bypass -File "{ps}" "{who}"'
-    subprocess.Popen(["powershell", "-NoProfile", "-Command", f"Start-Process powershell -Verb RunAs -ArgumentList '{inner.replace(chr(39), chr(39) * 2)}'"], creationflags=NO_WINDOW)
-    return "Klik Ya pada jendela Windows yang muncul"
 
 
 def serve(stop: threading.Event):

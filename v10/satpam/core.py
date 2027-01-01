@@ -250,7 +250,7 @@ FIELDS: tuple[Field, ...] = (
     F("public_url", "text", "", "Akses luar rumah", "Alamat tetap", "Contoh: https://cctv.contoh.id", "PUBLIC_TUNNEL_URL"),
     F("supabase_url", "text", "", "Akses luar rumah", "Supabase URL (login lama)", "", "SUPABASE_URL"),
     F("supabase_key", "text", "", "Akses luar rumah", "Supabase publishable key", "", "SUPABASE_PUBLISHABLE_KEY"),
-    F("admin_emails", "text", "", "Akses luar rumah", "Email admin Supabase", "", "ADMIN_EMAIL"),
+    F("admin_emails", "text", "cctv@fathur.id", "Akses luar rumah", "Email admin Supabase", "", "ADMIN_EMAIL"),
     F("viewer_emails", "text", "", "Akses luar rumah", "Email penonton Supabase", "Email lain ditolak.", "VIEWER_EMAILS"),
 
     F("ai_keys", "secret", "", "Asisten AI", "API key (pisahkan dengan koma)"),
