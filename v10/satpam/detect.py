@@ -16,7 +16,7 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-from . import alerts, camera
+from . import ai, alerts, camera, profile
 from .camera import ptz, reader
 from .core import DATA, HOME, MEDIA, NO_WINDOW, atomic_write, cfg, in_window, log
 from .record import recorder
@@ -26,7 +26,8 @@ from .store import db
 os.environ.setdefault("YOLO_AUTOINSTALL", "false")  # paket hanya dipasang oleh deps.py
 COCO = {0: ("orang", "Orang"), 1: ("kendaraan", "Sepeda"), 2: ("kendaraan", "Mobil"), 3: ("kendaraan", "Motor"), 5: ("kendaraan", "Bus"),
         7: ("kendaraan", "Truk"), 14: ("hewan", "Burung"), 15: ("hewan", "Kucing"), 16: ("hewan", "Anjing"),
-        24: ("barang", "Ransel"), 26: ("barang", "Tas"), 28: ("barang", "Koper")}
+        24: ("barang", "Ransel"), 26: ("barang", "Tas"), 28: ("barang", "Koper"),
+        34: ("benda", "Tongkat"), 43: ("benda", "Pisau"), 76: ("benda", "Gunting"), 25: ("benda", "Payung"), 67: ("benda", "HP")}
 LEVELS = ("normal", "waspada", "bahaya")
 GAP = 12  # detik tanpa kemunculan sebelum kejadian ditutup
 
@@ -89,6 +90,13 @@ class Track:
         self.far = 0.0            # jarak sekarang dari tempat pertama, dalam ukuran benda
         self.parked = self.stood = self.fell = self.ran = self.told = False
         self.down = self.near = self.posed = 0.0
+        self.pose, self.pose_since = "", 0.0
+        self.path = [(now, self.home[0], box[3])]    # satu titik per detik, paling lama semenit
+        self.grow, self.tall0 = 1.0, box[3] - box[1]
+        self.beside, self.beside_what, self.beside_at = 0.0, "", 0.0   # lama berada di dekat kendaraan parkir
+        self.items: dict[str, int] = {}
+        self.looked, self.tops, self.bottoms, self.colors = 0.0, [], [], []
+        self.profile: dict = {}
         self.gone = 0
         self.crossed: dict[int, float] = {}
         self.hits, self.moved, self.who, self.stranger, self.plate, self.tries = 1, 0.0, "", 0, "", 0
@@ -102,6 +110,9 @@ class Track:
         self.far = math.dist(c, self.home) / size
         self.moved = max(self.moved, self.far)
         self.trail = [p for p in self.trail if now - p[0] < 2] + [(now, c[0], box[3])]
+        if now - self.path[-1][0] >= 1:
+            self.path = [p for p in self.path if now - p[0] < 60] + [(now, c[0], box[3])]
+            self.grow = (box[3] - box[1]) / max(.02, self.tall0)
 
 
 class Tracker:
@@ -264,15 +275,35 @@ class Detector:
         self._ocr = None
         self._ocr_retry = 0.0
         self._beat = time.time()
+        self._moves: list[dict] = []        # bagian gambar yang sedang bergerak
+        self._want = 0.0                    # ada yang minta analisa sekarang
+        self._seen_at = 0.0
+        self._lamp = False
+        self._story_at = 0.0
+        self._gray = False
 
     @property
     def boxes(self) -> list[dict]:
-        return self._boxes
+        """Benda yang dikenali, ditambah gerakan yang belum dikenali."""
+        mid = lambda b: ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
+        def known(m):
+            x, y = mid(m)
+            for o in self._boxes:
+                b = o["box"]
+                if b[0] - .03 < x < b[2] + .03 and b[1] - .03 < y < b[3] + .03:
+                    return True
+            return False
+        return self._boxes + [m for m in self._moves if not known(m["box"])]
 
     @boxes.setter
     def boxes(self, v: list[dict]):
         if v or self._boxes:
             self._boxes = v
+            self.box_seq += 1
+
+    def _show_moves(self, v: list[dict]):
+        if v or self._moves:
+            self._moves = v
             self.box_seq += 1
 
     # --- model
@@ -352,7 +383,7 @@ class Detector:
                 log.warning("Model %s belum bisa dipakai: %s", name, str(e)[:200])
 
     def _wanted(self) -> list[int]:
-        on = {"orang": cfg.detect_person, "kendaraan": cfg.detect_vehicle, "hewan": cfg.detect_animal, "barang": cfg.detect_bag}
+        on = {"orang": cfg.detect_person, "kendaraan": cfg.detect_vehicle, "hewan": cfg.detect_animal, "barang": cfg.detect_bag, "benda": cfg.detect_item}
         return [i for i, (k, _) in COCO.items() if on[k]]
 
     def predict(self, frame) -> list[tuple]:
@@ -368,7 +399,7 @@ class Detector:
                 continue
             x1, y1, x2, y2 = (float(v) for v in b.xyxy[0])
             box = (x1 / w, y1 / h, x2 / w, y2 / h)
-            if zone_hit((box[0] + box[2]) / 2, box[3], "abaikan"):
+            if zone_hit((box[0] + box[2]) / 2, box[3], "abaikan") or (COCO[c][1] in profile.WEAPONS and float(b.conf[0]) < 0.55):
                 continue
             out.append((*COCO[c], box, float(b.conf[0])))
         return out
@@ -389,10 +420,21 @@ class Detector:
                 cv2.fillPoly(diff, [np.array([[x * 320, y * 180] for x, y in z["points"]], np.int32)], 0)
         diff = cv2.morphologyEx(diff, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
         pct = cv2.countNonZero(diff) / 576
+        self._regions = [] if pct > 60 or self._warm <= 8 else self._areas(diff)
         if pct > 60:
             self._bg = None
             return 0.0
         return pct if self._warm > 8 else 0.0
+
+    @staticmethod
+    def _areas(diff) -> list[dict]:
+        """Kotak di sekitar bagian yang bergerak, paling banyak empat yang terbesar."""
+        import cv2
+        import numpy as np
+        found = cv2.findContours(cv2.dilate(diff, np.ones((9, 9), np.uint8)), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[-2]
+        rects = sorted((cv2.boundingRect(c) for c in found), key=lambda r: -r[2] * r[3])[:4]
+        return [{"id": -i - 1, "label": "Gerakan", "kind": "gerakan", "box": [round(x / 320, 4), round(y / 180, 4), round((x + w) / 320, 4), round((y + h) / 180, 4)], "conf": 1}
+                for i, (x, y, w, h) in enumerate(rects) if w * h > 60]
 
     # --- lingkaran utama
     def loop(self, stop: threading.Event):
@@ -417,10 +459,12 @@ class Detector:
     def step(self, frame, now: float):
         if cfg.mode == "privasi":
             self._bg, self.boxes, self.tracker = None, [], Tracker()
+            self._show_moves([])
             self._close_if_done(force=True)
             return
         if ptz.moving:
             self._bg, self.boxes, self._motion_since = None, [], 0.0
+            self._show_moves([])
             self._sharp = self._dim_since = 0.0
             self.tracker = Tracker()  # setelah kamera bergeser, posisi lama tidak berlaku
             self._close_if_done()
@@ -428,30 +472,36 @@ class Detector:
         self._tamper(frame, now)
         pct = self.motion(frame)
         moving = pct >= cfg.motion_area
+        self._show_moves(self._regions if moving and cfg.notify_motion else [])
         if moving:
             if now - self._motion_last > 1.5:
                 self._motion_since = now
             self._motion_last = now
         busy = now - self._motion_last < 3 or self.event
-        if self.model and now >= self._next_ai and (busy or now >= self._next_ai + 8):
+        if self.model and now >= self._next_ai and (busy or self._want or now >= self._next_ai + 8):
             t = time.time()
+            self._want = 0.0
             dets = self.predict(frame)
             self._slow = 0.8 * self._slow + 0.2 * (time.time() - t)
             self._next_ai = now + max(0.12, self._slow * 2)  # laptop lama: sisakan waktu untuk pekerjaan lain
-            self._tracks(frame, self.tracker.update(dets, now), now)
+            self._gray = profile.colorless(frame)
+            self._tracks(frame, self.tracker.update([d for d in dets if d[0] != "benda"], now), now, [d for d in dets if d[0] == "benda"])
+            self._seen_at = now
         elif now - self._next_ai > 2:
             self.boxes = []
-        if moving and cfg.notify_motion and not self.event and now - self._motion_since > (2.5 if self.model else 1.2) and now - self.last_person > GAP:
+        if moving and cfg.notify_motion and not self.event and now - self._motion_since > (1.0 if self.model else 0.4) and now - self.last_person > GAP:
             if not any(now - t.last < 5 for t in self.tracker.tracks if t.kind != "kendaraan" or t.moved > 0.3):
-                self._open("gerakan", "Gerakan", "normal", [], frame, now)
+                self._open("gerakan", "Gerakan", "normal", [], frame, now)  # kotak gerakannya ikut digambar di foto
         if self.event and self.event["kind"] == "gerakan" and moving:
             self.event["seen"] = now
         self._close_if_done()
 
-    def _tracks(self, frame, seen: list[Track], now: float):
+    def _tracks(self, frame, seen: list[Track], now: float, things: list[tuple] = ()):
         boxes = []
         people = [t for t in seen if t.kind == "orang"]
         crowd = len(people) if cfg.crowd and len(people) >= cfg.crowd else 0
+        for t in people:
+            self._carry(t, seen, things)
         for t in seen:
             if t.kind == "barang":
                 self._bag(t, frame, now)
@@ -471,6 +521,9 @@ class Detector:
                 self.last_person = now
                 self._pose(t, frame, now)
             level, reasons = self._judge(t, now, crowd)
+            self._study(t, frame, level, reasons, now)
+            boxes[-1]["info"] = profile.describe({k: t.profile.get(k) for k in ("activity", "top", "color")})
+            boxes[-1]["score"] = t.profile.get("score")
             if self.event and (self.event["kind"] != "gerakan" or self.event["kind"] == t.kind):
                 self._extend(t, level, reasons, frame, now)
             else:
@@ -479,31 +532,108 @@ class Detector:
                 else:
                     self._open(t.kind, t.label, level, reasons, frame, now, t)
             self._identify(t, frame)
-            if t.kind == "orang" and cfg.mode == "siaga" and cfg.siren_auto and not t.who and t.hits >= 3:
+            if t.kind == "orang" and self.armed() and cfg.siren_auto and not t.who and t.hits >= 3:
                 siren.start("Orang terdeteksi saat siaga", auto=True)
         self.boxes = boxes
 
+    @staticmethod
+    def armed() -> bool:
+        return cfg.mode == "siaga" or bool(cfg.night_siaga and in_window(cfg.night_start, cfg.night_end))
+
+    @staticmethod
+    def _carry(t: Track, seen: list[Track], things):
+        """Catat barang yang menempel pada orang. Benda tajam baru dipercaya setelah tiga kali terlihat."""
+        x1, y1, x2, y2 = t.box
+        m = (y2 - y1) * .12
+        for name, b in [(d[1], d[2]) for d in things] + [(o.label, o.box) for o in seen if o.kind == "barang"]:
+            if x1 - m < (b[0] + b[2]) / 2 < x2 + m and y1 - m < (b[1] + b[3]) / 2 < y2 + m:
+                t.items[name] = t.items.get(name, 0) + 1
+
+    def _beside(self, t: Track, now: float) -> str:
+        """Kendaraan parkir yang sedang didekati orang ini, dan sejak kapan."""
+        foot, mid = t.box[3], (t.box[0] + t.box[2]) / 2
+        for v in self.tracker.tracks:
+            if v.kind == "kendaraan" and v.parked and v.box[0] - .04 < mid < v.box[2] + .04 and v.box[1] < foot < v.box[3] + .12:
+                t.beside_at, t.beside_what = now, v.label.lower()
+                t.beside = t.beside or now
+                return t.beside_what
+        if now - t.beside_at > 3:
+            t.beside, t.beside_what = 0.0, ""
+        return t.beside_what
+
+    def _study(self, t: Track, frame, level: str, reasons: list[str], now: float):
+        """Perbarui profil sekali sedetik."""
+        if t.profile and now - t.looked < 1 and t.profile["level"] == level:
+            return
+        t.looked = now
+        often = lambda v: max(set(v), key=v.count) if v else ""
+        if t.kind == "orang":
+            if not self._gray and t.box[3] - t.box[1] > .12 and len(t.tops) < 15 and not t.fell:
+                a, b = profile.clothes(frame, t.box)
+                t.tops += [a] if a else []
+                t.bottoms += [b] if b else []
+            t.profile = {"activity": profile.activity(t, profile.turns(t.path) >= 2, t.beside_what, now - t.first), "top": often(t.tops), "bottom": often(t.bottoms),
+                         "items": [n for n, c in t.items.items() if c >= 3], "score": profile.score(LEVELS.index(level), reasons, bool(t.who))}
+        else:
+            if t.kind == "kendaraan" and not self._gray and len(t.colors) < 15:
+                c = profile.main_color(profile.crop(frame, t.box, .25, .75))
+                t.colors += [c] if c else []
+            t.profile = {"color": often(t.colors), "score": profile.score(LEVELS.index(level), reasons, False)}
+        t.profile["level"] = level
+
+    def analyze(self) -> dict:
+        """Lihat keadaan detik ini juga, tanpa menunggu ada gerakan."""
+        if cfg.mode == "privasi":
+            raise RuntimeError("Mode privasi aktif, kamera ditutup")
+        if not self.model or not reader.online():
+            raise RuntimeError(self.error or "Kamera atau pendeteksi belum siap")
+        asked = self._want = time.time()
+        while self._seen_at < asked and time.time() - asked < 6:
+            time.sleep(.05)
+        if self._seen_at < asked:
+            raise RuntimeError("Kamera sedang bergerak atau laptop sibuk. Coba lagi sebentar.")
+        now, out = time.time(), []
+        for t in self.tracker.tracks:
+            if now - t.last < 2 and t.kind in ("orang", "kendaraan", "hewan"):
+                if not t.profile:  # baru sekali terlihat, atau kendaraan yang diam
+                    self._study(t, reader.frame, "normal", [], now)
+                p = t.profile
+                out.append({"label": t.who or t.label, "kind": t.kind, "text": profile.describe(p), "score": p["score"], "plate": t.plate})
+        out.sort(key=lambda x: -x["score"])
+        return {"at": now, "items": out, "photo": self._photo(reader.frame, None, True)}
+
     def _judge(self, t: Track, now: float, crowd: int = 0) -> tuple[str, list[str]]:
         reasons, lv = [], 0
+        armed, late = self.armed(), in_window(cfg.night_start, cfg.night_end)
         cx, foot = (t.box[0] + t.box[2]) / 2, t.box[3]
         if t.kind in ("orang", "kendaraan") and zone_hit(cx, min(foot, 0.999), "bahaya"):
             reasons.append("masuk zona bahaya")
             lv = 2
         if t.kind == "orang" and not t.who:
-            if cfg.mode == "siaga":
+            if armed:
                 reasons.append("saat siaga")
                 lv = 2
-            if in_window(cfg.night_start, cfg.night_end):
+            if late:
                 reasons.append("jam rawan")
                 lv = max(lv, 1)
             if now - t.first > cfg.loiter_seconds:
-                reasons.append("mondar-mandir")
+                reasons.append("mondar-mandir" if profile.turns(t.path) >= 2 else "berlama-lama di lokasi")
+                lv = max(lv, 1)
+            near = self._beside(t, now)
+            if near and cfg.vehicle_seconds and now - t.beside > cfg.vehicle_seconds:
+                reasons.append("lama di dekat kendaraan parkir")
+                lv = max(lv, 1)
+            if t.pose == "jongkok" and now - t.pose_since > 3 and (near or late):
+                reasons.append("jongkok di tempat rawan")
                 lv = max(lv, 1)
             if t.stranger >= 2:
                 reasons.append("wajah tidak dikenal")
                 lv = max(lv, 1)
-        late = in_window(cfg.night_start, cfg.night_end)
         if t.kind == "orang":
+            for name, why in profile.WEAPONS.items():
+                if t.items.get(name, 0) >= 3:
+                    reasons.append(why)
+                    lv = max(lv, 2 if late or armed else 1)
             if t.fell:
                 reasons.append("orang jatuh")
                 lv = 2
@@ -515,7 +645,7 @@ class Detector:
                 lv = max(lv, 1)
         if t.kind == "kendaraan" and t.parked and cfg.detect_parked:
             reasons.append(f"{t.label.lower()} yang parkir berpindah")
-            lv = max(lv, 2 if late or cfg.mode == "siaga" else 1)
+            lv = max(lv, 2 if late or armed else 1)
         for way in self._lines(t, now):
             reasons.append(way)
         return LEVELS[lv], reasons
@@ -562,7 +692,7 @@ class Detector:
 
     def _pose(self, t: Track, frame, now: float):
         """Orang yang tadinya berdiri lalu terbaring sedikitnya 4 detik."""
-        if not (cfg.detect_fall and self.pose) or t.fell or now - t.posed < 0.8 or t.box[3] - t.box[1] < 0.08:
+        if not self.pose or t.fell or now - t.posed < 0.8 or t.box[3] - t.box[1] < 0.08:
             return
         t.posed = now
         h, w = frame.shape[:2]
@@ -575,6 +705,10 @@ class Detector:
         else:
             k = max(range(len(r.boxes)), key=lambda n: float(r.boxes.xywh[n][2] * r.boxes.xywh[n][3]))
             down = lying(r.keypoints.xy[k].tolist(), r.keypoints.conf[k].tolist(), (bw, bh))
+            pose = "" if down else profile.posture(r.keypoints.xy[k].tolist(), r.keypoints.conf[k].tolist())
+            if pose != t.pose:
+                t.pose, t.pose_since = pose, now
+        down = down if cfg.detect_fall else None
         if down is False:
             t.stood, t.down = True, 0.0
         elif down and t.stood:
@@ -668,9 +802,14 @@ class Detector:
             return ""
 
     # --- kejadian
-    def _photo(self, frame, t: Track | None) -> bytes:
+    def _photo(self, frame, t: Track | None, everything: bool = False) -> bytes:
         import cv2
         img = frame.copy()
+        for b in self.boxes if everything else self._moves if not t else ():
+            h, w = img.shape[:2]
+            x1, y1, x2, y2 = (int(v * (w if i % 2 == 0 else h)) for i, v in enumerate(b["box"]))
+            cv2.rectangle(img, (x1, y1), (x2, y2), (60, 220, 255) if b["kind"] == "gerakan" else (60, 90, 255), 2)
+            cv2.putText(img, b["label"].encode("ascii", "ignore").decode(), (x1, max(16, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, .6, (255, 255, 255), 2)
         if t:
             h, w = img.shape[:2]
             color = {"orang": (60, 90, 255), "kendaraan": (255, 170, 40), "hewan": (90, 200, 90), "barang": (0, 200, 255)}.get(t.kind, (255, 255, 255))
@@ -684,9 +823,12 @@ class Detector:
         atomic_write(MEDIA / rel, self._photo(frame, t))
         db.set_event(eid, photo=rel)
         self.event = {"id": eid, "kind": kind, "label": label, "level": level, "reasons": list(reasons), "start": now, "seen": now,
-                      "photo": rel, "best": t.conf * self._size(t) if t else 0, "who": "", "plate": "", "owner": "", "sent": ""}
+                      "photo": rel, "best": t.conf * self._size(t) if t else 0, "who": "", "plate": "", "owner": "", "sent": "", "profile": {}}
+        if t:
+            self._keep_profile(self.event, t)
+        self._light(self.event, now)
         # Foto pertama dikirim setelah jeda singkat supaya nama/plat sempat terbaca dan fotonya yang terbaik.
-        threading.Timer(0.3 if level == "bahaya" else 2.5, self._notify, (self.event,)).start()
+        threading.Timer(0.3 if level == "bahaya" else 0.8 if kind == "gerakan" else 1.2, self._notify, (self.event,)).start()
 
     @staticmethod
     def _size(t: Track) -> float:
@@ -713,6 +855,8 @@ class Detector:
         if t.kind == "orang" and ev["kind"] != "orang":
             ev["kind"], ev["best"] = "orang", 0
             db.x("UPDATE events SET kind='orang' WHERE id=?", ev["id"])
+        self._keep_profile(ev, t)
+        self._light(ev, now)
         new = [r for r in reasons if r not in ev["reasons"]]
         ev["reasons"] += new
         score = t.conf * self._size(t)
@@ -724,12 +868,37 @@ class Detector:
             threading.Timer(0.2, self._notify, (ev,)).start()
         if new or now - ev.get("saved", 0) > 5:
             ev["saved"] = now
-            db.set_event(ev["id"], end=now, level=ev["level"], reasons=ev["reasons"], label=ev["label"], who=ev["who"], plate=ev["plate"])
+            db.set_event(ev["id"], end=now, level=ev["level"], reasons=ev["reasons"], label=ev["label"], who=ev["who"], plate=ev["plate"], profile=ev["profile"])
+
+    @staticmethod
+    def _keep_profile(ev: dict, t: Track):
+        """Kejadian menyimpan profil orang yang paling mengkhawatirkan, dengan skor tertingginya."""
+        p = t.profile
+        if not p or t.kind not in ("orang", "kendaraan") or (t.kind == "kendaraan" and ev["kind"] == "orang"):
+            return
+        old = ev["profile"]
+        if not old or p["score"] >= old.get("score", 0) or old.get("id") == t.id:
+            ev["profile"] = {**p, "id": t.id, "score": max(p["score"], old.get("score", 0))}
+
+    def _light(self, ev: dict, now: float):
+        """Lampu kamera menyala saat ada orang di jam rawan, lalu mati lagi setelah kejadiannya selesai."""
+        if self._lamp or ev["kind"] != "orang" or not cfg.night_light or not in_window(cfg.night_start, cfg.night_end) or ev.get("lamp"):
+            return
+        ev["lamp"] = self._lamp = True
+
+        def go():
+            if not camera.light(True)[0]:
+                self._lamp = False
+        threading.Thread(target=go, daemon=True).start()
 
     def caption(self, ev: dict) -> str:
         icon = {"normal": {"orang": "🚶", "kendaraan": "🚗", "hewan": "🐈", "barang": "🎒"}.get(ev["kind"], "👁"), "waspada": "⚠️", "bahaya": "🚨"}[ev["level"]]
         who = ev["who"] or ev["label"]
         lines = [f"{icon} {who} · {time.strftime('%d/%m %H:%M:%S', time.localtime(ev['start']))}", cfg.camera_name]
+        if profile.describe(ev["profile"]):
+            lines.append(profile.describe(ev["profile"]))
+        if ev["kind"] == "orang" and ev["profile"]:
+            lines.append(f"Skor ancaman: {ev['profile']['score']}/100")
         if ev["reasons"]:
             lines.append("Alasan: " + ", ".join(ev["reasons"]))
         if ev["plate"]:
@@ -758,10 +927,29 @@ class Detector:
         if not ev or (not force and time.time() - ev["seen"] < GAP and time.time() - ev["start"] < 600):
             return
         self.event = None
-        db.set_event(ev["id"], end=ev["seen"], level=ev["level"], reasons=ev["reasons"], label=ev["label"], who=ev["who"], plate=ev["plate"])
+        db.set_event(ev["id"], end=ev["seen"], level=ev["level"], reasons=ev["reasons"], label=ev["label"], who=ev["who"], plate=ev["plate"], profile=ev["profile"])
+        if self._lamp:
+            self._lamp = False
+            if not siren.active:
+                threading.Thread(target=camera.light, args=(False,), daemon=True).start()
         self._pool.submit(self._clip, ev)
 
+    def _story(self, ev: dict) -> str:
+        """Ringkasan kejadian dari layanan AI, hanya dari catatan teks. Gambar tidak dikirim."""
+        if not (cfg.ai_events and ai.ready()) or ev["kind"] not in ("orang", "kendaraan") or (ev["level"] == "normal" and time.time() - self._story_at < 120):
+            return ""
+        self._story_at = time.time()
+        facts = f"{self.caption(ev)}\nTingkat: {ev['level']}\nLama: {max(1, round(ev['seen'] - ev['start']))} detik"
+        return ai.ask(facts, "Kamu petugas CCTV rumah. Ringkas kejadian ini dalam 2 sampai 3 kalimat bahasa Indonesia, hanya dari data yang diberikan, lalu satu saran tindakan. Jangan menambah fakta. Tanpa format.", 300)[:600]
+
     def _clip(self, ev: dict):
+        story = ""
+        try:
+            story = self._story(ev)
+            if story:
+                db.set_event(ev["id"], note=story)
+        except Exception:
+            log.exception("Ringkasan AI gagal")
         try:
             start, end = ev["start"] - 6, min(ev["seen"] + 4, ev["start"] + 90)
             rel = ev["photo"].replace(".jpg", ".mp4")
@@ -769,7 +957,7 @@ class Detector:
                 return
             db.set_event(ev["id"], clip=rel)
             if ev.get("told") and ev["level"] != "normal":
-                alerts.send("🎬 Klip: " + self.caption(ev), MEDIA / rel, "video", ev["level"])
+                alerts.send("🎬 Klip: " + self.caption(ev) + (f"\n\n🤖 {story}" if story else ""), MEDIA / rel, "video", ev["level"])
         except Exception:
             log.exception("Klip gagal dibuat")
 

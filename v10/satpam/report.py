@@ -82,8 +82,8 @@ def build(start: float, end: float) -> tuple[pathlib.Path, str]:
     d.line((M, base, W - M, base), fill="#bbb")
     y = base + 60
     if ai.ready() and s["events"]:
-        note = ai.ask(f"Kejadian CCTV:\n{ai.events_text((time.time() - start) / 3600)}", "Tulis ringkasan keamanan 2 sampai 3 kalimat bahasa Indonesia, hanya dari data ini, tanpa format.", 400)
-        for line in _wrap(d, note[:600].encode("latin-1", "ignore").decode("latin-1"), font(24), W - 2 * M)[:6]:
+        note = ai.ask(f"Kejadian CCTV:\n{ai.events_text((time.time() - start) / 3600)}", "Tulis ringkasan keamanan 4 sampai 5 kalimat bahasa Indonesia: jumlah dan jam ramai, yang paling perlu diperhatikan, dan satu saran, hanya dari data ini, tanpa format.", 600)
+        for line in _wrap(d, note[:900].encode("latin-1", "ignore").decode("latin-1"), font(24), W - 2 * M)[:10]:
             d.text((M, y), line, fill="#333", font=font(24))
             y += 34
         y += 20
@@ -108,12 +108,70 @@ def build(start: float, end: float) -> tuple[pathlib.Path, str]:
         col += 1
         if col == 2:
             col, y = 0, y + 350
+    _tables(page, font, s, start, end, W, H, M)
     REPORTS.mkdir(parents=True, exist_ok=True)
     out = REPORTS / f"laporan-{time.strftime('%Y-%m-%d', time.localtime(start))}.pdf"
     buf = io.BytesIO()
     pages[0].save(buf, "PDF", save_all=True, append_images=pages[1:], resolution=150)
     out.write_bytes(buf.getvalue())
     return out, text
+
+
+def downtime(start: float, end: float) -> float:
+    """Lama kamera terputus, dari pasangan catatan terputus dan tersambung lagi."""
+    total, since = 0.0, None
+    for r in db.q("SELECT start,label FROM events WHERE kind='sistem' AND start>=? AND start<? ORDER BY start", start, end):
+        if r["label"] == "Kamera terputus":
+            since = since or r["start"]
+        elif r["label"] == "Kamera tersambung lagi" and since:
+            total, since = total + r["start"] - since, None
+    return total + (end - since if since else 0)
+
+
+def _tables(page, font, s: dict, start: float, end: float, W: int, H: int, M: int):
+    """Halaman berikutnya: profil orang, plat, seluruh catatan kejadian, kesehatan kamera, dan jejak tindakan."""
+    from .profile import describe
+    st = {"y": H}
+    clean = lambda t: str(t).encode("latin-1", "ignore").decode("latin-1")
+
+    def line(text, size=20, fill="#333", x=M, step=None, head=False):
+        if st["y"] > H - 90 - (90 if head else 0):
+            _, st["d"] = page()
+            st["y"] = 70
+        t, f = clean(text), font(size)
+        while t and st["d"].textlength(t, font=f) > W - M - x:
+            t = t[:-4].rstrip(" ,.") + ".." if len(t) > 8 else ""
+        st["d"].text((x, st["y"]), t, fill=fill, font=f)
+        st["y"] += step or size + 12
+
+    def title(text):
+        st["y"] += 0 if st["y"] >= H else 26
+        line(text, 28, "#111", step=46, head=True)
+    hm = lambda t, f="%H:%M": time.strftime(f, time.localtime(t))
+    people = sorted((e for e in s["events"] if e["kind"] == "orang" and e["profile"]), key=lambda e: -e["profile"].get("score", 0))[:15]
+    title("Profil orang dan skor ancaman")
+    for e in people:
+        line(f"{hm(e['start'])}   {e['profile'].get('score', 0):>3}/100   {e['who'] or 'Tidak dikenal'}: {describe(e['profile'])}")
+    if not people:
+        line("Tidak ada orang yang tercatat.", fill="#777")
+    plates = db.q("SELECT * FROM plates WHERE last>=? AND first<? ORDER BY seen DESC LIMIT 25", start, end)
+    title("Plat nomor")
+    for p in plates:
+        line(f"{p['plate']}   {p['owner'] or 'belum diberi nama'}   {p['seen']} kali, pertama {hm(p['first'], '%d/%m/%Y')}, terakhir {hm(p['last'], '%d/%m %H:%M')}")
+    if not plates:
+        line("Tidak ada plat yang terbaca.", fill="#777")
+    lost = downtime(start, end)
+    title("Kesehatan kamera dan sistem")
+    line(f"Kamera terputus {s['lost']} kali, total {round(lost / 60)} menit. Tersambung {100 * (1 - lost / max(1, end - start)):.1f}% dari waktu.")
+    line(f"Terekam {s['recorded'] / 3600:.1f} jam. Sisa disk {shutil.disk_usage(DATA).free / 1e9:.0f} GB.")
+    title(f"Catatan kejadian ({min(120, len(s['events']))} dari {len(s['events'])})")
+    for e in reversed(s["events"][:120]):
+        line(f"{hm(e['start'])}   {e['who'] or e['label']}   {e['plate']}   {', '.join(e['reasons']) or describe(e['profile'])}", 18, {"bahaya": "#b3261e", "waspada": "#9a5b00"}.get(e["level"], "#333"), step=27)
+    acts = db.q("SELECT * FROM audit WHERE at>=? AND at<? ORDER BY id DESC LIMIT 40", start, end)
+    if acts:
+        title("Jejak tindakan")
+        for a in acts:
+            line(f"{hm(a['at'])}   {a['who']}: {a['action']} {a['detail'][:60]}", 18, step=27)
 
 
 def _wrap(d, text, font, width) -> list[str]:

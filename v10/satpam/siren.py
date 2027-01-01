@@ -1,4 +1,5 @@
-"""Sirine: speaker kamera, speaker laptop, dan lampu. Selalu berhenti sendiri setelah batas waktu."""
+"""Sirine: speaker kamera, speaker laptop, lampu, dan HP yang membuka aplikasi.
+Berbunyi sampai dimatikan admin, atau sampai batas waktu bila pilihan itu dimatikan."""
 from __future__ import annotations
 
 import threading
@@ -25,6 +26,7 @@ class Siren:
     def __init__(self):
         self.active = False
         self.until = 0.0
+        self.hold = False
         self.reason = ""
         self.results: dict[str, str] = {}
         self._off = threading.Event()
@@ -38,14 +40,15 @@ class Siren:
         return self._wav[1]
 
     def status(self) -> dict:
-        return {"active": self.active, "left": max(0, round(self.until - time.time())) if self.active else 0, "reason": self.reason,
+        return {"active": self.active, "hold": self.active and self.hold, "left": max(0, round(self.until - time.time())) if self.active and not self.hold else 0, "reason": self.reason,
                 "results": self.results, "snoozed": time.time() < self._snooze}
 
     def start(self, reason: str, who: str = "sistem", auto: bool = False) -> bool:
         with self._lock:
             if auto and time.time() < self._snooze:
                 return False
-            self.until = time.time() + cfg.siren_seconds
+            self.hold = cfg.siren_hold
+            self.until = float("inf") if self.hold else time.time() + cfg.siren_seconds
             self.reason = reason
             if self.active:
                 return True
@@ -88,6 +91,13 @@ class Siren:
         except Exception as e:
             return f"gagal: {e}"[:80]
 
+    @staticmethod
+    def _remind(off: threading.Event):
+        began, wait = time.time(), 180
+        while not off.wait(wait):
+            alerts.send(f"🚨 Sirine masih menyala, sudah {round((time.time() - began) / 60)} menit.", level="bahaya", buttons=[[("🔕 Matikan sirine", "siren:off"), ("📷 Foto", "photo")]])
+            wait = min(1800, wait * 2)
+
     def _run(self, off: threading.Event):
         try:
             if cfg.siren_light:
@@ -98,6 +108,8 @@ class Siren:
                 threading.Thread(target=lamp, daemon=True).start()
             if cfg.siren_laptop:
                 self.results["laptop"] = self._laptop(True)
+            if self.hold:
+                threading.Thread(target=self._remind, args=(off,), daemon=True).start()
             while cfg.siren_camera and not off.is_set() and time.time() < self.until:
                 ok, msg = camera.hub.play(camera.publish_sound(self.wav()))
                 self.results["kamera"] = msg

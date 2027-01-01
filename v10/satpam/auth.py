@@ -150,6 +150,32 @@ def _supabase(email: str, password: str) -> str:
         raise PermissionError("Server login Supabase tidak terjangkau. Pakai kode QR dari laptop atau tautan dari Telegram.") from None
 
 
+def telegram(data: str, ip: str, device: str) -> tuple[str, dict]:
+    """Masuk dari tombol Live di dalam Telegram. Tanda tangannya dibuat Telegram dengan token bot ini,
+    dan hanya pemilik chat yang terdaftar di pengaturan yang diterima."""
+    import urllib.parse
+    if blocked(ip):
+        raise PermissionError("Terlalu banyak percobaan. Coba lagi nanti.")
+    try:
+        d = dict(urllib.parse.parse_qsl(data, strict_parsing=True))
+        sign = d.pop("hash")
+        key = hmac.new(b"WebAppData", cfg.telegram_token.encode(), hashlib.sha256).digest()
+        good = bool(cfg.telegram_token) and hmac.compare_digest(hmac.new(key, "\n".join(f"{k}={d[k]}" for k in sorted(d)).encode(), hashlib.sha256).hexdigest(), sign)
+        uid = str(json.loads(d["user"])["id"])
+        fresh = -60 < time.time() - float(d["auth_date"]) < 3600
+    except (ValueError, KeyError, TypeError):
+        good = fresh = False
+        uid = ""
+    if not good or uid not in [c.strip() for c in cfg.telegram_chat.split(",")]:
+        failed(ip)
+        raise PermissionError("Akun Telegram ini tidak terdaftar sebagai pemilik CCTV")
+    if not fresh:
+        raise PermissionError("Tombol ini sudah lama. Ketik /live di bot untuk tombol baru.")
+    name = f"telegram-{uid}"
+    db.audit(name, "buka live di Telegram", device, ip)
+    return new_session(name, "admin", device or "Telegram", days=1), {"name": name, "role": "admin"}
+
+
 # --- kode QR / tautan sekali pakai
 def new_code(role: str = "admin", minutes: float = 10) -> str:
     now = time.time()

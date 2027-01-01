@@ -124,6 +124,12 @@ def _todo(target: str, limit: int = 20) -> list[tuple[pathlib.Path, str, str]]:
         for rel in (e["photo"], e["clip"]):
             if rel and rel not in done and (MEDIA / rel).is_file():
                 out.append((MEDIA / rel, "kejadian", rel))
+    if target == "gdrive":
+        from .report import REPORTS
+        for p in sorted(REPORTS.glob("*-????-??-??.*")) if REPORTS.is_dir() else []:
+            day = p.stem[-10:]  # hanya yang dibuat setelah harinya selesai
+            if p.name not in done and time.strftime("%Y-%m-%d", time.localtime(p.stat().st_mtime)) > day and time.time() - p.stat().st_mtime > 60:
+                out.append((p, "laporan", p.name))
     if target == "gdrive" and cfg.gdrive_mode == "semua":
         out += [(RECORDINGS / r["name"], "rekaman", r["name"]) for r in db.q("SELECT name FROM recordings WHERE drive=0 ORDER BY start")]
     return out[:limit]

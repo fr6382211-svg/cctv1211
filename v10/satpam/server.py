@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import mimetypes
 import os
@@ -182,6 +183,12 @@ def build() -> FastAPI:
         tok, who = await run_in_threadpool(auth.use_code, text(d, "code"), client_ip(r), r.headers.get("user-agent", ""))
         return logged_in(r, tok, who)
 
+    @a.post("/api/telegram")
+    async def telegram(r: Request):
+        d = await body(r)
+        tok, who = await run_in_threadpool(auth.telegram, text(d, "data", 4000), client_ip(r), "Telegram " + r.headers.get("user-agent", ""))
+        return logged_in(r, tok, who)
+
     @a.post("/api/logout")
     def logout(s=V):
         db.x("DELETE FROM sessions WHERE hash=?", s["hash"])
@@ -343,6 +350,26 @@ def build() -> FastAPI:
             return {"sdp": await run_in_threadpool(camera.hub.webrtc, listen_only(sdp + "\r\n"))}
         except Exception:
             raise HTTPException(503, "Siaran langsung belum siap") from None
+
+    @a.post("/api/analyze")
+    def analyze(s=A):
+        d = detector.analyze()
+        return {**d, "photo": "data:image/jpeg;base64," + base64.b64encode(d["photo"]).decode()}
+
+    @a.post("/api/sweep")
+    def sweep(s=A):
+        db.audit(s["name"], "putaran 180°")
+        why = application.sweep()
+        if why:
+            raise HTTPException(409, why)
+        return {"message": "Putaran selesai, videonya dikirim ke notifikasi"}
+
+    @a.post("/api/flash")
+    def flash(s=A):
+        p = report.flash_video(time.strftime("%Y-%m-%d"))
+        if not p:
+            raise HTTPException(409, "Gambar hari ini belum cukup. Butuh sekitar 30 menit sejak kamera menyala.")
+        return send_file(p, p.name)
 
     # --- kejadian
     @a.get("/api/events")

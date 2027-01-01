@@ -17,11 +17,19 @@ KINDS = {"orang": "person", "kendaraan": "vehicle", "hewan": "animal", "gerakan"
 MOVES = {"left": "kiri", "right": "kanan", "up": "atas", "down": "bawah", "zoom_in": "dekat", "zoom_out": "jauh"}
 
 
+def old_profile(e: dict) -> dict:
+    p = e["profile"]
+    if e["kind"] != "orang" or not p:
+        return {}
+    return {"activity": p.get("activity", ""), "clothing": ", ".join(x for x in (f"baju {p['top']}" if p.get("top") else "", f"celana {p['bottom']}" if p.get("bottom") else "") if x), "items": p.get("items", []),
+            "threat_score": p.get("score", 0), "danger_verdict": {"normal": "AMAN", "waspada": "WASPADA"}.get(e["level"], "BERBAHAYA"), "danger_reason": ", ".join(e["reasons"]), "identity_name": e["who"]}
+
+
 def old_events(items: list[dict]) -> dict:
     return {"ok": True, "total": len(items), "has_more": False, "items": [{
         "uid": e["id"], "ts": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e["start"])), "label": e["who"] or e["label"], "category": KINDS.get(e["kind"], "motion"),
         "suspicious": e["level"] != "normal", "reasons": e["reasons"], "camera_id": cfg.camera_name, "ai_summary": e["note"], "ai_risk": "mencurigakan" if e["level"] != "normal" else "normal",
-        "plate_number": e["plate"], "person_profile": {}, "threat_score": 0, "photo_path": f"foto/{e['id']}.jpg" if e["photo"] else "", "clip_path": f"klip/{e['id']}.mp4" if e["clip"] else "",
+        "plate_number": e["plate"], "person_profile": old_profile(e), "threat_score": e["profile"].get("score", 0), "photo_path": f"foto/{e['id']}.jpg" if e["photo"] else "", "clip_path": f"klip/{e['id']}.mp4" if e["clip"] else "",
         "photo_url": f"/api/media/foto/{e['id']}.jpg" if e["photo"] else "", "clip_url": f"/api/media/klip/{e['id']}.mp4" if e["clip"] else ""} for e in items]}
 
 
@@ -66,7 +74,7 @@ def mount(a: FastAPI):
         d = full()
         on = d["camera"]["online"]
         n = {r["kind"]: r["n"] for r in db.q("SELECT kind,count(*) n FROM events GROUP BY kind")}
-        sir = {**d["siren"], "remaining_sec": d["siren"]["left"]}
+        sir = {**d["siren"], "remaining_sec": d["siren"]["left"] or (60 if d["siren"]["active"] else 0)}
         return {"ok": True, "version": VERSION, "camera_online": on, "detector_online": on, "stream": on, "camera_id": cfg.camera_name, "perekam": d["recorder"]["running"],
                 "recorder_running": d["recorder"]["running"], "detektor": d["detector"]["ready"], "fps": d["detector"]["fps"], "detector_error": d["detector"]["error"],
                 "user_email": s["name"], "user_role": role(s), "uptime_human": f"{d['uptime'] // 3600}j {d['uptime'] % 3600 // 60}m", "disk_free_gb": d["disk"]["free"],

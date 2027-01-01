@@ -3,6 +3,7 @@ const app = document.getElementById('app');
 const ICON = {
   live: 'M3 7h12v10H3zM15 11l6-3v8l-6-3', bell: 'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4', film: 'M4 5h16v14H4zM8 5v14M16 5v14M4 12h16', gear: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 5v4M8 15v4',
   up: 'M6 15l6-6 6 6', down: 'M6 9l6 6 6-6', left: 'M15 6l-6 6 6 6', right: 'M9 6l6 6-6 6', home: 'M4 11l8-7 8 7v9H4z', mic: 'M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3',
+  eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6', turn: 'M4 12a8 8 0 0 1 14-5l2 2M20 4v5h-5M20 12a8 8 0 0 1-14 5l-2-2M4 20v-5h5',
   light: 'M9 18h6M10 21h4M8 14a6 6 0 1 1 8 0v1H8z', cam: 'M4 8h4l2-3h4l2 3h4v11H4zM12 16a3 3 0 1 0 0-6 3 3 0 0 0 0 6', siren: 'M6 18v-5a6 6 0 0 1 12 0v5M4 21h16M12 2v2M3 7l2 1M21 7l-2 1', full: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5',
   mute: 'M4 9v6h4l5 4V5L8 9zM17 9l4 6M21 9l-4 6', sound: 'M4 9v6h4l5 4V5L8 9zM17 8a6 6 0 0 1 0 8', star: 'M12 4l2.5 5 5.5.8-4 3.9 1 5.5-5-2.6-5 2.6 1-5.5-4-3.9 5.5-.8z', zin: 'M5 12h14M12 5v14', zout: 'M5 12h14',
 };
@@ -28,6 +29,8 @@ const confirm = (text, yes, bad) => new Promise(done => { const d = h('dialog', 
 const jam = (t, d) => new Date(t * 1000).toLocaleString('id-ID', d ? { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' } : { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const LV = { waspada: 'Waspada', bahaya: 'Bahaya' }, KIND = { orang: 'Orang', kendaraan: 'Kendaraan', hewan: 'Hewan', gerakan: 'Gerakan', sistem: 'Sistem', barang: 'Barang' };
 let me = null, st = null, view = 'live', poll = 0, clean = [];
+const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { } };
+const theme = () => { const t = store('tampilan') || 'gelap'; document.documentElement.dataset.theme = t === 'hp' ? (matchMedia('(prefers-color-scheme:light)').matches ? 'terang' : 'gelap') : t; }; theme();
 const isAdmin = () => me?.role === 'admin';
 const onLeave = f => clean.push(f);
 
@@ -49,7 +52,7 @@ function shell() {
   shell.go = go; go(view); clearInterval(poll); poll = setInterval(refresh, 3000); refresh();
 }
 const subs = new Set();
-async function refresh() { if (!me || document.hidden) return; try { st = await api('state'); } catch (e) { if (!me) return; st = { ...(st || {}), off: e.message }; } subs.forEach(f => f(st)); }
+async function refresh() { if (!me || document.hidden) return; try { st = await api('state'); } catch (e) { if (!me) return; st = { ...(st || {}), off: e.message }; } alarm.on(!!st.siren?.active && !st.off); subs.forEach(f => f(st)); }
 document.addEventListener('visibilitychange', () => !document.hidden && refresh());
 const watch = f => { subs.add(f); onLeave(() => subs.delete(f)); if (st) f(st); };
 
@@ -59,13 +62,18 @@ function live(main) {
   const video = h('video', { autoplay: true, playsInline: true, muted: true }), img = h('img', { alt: 'Siaran kamera', hidden: true }), msg = h('div.msg', null, 'Menyambungkan...'), dot = h('span.dot'), tagt = h('span', null, 'Langsung');
   // Suara di elemen terpisah: bila digabung, peramban menahan gambar untuk menunggu suara yang masih diubah formatnya.
   const sound = h('audio', { autoplay: true, muted: true }), marks = h('div.marks', { 'aria-hidden': 'true' }), lag = h('span');
-  const mute = h('button', { 'aria-label': 'Suara', onclick: () => { const q = sound.muted; sound.muted = !q; video.muted = pc ? true : !q; mute.replaceChildren(icon(q ? 'sound' : 'mute')); (pc ? sound : video).play().catch(() => { }); } }, icon('mute'));
+  const mute = h('button', { 'aria-label': 'Suara', onclick: () => { loud = !heard(); store('suara', loud ? '1' : '0'); listen(); } }, icon('mute'));
+  // Suara menyala sendiri. Bila peramban menolak sebelum layar disentuh, dicoba lagi pada sentuhan pertama.
+  let loud = store('suara') !== '0';
+  const heard = () => !(pc ? sound : video).muted, face = () => mute.replaceChildren(icon(heard() ? 'sound' : 'mute'));
+  const listen = () => { const el = pc ? sound : video; el.muted = !loud; if (pc) video.muted = true; face(); el.play().catch(() => { if (!el.muted) { el.muted = true; el.play().catch(() => { }); } face(); }); };
+  const touch = () => { if (loud && !heard() && (pc || pipe)) listen(); }; addEventListener('pointerdown', touch); onLeave(() => removeEventListener('pointerdown', touch));
   const stage = h('div.stage', null, video, sound, img, marks, msg, h('span.tag', null, dot, tagt, lag), h('div.over', null, mute, h('button', { 'aria-label': 'Layar penuh', onclick: () => (stage.requestFullscreen ? stage.requestFullscreen() : video.webkitEnterFullscreen?.()) }, icon('full'))));
   let pc, dead = false, timer, plain = false, wantOn = false, pipe = null, meter, es, away = false;
   const shut = () => { clearTimeout(timer); clearInterval(meter); lag.textContent = ''; es?.close(); es = null; marks.replaceChildren(); pipe?.abort(); pipe = null; pc?.close(); pc = null; sound.srcObject = null; video.srcObject = null; if (video.src) { video.removeAttribute('src'); video.load(); } img.removeAttribute('src'); img.hidden = true; };
   const fallback = () => { if (dead || !wantOn) return; shut(); watchBoxes(); plain = true; img.hidden = false; img.src = '/api/live.mjpeg?t=' + Date.now(); msg.hidden = true; mute.hidden = true; img.onerror = () => { if (!dead && plain) { msg.hidden = false; msg.textContent = 'Siaran terputus, mencoba lagi...'; timer = setTimeout(connect, 4000); } }; };
   // Kotak deteksi didorong server begitu jadi.
-  const watchBoxes = () => { es?.close(); es = new EventSource('/api/live/boxes'); const live = new Map(); es.onmessage = e => { const now = new Set(), n = {}; for (const b of JSON.parse(e.data)) { const key = b.id ?? b.kind + (n[b.kind] = (n[b.kind] || 0) + 1); now.add(key); let d = live.get(key); if (!d) { d = h('div.' + b.kind, null, h('span')); live.set(key, d); marks.append(d); } const [x, y, X, Y] = b.box; d.style.cssText = `left:${x * 100}%;top:${y * 100}%;width:${(X - x) * 100}%;height:${(Y - y) * 100}%`; d.firstChild.textContent = b.label; } for (const [k, d] of live) if (!now.has(k)) { d.remove(); live.delete(k); } }; };
+  const watchBoxes = () => { es?.close(); es = new EventSource('/api/live/boxes'); const live = new Map(); es.onmessage = e => { const now = new Set(), n = {}; for (const b of JSON.parse(e.data)) { const key = b.id ?? b.kind + (n[b.kind] = (n[b.kind] || 0) + 1); now.add(key); let d = live.get(key); if (!d) { d = h('div.' + b.kind, null, h('span')); live.set(key, d); marks.append(d); } const [x, y, X, Y] = b.box; d.style.cssText = `left:${x * 100}%;top:${y * 100}%;width:${(X - x) * 100}%;height:${(Y - y) * 100}%`; d.firstChild.textContent = [b.label, b.info, b.score >= 40 && 'skor ' + b.score].filter(Boolean).join(' · '); d.classList.toggle('hot', b.score >= 40); } for (const [k, d] of live) if (!now.has(k)) { d.remove(); live.delete(k); } }; };
   // Jeda yang bisa diukur HP: perjalanan di jaringan ditambah antrean pemutar. Jeda di dalam kamera tidak termasuk.
   const measure = c => { let was = null, still = 0; meter = setInterval(async () => { if (c !== pc) return; let v, rtt = 0; (await c.getStats()).forEach(s => { if (s.type === 'inbound-rtp' && s.kind === 'video') v = s; if (s.type === 'candidate-pair' && s.nominated && s.currentRoundTripTime) rtt = s.currentRoundTripTime; }); if (!v || c !== pc) return;
     if (was) { const n = v.jitterBufferEmittedCount - was.jitterBufferEmittedCount; if (n > 0) { still = 0; lag.textContent = ' · ' + ((v.jitterBufferDelay - was.jitterBufferDelay) / n + rtt / 2).toFixed(2).replace('.', ',') + ' dtk'; } else if (++still >= 3) connect(); } was = v; }, 1500); };
@@ -83,7 +91,7 @@ function live(main) {
         if (!sb) {
           const j = new Uint8Array(head.length + value.length); j.set(head); j.set(value, head.length); head = j; const s = new TextDecoder('latin1').decode(head), i = s.indexOf('avcC'); if (i < 0 || s.indexOf('moof') < 0) { if (head.length > 4e6) throw new Error('format'); continue; }
           const hx = [5, 6, 7].map(k => head[i + k].toString(16).padStart(2, '0')).join(''), type = `video/mp4; codecs="avc1.${hx}${/Opus/.test(s) ? ',opus' : ''}"`; if (!MS.isTypeSupported(type)) { fallback(); return; }
-          sb = ms.addSourceBuffer(type); sb.mode = 'segments'; sb.onupdateend = () => { const b = video.buffered; if (b.length) { const end = b.end(b.length - 1), d = end - video.currentTime; if (!t0) { t0 = performance.now(); m0 = end; } if (d > 1.5 || video.currentTime < b.start(0)) video.currentTime = Math.max(b.start(0), end - .25); else video.playbackRate = d > .6 ? 1.15 : 1; if (video.paused) video.play().catch(() => { }); const late = (performance.now() - t0) / 1000 - (end - m0); lag.textContent = ' · ' + (Math.max(0, late) + Math.max(0, d)).toFixed(1).replace('.', ',') + ' dtk'; if (late > 4) return again(); if (!sb.updating && end - b.start(0) > 40) { sb.remove(0, end - 15); return; } } put(); };
+          sb = ms.addSourceBuffer(type); sb.mode = 'segments'; setTimeout(listen, 300); sb.onupdateend = () => { const b = video.buffered; if (b.length) { const end = b.end(b.length - 1), d = end - video.currentTime; if (!t0) { t0 = performance.now(); m0 = end; } if (d > 1.5 || video.currentTime < b.start(0)) video.currentTime = Math.max(b.start(0), end - .25); else video.playbackRate = d > .6 ? 1.15 : 1; if (video.paused) video.play().catch(() => { }); const late = (performance.now() - t0) / 1000 - (end - m0); lag.textContent = ' · ' + (Math.max(0, late) + Math.max(0, d)).toFixed(1).replace('.', ',') + ' dtk'; if (late > 4) return again(); if (!sb.updating && end - b.start(0) > 40) { sb.remove(0, end - 15); return; } } put(); };
           q.push(head);
         } else q.push(value);
         put();
@@ -97,7 +105,7 @@ function live(main) {
     try {
       const c = pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }), media = new MediaStream();
       c.addTransceiver('video', { direction: 'recvonly' }); c.addTransceiver('audio', { direction: 'recvonly' });
-      c.ontrack = e => { try { e.receiver.jitterBufferTarget = 0; } catch { } if ('playoutDelayHint' in e.receiver) e.receiver.playoutDelayHint = 0; if (e.track.kind === 'audio') { sound.srcObject = new MediaStream([e.track]); sound.play().catch(() => { }); return; } media.addTrack(e.track); video.muted = true; video.srcObject = media; video.play().catch(() => { }); };
+      c.ontrack = e => { try { e.receiver.jitterBufferTarget = 0; } catch { } if ('playoutDelayHint' in e.receiver) e.receiver.playoutDelayHint = 0; if (e.track.kind === 'audio') { sound.srcObject = new MediaStream([e.track]); listen(); return; } media.addTrack(e.track); video.muted = true; video.srcObject = media; video.play().catch(() => { }); };
       c.onconnectionstatechange = () => { if (c === pc && ['failed', 'disconnected'].includes(c.connectionState)) { clearTimeout(timer); timer = setTimeout(() => c === pc && c.connectionState !== 'connected' && connect(), 2500); } };
       timer = setTimeout(() => { if (c === pc && !video.videoWidth) { away = true; open(); } }, location.protocol === 'https:' ? 3500 : 7000); measure(c);
       await c.setLocalDescription(await c.createOffer());
@@ -118,6 +126,7 @@ function live(main) {
   main.append(h('section.card', null, stage, sir, prob, seg, mhelp, pass, isAdmin() && h('div.acts', null,
       h('button.bad', { onclick: run(async () => { if (await confirm('Bunyikan sirine sekarang?', 'Bunyikan', true)) { await api('siren', 'POST', { on: true }); refresh(); } }) }, icon('siren'), 'Sirine'),
       talk, h('button', { onclick: run(async () => (await api('light', 'POST', { on: true })).message) }, icon('light'), 'Lampu nyala'), h('button', { onclick: run(async () => (await api('light', 'POST', { on: false })).message) }, icon('light'), 'Lampu mati'),
+      h('button', { onclick: run(look) }, icon('eye'), 'Analisa'), h('button', { onclick: run(async () => { toast('Kamera berputar sambil merekam, sekitar 30 detik...'); return (await api('sweep', 'POST')).message; }) }, icon('turn'), 'Putaran 180°'),
       h('button', { onclick: run(async () => { const b = await api('live.jpg'); save(b, `cctv-${Date.now()}.jpg`); }) }, icon('cam'), 'Simpan foto'))),
     h('div', { style: 'display:grid;gap:14px;align-content:start' }, isAdmin() && h('section.card', null, h('h2', null, 'Gerakkan kamera'), pad, presets, h('button', { onclick: savePreset }, 'Simpan posisi ini')),
       h('section.card', null, h('div.row.sp', null, h('h2', null, 'Kejadian terbaru'), h('button.plain', { onclick: () => shell.go('events') }, 'Lihat semua')), recent)));
@@ -131,12 +140,20 @@ function live(main) {
     pass.textContent = s.detector?.passed ? `Hari ini lewat garis: ${s.detector.passed.in} masuk, ${s.detector.passed.out} keluar` : ''; mhelp.textContent = { normal: 'Kejadian dicatat dan dikirim ke HP.', siaga: 'Orang yang tidak dikenal langsung dianggap bahaya dan sirine menyala.', privasi: 'Kamera tidak merekam dan tidak mendeteksi.' }[s.mode] || '';
     const pk = JSON.stringify([s.problems, s.siren?.active, s.siren?.left, s.presets, s.camera?.configured]); if (pk === sig) return; sig = pk;
     prob.replaceChildren(...(s.problems?.length ? [h('div.warn', null, s.problems.map(p => h('div', null, p)), isAdmin() && !s.camera.configured && h('button.main', { onclick: wizard }, 'Atur kamera'))] : []));
-    sir.replaceChildren(...(s.siren?.active ? [h('div.siren', null, h('span', null, `Sirine menyala, ${s.siren.left} detik lagi`), isAdmin() && h('button.alarm', { onclick: run(async () => { await api('siren', 'POST', { on: false }); refresh(); }) }, 'Matikan'))] : []));
+    sir.replaceChildren(...(s.siren?.active ? [h('div.siren', null, h('span', null, s.siren.hold ? 'Sirine menyala sampai dimatikan' : `Sirine menyala, ${s.siren.left} detik lagi`), h('button', { onclick: () => alarm.hush() }, 'Senyapkan HP ini'), isAdmin() && h('button.alarm', { onclick: run(async () => { await api('siren', 'POST', { on: false }); refresh(); }) }, 'Matikan'))] : []));
     presets.replaceChildren(...(s.presets || []).map(p => h('button', { onclick: run(() => api(`presets/${p.id}/go`, 'POST').then(() => 'Menuju ' + p.name)), oncontextmenu: e => { e.preventDefault(); dropPreset(p); } }, p.name, p.home ? ' ★' : '')));
   });
   const news = async () => { try { const r = (await api('events?limit=4')).items, k = JSON.stringify(r); if (k !== last) { last = k; recent.replaceChildren(...(r.length ? r.map(card) : [h('p.empty', null, 'Belum ada kejadian')])); } } catch { } };
   news(); const t = setInterval(() => document.hidden || news(), 8000); onLeave(() => clearInterval(t));
 }
+async function look() {
+  const d = await api('analyze', 'POST');
+  sheet(h('h2', null, 'Analisa ' + jam(d.at)), h('img.big', { src: d.photo, alt: 'Gambar kamera saat ini' }), d.items.length ? h('div.list', null, d.items.map(i => h('div.row.sp', null, h('span.grow', null, h('b', null, i.label, i.plate ? ' ' + i.plate : ''), h('small', { style: 'display:block' }, i.text || 'Terlihat')), i.kind === 'orang' && meter(i.score)))) : h('p', null, 'Tidak ada orang, kendaraan, atau hewan yang terlihat saat ini.'));
+}
+const meter = n => h('span.lv.' + (n >= 75 ? 'bahaya' : n >= 40 ? 'waspada' : 'aman'), { title: 'Skor ancaman' }, `Skor ${n}/100`);
+// HP yang membuka aplikasi ikut berbunyi selama sirine menyala.
+const alarm = { ctx: null, quiet: false, t: 0, hush() { this.quiet = true; this.off(); }, off() { clearInterval(this.t); this.t = 0; this.ctx?.close(); this.ctx = null; },
+  on(active) { if (!active) { this.quiet = false; if (this.t) this.off(); return; } if (this.quiet || this.t) return; const c = this.ctx = new (window.AudioContext || window.webkitAudioContext)(), o = c.createOscillator(), g = c.createGain(); o.type = 'square'; g.gain.value = .25; o.connect(g); g.connect(c.destination); o.start(); let up = false; this.t = setInterval(() => { if (c.state === 'suspended') c.resume().catch(() => { }); o.frequency.linearRampToValueAtTime((up = !up) ? 1400 : 700, c.currentTime + .45); navigator.vibrate?.(300); }, 500); } };
 const dropPreset = async p => { if (await confirm(`Hapus posisi ${p.name}?`, 'Hapus', true)) { await api('presets/' + p.id, 'DELETE').catch(e => toast(e.message)); refresh(); } };
 function savePreset() {
   const n = h('input', { maxLength: 32, placeholder: 'Contoh: Gerbang' }), c = h('input', { type: 'checkbox' });
@@ -165,13 +182,14 @@ function hookTalk(b) {
 
 // ---------------------------------------------------------------- kejadian
 const title = e => e.who || e.label;
+const describe = p => p ? [p.activity && p.activity[0].toUpperCase() + p.activity.slice(1), [p.top && 'baju ' + p.top, p.bottom && 'celana ' + p.bottom].filter(Boolean).join(' '), p.items?.length && 'membawa ' + p.items.join(', ').toLowerCase(), p.color && 'warna ' + p.color].filter(Boolean).join(', ') : '';
 function card(e) {
   return h('button.ev', { onclick: () => detail(e) }, e.photo ? h('img.ph', { src: `/api/media/${e.id}/photo`, alt: '', loading: 'lazy' }) : h('span.ph'),
-    h('span.t', null, h('b', null, e.starred ? '★ ' : '', title(e)), h('small', null, jam(e.start, 1), e.plate ? ' · ' + e.plate : ''), LV[e.level] && h('span.lv.' + e.level, null, LV[e.level])));
+    h('span.t', null, h('b', null, e.starred ? '★ ' : '', title(e)), h('small', null, jam(e.start, 1), e.plate ? ' · ' + e.plate : ''), describe(e.profile) && h('small', null, describe(e.profile)), LV[e.level] && h('span.lv.' + e.level, null, LV[e.level])));
 }
 function detail(e, changed) {
   const d = sheet(h('h2', null, title(e)), e.clip ? h('video', { src: `/api/media/${e.id}/clip`, controls: true, playsInline: true, autoplay: true, muted: true, poster: e.photo ? `/api/media/${e.id}/photo` : '' }) : e.photo && h('img.big', { src: `/api/media/${e.id}/photo`, alt: 'Foto kejadian' }),
-    h('p', null, new Date(e.start * 1000).toLocaleString('id-ID', { dateStyle: 'full', timeStyle: 'medium' })), e.reasons.length > 0 && h('p', null, 'Alasan: ' + e.reasons.join(', ')), e.plate && h('p', null, 'Plat: ' + e.plate), e.note && h('p', null, e.note),
+    h('p', null, new Date(e.start * 1000).toLocaleString('id-ID', { dateStyle: 'full', timeStyle: 'medium' })), e.reasons.length > 0 && h('p', null, 'Alasan: ' + e.reasons.join(', ')), e.kind === 'orang' && e.profile?.score != null && h('p', null, meter(e.profile.score)), describe(e.profile) && h('p', null, describe(e.profile)), e.plate && h('p', null, 'Plat: ' + e.plate), e.note && h('p', null, e.note),
     h('div.row', null, e.clip && h('a', { href: `/api/media/${e.id}/clip?dl=1` }, 'Unduh klip'), e.photo && h('a', { href: `/api/media/${e.id}/photo?dl=1` }, 'Unduh foto')),
     isAdmin() && h('div.row', null, h('button', { onclick: run(async () => { e.starred = e.starred ? 0 : 1; await api('events/' + e.id, 'PATCH', { starred: e.starred }); changed?.(); return e.starred ? 'Disimpan, tidak akan dihapus otomatis' : 'Tanda simpan dilepas'; }) }, icon('star'), 'Simpan selamanya'),
       h('button.bad', { onclick: run(async () => { if (await confirm('Hapus kejadian ini beserta foto dan klipnya?', 'Hapus', true)) { await api('events/' + e.id, 'DELETE'); d.close(); changed?.(e.id); } }) }, 'Hapus')));
@@ -214,13 +232,15 @@ function rec(main) {
       if (!data.items.length) now.textContent = 'Belum ada rekaman yang selesai. Rekaman muncul di sini beberapa menit setelah kamera menyala.'; else now.textContent = 'Ketuk garis waktu untuk memutar';
     } catch (e) { toast(e.message); }
   }
-  main.append(h('h1', null, 'Rekaman'), h('section.card', null, video, now, day, tl, dl), h('section.card', null, h('h2', null, 'Lompat ke kejadian'), list)); load(); onLeave(() => { video.pause(); video.removeAttribute('src'); video.load(); });
+  main.append(h('h1', null, 'Rekaman'), h('section.card', null, video, now, day, tl, dl), h('section.card', null, h('h2', null, 'Lompat ke kejadian'), list), isAdmin() && h('section.card', null, h('h2', null, 'Timelapse hari ini'), h('p.dim', null, 'Seluruh hari dalam sekitar satu menit.'), h('button', { onclick: run(async () => { toast('Sedang dibuat, sekitar satu menit...'); save(await api('flash', 'POST'), 'timelapse-cctv.mp4'); }) }, 'Buat dan unduh')));
+  load(); onLeave(() => { video.pause(); video.removeAttribute('src'); video.load(); });
 }
 
 // ---------------------------------------------------------------- atur
 const fold = (t, fill) => { const b = h('div.body'); let done = false; return h('details.card', { ontoggle: e => { if (e.target.open && !done) { done = true; fill(b); } } }, h('summary', null, t), b); };
 async function set(main) {
   main.append(h('h1', null, 'Atur'), h('p.dim', null, `Masuk sebagai ${me.name} (${me.role}).`));
+  const look = h('select', { onchange: () => { store('tampilan', look.value); theme(); } }, [['gelap', 'Gelap'], ['terang', 'Terang'], ['hp', 'Ikut HP']].map(([v, t]) => h('option', { value: v, selected: v === (store('tampilan') || 'gelap') }, t))); main.append(h('label.f', null, h('span', null, 'Tampilan'), look));
   const out = h('button', { onclick: run(async () => { await api('logout', 'POST'); me = null; login(); }) }, 'Keluar');
   if (!isAdmin()) return main.append(h('p', null, 'Hanya admin yang bisa mengubah pengaturan.'), out);
   let s; try { s = await api('settings'); } catch (e) { return main.append(h('p', null, e.message), out); }
@@ -287,6 +307,9 @@ function system(box) {
   if (window.isSecureContext) navigator.serviceWorker?.register('/sw.js').catch(() => { });
   const m = location.hash.match(/^#kode=([\w-]+)$/); let err = '';
   if (m) { history.replaceState(null, '', '/'); try { me = await api('pair', 'POST', { code: m[1] }); } catch (e) { err = e.message; } }
+  const tg = new URLSearchParams(location.hash.slice(1)).get('tgWebAppData');
+  if (tg) history.replaceState(null, '', '/');
   if (!me) try { me = await api('me'); } catch { }
+  if (!me && tg) try { me = await api('telegram', 'POST', { data: tg }); } catch (e) { err = e.message; }
   me ? shell() : login(err);
 })();
