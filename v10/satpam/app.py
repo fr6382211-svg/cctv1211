@@ -92,7 +92,7 @@ def status() -> dict:
         "version": VERSION, "release": (updater.current() or "")[:7], "uptime": int(time.time() - BOOT), "mode": cfg.mode, "problems": problems,
         "camera": {"name": cfg.camera_name, "online": reader.online(), "configured": bool(cfg.rtsp_url), "state": keeper.state, "detail": keeper.detail, **info},
         "recorder": {"running": recorder.running, "wanted": recorder.wanted(), "error": recorder.error},
-        "detector": {"ready": detector.model is not None, "error": detector.error, "fps": detector.fps, "boxes": detector.boxes, "event": bool(detector.event)},
+        "detector": {"ready": detector.model is not None, "error": detector.error, "model": detector.name, "passed": detector.today() if any(z["type"] == "garis" for z in cfg.zones) else None, "fps": detector.fps, "boxes": detector.boxes, "event": bool(detector.event)},
         "siren": siren.status(), "disk": {"free": round(du.free / 1e9, 1), "total": round(du.total / 1e9, 1)},
         "notify": alerts.status(), "telegram_bot": bot_state, "tunnel": {"url": tunnel.link(), "error": tunnel.error if cfg.tunnel else ""},
         "backup": {"gdrive": {**backup.state["gdrive"], "on": backup.drive_ready()}, "r2": {**backup.state["r2"], "on": backup.r2_ready()}},

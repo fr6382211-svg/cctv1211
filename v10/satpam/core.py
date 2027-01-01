@@ -193,6 +193,13 @@ FIELDS: tuple[Field, ...] = (
     F("night_start", "time", "22:00", "Deteksi", "Jam rawan mulai", "Orang yang muncul di jam rawan ditandai waspada.", "SUSPICIOUS_START"),
     F("night_end", "time", "05:00", "Deteksi", "Jam rawan selesai", "", "SUSPICIOUS_END"),
     F("read_plates", "bool", True, "Deteksi", "Baca plat nomor", "", "PLATE_OCR_ENABLED"),
+    F("detect_fall", "bool", True, "Deteksi", "Deteksi orang jatuh", "Dihitung bila orang yang tadinya berdiri terbaring beberapa detik."),
+    F("detect_run", "bool", True, "Deteksi", "Deteksi orang berlari", "Ditandai waspada hanya pada jam rawan."),
+    F("detect_bag", "bool", True, "Deteksi", "Deteksi barang tertinggal", "Tas, ransel, atau koper yang ditinggal pemiliknya."),
+    F("bag_seconds", "int", 60, "Deteksi", "Barang dianggap tertinggal setelah (detik)", "", "", 20, 3600),
+    F("crowd", "int", 5, "Deteksi", "Ramai mulai dari (orang)", "0 berarti mati.", "", 0, 30),
+    F("detect_parked", "bool", True, "Deteksi", "Jaga kendaraan parkir", "Lapor bila motor atau mobil yang sudah parkir berpindah."),
+    F("detect_tamper", "bool", True, "Deteksi", "Deteksi kamera ditutup"),
     F("zones", "json", [], "", "Zona"),
 
     F("arm_schedule", "bool", False, "Siaga", "Siaga otomatis sesuai jam"),
@@ -310,7 +317,7 @@ def clean_zones(raw: Any) -> list[dict]:
             pts = [[min(1.0, max(0.0, float(x))), min(1.0, max(0.0, float(y)))] for x, y in z["points"]][:24]
         except (KeyError, TypeError, ValueError):
             continue
-        if len(pts) >= 3 and z.get("type") in ("bahaya", "abaikan"):
+        if (len(pts) >= 3 and z.get("type") in ("bahaya", "abaikan")) or (len(pts) == 2 and z.get("type") == "garis" and pts[0] != pts[1]):
             out.append({"type": z["type"], "name": str(z.get("name") or "")[:40], "points": pts})
     return out[:20]
 

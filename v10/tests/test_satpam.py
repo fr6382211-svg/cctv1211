@@ -211,6 +211,71 @@ def uji_klik_update():
     assert supervisor.choose()[0] == "" and updater.current() == "d" * 40
 
 
+def _adegan(step, secs, fps=5, t0=2e9):
+    """Putar adegan buatan: step(detik) mengembalikan daftar (jenis, nama, kotak)."""
+    import numpy as np
+    from v10.satpam import detect
+    d, hasil = detect.Detector(), []
+    d._open = lambda kind, label, level, reasons, *a: hasil.append((label, level, list(reasons)))
+    d._identify = lambda *a: None
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    for i in range(int(secs * fps)):
+        now = t0 + i / fps
+        d.event = None
+        d._tracks(frame, d.tracker.update([(k, n, b, 0.9) for k, n, b in step(i / fps)], now), now)
+    return hasil
+
+
+def _ada(hasil, alasan):
+    return any(alasan in r for _, _, r in hasil)
+
+
+def uji_deteksi_perilaku():
+    cfg.update({"zones": [], "night_start": "", "night_end": "", "mode": "normal", "crowd": 3, "bag_seconds": 20})
+    orang = lambda x, w=.08: ("orang", "Orang", (x, .3, x + w, .7))
+    jalan, lari = _adegan(lambda t: [orang(.05 + t * .05)], 6), _adegan(lambda t: [orang(.05 + t * .45)], 2)
+    assert not _ada(jalan, "berlari") and _ada(lari, "berlari")
+    assert _ada(_adegan(lambda t: [orang(.1), orang(.4), orang(.7)], 2), "ramai")
+    assert not _ada(_adegan(lambda t: [orang(.1), orang(.4)], 2), "ramai")
+    tas = ("barang", "Tas", (.5, .6, .55, .7))
+    assert _ada(_adegan(lambda t: [tas] + ([orang(.48)] if t < 5 else []), 32), "barang tertinggal")
+    assert not _ada(_adegan(lambda t: [tas, orang(.48)], 40), "barang tertinggal"), "pemiliknya masih di dekatnya"
+    motor = lambda x: ("kendaraan", "Motor", (x, .5, x + .1, .7))
+    assert _ada(_adegan(lambda t: [motor(.3 if t < 130 else .3 + (t - 130) * .03)], 145), "motor yang parkir berpindah")
+    assert not _adegan(lambda t: [motor(.3 + .01 * (int(t * 5) % 2))], 145), "motor parkir tidak dilaporkan"
+
+
+def uji_garis_hitung():
+    from v10.satpam.detect import Detector
+    cfg.update({"zones": [{"type": "garis", "points": [[.5, 1], [.5, 0]]}]})
+    db.set_meta("lewat", "")
+    o = lambda x: [("orang", "Orang", (x, .3, x + .08, .7))]
+    assert _ada(_adegan(lambda t: o(.2 + t * .1), 6), "masuk lewat garis")
+    assert _ada(_adegan(lambda t: o(.8 - t * .1), 6), "keluar lewat garis")
+    d = Detector.today()
+    assert (d["in"], d["out"]) == (1, 1), d
+    cfg.update({"zones": []})
+
+
+def uji_kamera_ditutup():
+    import numpy as np
+    from v10.satpam import detect
+    d, sent, asli = detect.Detector(), [], alerts.send
+    terang = np.random.default_rng(0).integers(0, 255, (90, 160, 3), np.uint8).repeat(8, 0).repeat(8, 1)
+    alerts.send = lambda *a, **k: sent.append(a[0])
+    try:
+        for t in range(20):
+            d._tamper(terang, 1000 + t * 2)
+        for t in range(3):
+            d._tamper(terang // 60, 1040 + t * 2)
+        assert not sent, "gelap sebentar belum dilaporkan"
+        for t in range(3, 12):
+            d._tamper(terang // 60, 1040 + t * 2)
+        assert len(sent) == 1, sent
+    finally:
+        alerts.send = asli
+
+
 def uji_satu_pengawas():
     a = supervisor.single_instance()
     assert a and supervisor.single_instance() is None

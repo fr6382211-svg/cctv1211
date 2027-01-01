@@ -30,6 +30,7 @@ main{padding:14px;display:grid;gap:14px}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.row.sp{justify-content:space-between}.grow{flex:1;min-width:0}
 .stage{position:relative;background:#000;aspect-ratio:16/9;margin:-14px -14px 0;overflow:hidden}
 .stage video,.stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.marks{position:absolute;inset:0;pointer-events:none}.marks>div{position:absolute;border:2px solid #ff5a4d;border-radius:6px;transition:left .12s linear,top .12s linear,width .12s linear,height .12s linear}.marks>.kendaraan{border-color:#35a7ff}.marks>.hewan{border-color:#5fd06a}.marks>.barang{border-color:#ffcc33}.marks span{position:absolute;left:-2px;bottom:100%;font-size:11px;line-height:1.5;padding:0 6px;background:#000b;color:#fff;border-radius:5px;white-space:nowrap}
 .stage .msg{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:#dfe7e4;padding:20px}
 .tag{position:absolute;left:10px;top:10px;background:#000a;color:#fff;border-radius:7px;padding:3px 9px;font-size:.8rem;display:flex;gap:7px;align-items:center}
 .dot{width:9px;height:9px;border-radius:50%;background:#e5534b}.dot.ok{background:#45c486}

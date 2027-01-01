@@ -26,7 +26,7 @@ const run = fn => async ev => { const b = ev?.currentTarget; if (b?.disabled) re
 function sheet(...kids) { const d = h('dialog', { onclick: e => e.target === d && d.close(), onclose: () => { d.querySelectorAll('video').forEach(v => v.pause()); d.remove(); } }, h('div.in', null, kids, h('button', { onclick: () => d.close() }, 'Tutup'))); document.body.append(d); d.showModal(); return d; }
 const confirm = (text, yes, bad) => new Promise(done => { const d = h('dialog', { onclose: () => { d.remove(); done(d.returnValue === 'y'); } }, h('div.in', null, h('p', null, text), h('div.row', null, h('button' + (bad ? '.alarm' : '.main'), { onclick: () => d.close('y') }, yes), h('button', { onclick: () => d.close('') }, 'Batal')))); document.body.append(d); d.showModal(); });
 const jam = (t, d) => new Date(t * 1000).toLocaleString('id-ID', d ? { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' } : { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-const LV = { waspada: 'Waspada', bahaya: 'Bahaya' }, KIND = { orang: 'Orang', kendaraan: 'Kendaraan', hewan: 'Hewan', gerakan: 'Gerakan', sistem: 'Sistem' };
+const LV = { waspada: 'Waspada', bahaya: 'Bahaya' }, KIND = { orang: 'Orang', kendaraan: 'Kendaraan', hewan: 'Hewan', gerakan: 'Gerakan', sistem: 'Sistem', barang: 'Barang' };
 let me = null, st = null, view = 'live', poll = 0, clean = [];
 const isAdmin = () => me?.role === 'admin';
 const onLeave = f => clean.push(f);
@@ -57,36 +57,65 @@ const watch = f => { subs.add(f); onLeave(() => subs.delete(f)); if (st) f(st); 
 function live(main) {
   main.className = 'home';
   const video = h('video', { autoplay: true, playsInline: true, muted: true }), img = h('img', { alt: 'Siaran kamera', hidden: true }), msg = h('div.msg', null, 'Menyambungkan...'), dot = h('span.dot'), tagt = h('span', null, 'Langsung');
-  const mute = h('button', { 'aria-label': 'Suara', onclick: () => { video.muted = !video.muted; mute.replaceChildren(icon(video.muted ? 'mute' : 'sound')); video.play().catch(() => { }); } }, icon('mute'));
-  const stage = h('div.stage', null, video, img, msg, h('span.tag', null, dot, tagt), h('div.over', null, mute, h('button', { 'aria-label': 'Layar penuh', onclick: () => (stage.requestFullscreen ? stage.requestFullscreen() : video.webkitEnterFullscreen?.()) }, icon('full'))));
-  let pc, dead = false, timer, plain = false, wantOn = false;
-  const shut = () => { clearTimeout(timer); pc?.close(); pc = null; video.srcObject = null; img.removeAttribute('src'); img.hidden = true; };
-  const fallback = () => { if (dead || !wantOn) return; shut(); plain = true; img.hidden = false; img.src = '/api/live.mjpeg?t=' + Date.now(); msg.hidden = true; mute.hidden = true; img.onerror = () => { if (!dead && plain) { msg.hidden = false; msg.textContent = 'Siaran terputus, mencoba lagi...'; timer = setTimeout(connect, 4000); } }; };
+  // Suara di elemen terpisah: bila digabung, peramban menahan gambar untuk menunggu suara yang masih diubah formatnya.
+  const sound = h('audio', { autoplay: true, muted: true }), marks = h('div.marks', { 'aria-hidden': 'true' }), lag = h('span');
+  const mute = h('button', { 'aria-label': 'Suara', onclick: () => { const q = sound.muted; sound.muted = !q; video.muted = pc ? true : !q; mute.replaceChildren(icon(q ? 'sound' : 'mute')); (pc ? sound : video).play().catch(() => { }); } }, icon('mute'));
+  const stage = h('div.stage', null, video, sound, img, marks, msg, h('span.tag', null, dot, tagt, lag), h('div.over', null, mute, h('button', { 'aria-label': 'Layar penuh', onclick: () => (stage.requestFullscreen ? stage.requestFullscreen() : video.webkitEnterFullscreen?.()) }, icon('full'))));
+  let pc, dead = false, timer, plain = false, wantOn = false, pipe = null, meter, es, away = false;
+  const shut = () => { clearTimeout(timer); clearInterval(meter); lag.textContent = ''; es?.close(); es = null; marks.replaceChildren(); pipe?.abort(); pipe = null; pc?.close(); pc = null; sound.srcObject = null; video.srcObject = null; if (video.src) { video.removeAttribute('src'); video.load(); } img.removeAttribute('src'); img.hidden = true; };
+  const fallback = () => { if (dead || !wantOn) return; shut(); watchBoxes(); plain = true; img.hidden = false; img.src = '/api/live.mjpeg?t=' + Date.now(); msg.hidden = true; mute.hidden = true; img.onerror = () => { if (!dead && plain) { msg.hidden = false; msg.textContent = 'Siaran terputus, mencoba lagi...'; timer = setTimeout(connect, 4000); } }; };
+  // Kotak deteksi didorong server begitu jadi.
+  const watchBoxes = () => { es?.close(); es = new EventSource('/api/live/boxes'); const live = new Map(); es.onmessage = e => { const now = new Set(), n = {}; for (const b of JSON.parse(e.data)) { const key = b.id ?? b.kind + (n[b.kind] = (n[b.kind] || 0) + 1); now.add(key); let d = live.get(key); if (!d) { d = h('div.' + b.kind, null, h('span')); live.set(key, d); marks.append(d); } const [x, y, X, Y] = b.box; d.style.cssText = `left:${x * 100}%;top:${y * 100}%;width:${(X - x) * 100}%;height:${(Y - y) * 100}%`; d.firstChild.textContent = b.label; } for (const [k, d] of live) if (!now.has(k)) { d.remove(); live.delete(k); } }; };
+  // Jeda yang bisa diukur HP: perjalanan di jaringan ditambah antrean pemutar. Jeda di dalam kamera tidak termasuk.
+  const measure = c => { let was = null, still = 0; meter = setInterval(async () => { if (c !== pc) return; let v, rtt = 0; (await c.getStats()).forEach(s => { if (s.type === 'inbound-rtp' && s.kind === 'video') v = s; if (s.type === 'candidate-pair' && s.nominated && s.currentRoundTripTime) rtt = s.currentRoundTripTime; }); if (!v || c !== pc) return;
+    if (was) { const n = v.jitterBufferEmittedCount - was.jitterBufferEmittedCount; if (n > 0) { still = 0; lag.textContent = ' · ' + ((v.jitterBufferDelay - was.jitterBufferDelay) / n + rtt / 2).toFixed(2).replace('.', ',') + ' dtk'; } else if (++still >= 3) connect(); } was = v; }, 1500); };
+  // Dari luar rumah: video H.264 yang sama lewat HTTPS, dengan pemutar yang selalu mengejar gambar terbaru.
+  async function stream() {
+    const MS = window.ManagedMediaSource || window.MediaSource; if (dead || !wantOn) return; if (!MS) return fallback(); shut(); watchBoxes(); msg.hidden = false; msg.textContent = 'Menyambungkan...'; mute.hidden = false;
+    const ctl = pipe = new AbortController(), ok = () => ctl === pipe && !dead, again = () => { if (ok()) { shut(); timer = setTimeout(stream, 1500); } };
+    try {
+      const ms = new MS(); video.disableRemotePlayback = true; video.src = URL.createObjectURL(ms); await new Promise(r => ms.addEventListener('sourceopen', r, { once: true })); if (!ok()) return;
+      const opus = MS.isTypeSupported('video/mp4; codecs="avc1.64001f,opus"'), res = await fetch('/api/live.mp4?audio=' + (opus ? 1 : 0), { signal: ctl.signal }); if (!res.ok) throw new Error('siaran');
+      const rd = res.body.getReader(); let head = new Uint8Array(0), sb, t0 = 0, m0 = 0; const q = [];
+      const put = () => { if (!sb || sb.updating || !q.length) return; sb.appendBuffer(q.shift()); };
+      for (; ;) {
+        const { value, done } = await rd.read(); if (done || !ok()) break;
+        if (!sb) {
+          const j = new Uint8Array(head.length + value.length); j.set(head); j.set(value, head.length); head = j; const s = new TextDecoder('latin1').decode(head), i = s.indexOf('avcC'); if (i < 0 || s.indexOf('moof') < 0) { if (head.length > 4e6) throw new Error('format'); continue; }
+          const hx = [5, 6, 7].map(k => head[i + k].toString(16).padStart(2, '0')).join(''), type = `video/mp4; codecs="avc1.${hx}${/Opus/.test(s) ? ',opus' : ''}"`; if (!MS.isTypeSupported(type)) { fallback(); return; }
+          sb = ms.addSourceBuffer(type); sb.mode = 'segments'; sb.onupdateend = () => { const b = video.buffered; if (b.length) { const end = b.end(b.length - 1), d = end - video.currentTime; if (!t0) { t0 = performance.now(); m0 = end; } if (d > 1.5 || video.currentTime < b.start(0)) video.currentTime = Math.max(b.start(0), end - .25); else video.playbackRate = d > .6 ? 1.15 : 1; if (video.paused) video.play().catch(() => { }); const late = (performance.now() - t0) / 1000 - (end - m0); lag.textContent = ' · ' + (Math.max(0, late) + Math.max(0, d)).toFixed(1).replace('.', ',') + ' dtk'; if (late > 4) return again(); if (!sb.updating && end - b.start(0) > 40) { sb.remove(0, end - 15); return; } } put(); };
+          q.push(head);
+        } else q.push(value);
+        put();
+      } again();
+    } catch { if (ok()) { if (video.videoWidth) again(); else fallback(); } }
+  }
+  const open = () => { if (wantOn && !dead) away ? stream() : connect(); };
   async function connect() {
-    if (dead || !wantOn) return; shut(); plain = false; mute.hidden = false; msg.hidden = false; msg.textContent = 'Menyambungkan...';
+    if (dead || !wantOn) return; shut(); watchBoxes(); plain = false; mute.hidden = false; msg.hidden = false; msg.textContent = 'Menyambungkan...';
     if (!window.RTCPeerConnection) return fallback();
     try {
       const c = pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] }), media = new MediaStream();
       c.addTransceiver('video', { direction: 'recvonly' }); c.addTransceiver('audio', { direction: 'recvonly' });
-      c.ontrack = e => { media.addTrack(e.track); if (!video.srcObject) video.srcObject = media; video.play().catch(() => { }); };
+      c.ontrack = e => { try { e.receiver.jitterBufferTarget = 0; } catch { } if ('playoutDelayHint' in e.receiver) e.receiver.playoutDelayHint = 0; if (e.track.kind === 'audio') { sound.srcObject = new MediaStream([e.track]); sound.play().catch(() => { }); return; } media.addTrack(e.track); video.muted = true; video.srcObject = media; video.play().catch(() => { }); };
       c.onconnectionstatechange = () => { if (c === pc && ['failed', 'disconnected'].includes(c.connectionState)) { clearTimeout(timer); timer = setTimeout(() => c === pc && c.connectionState !== 'connected' && connect(), 2500); } };
-      timer = setTimeout(() => c === pc && !video.videoWidth && fallback(), 8000);
+      timer = setTimeout(() => { if (c === pc && !video.videoWidth) { away = true; open(); } }, location.protocol === 'https:' ? 3500 : 7000); measure(c);
       await c.setLocalDescription(await c.createOffer());
       await new Promise(r => { if (c.iceGatheringState === 'complete') return r(); c.onicegatheringstatechange = () => c.iceGatheringState === 'complete' && r(); setTimeout(r, 1200); });
       const a = await api('live/webrtc', 'POST', { sdp: c.localDescription.sdp }); if (c !== pc) return;
       await c.setRemoteDescription({ type: 'answer', sdp: a.sdp });
-    } catch { if (!dead) fallback(); }
+    } catch { if (!dead) { away = true; open(); } }
   }
   video.onplaying = () => { msg.hidden = true; };
-  const sleep = () => { if (document.hidden) shut(); else if (wantOn) connect(); };
+  const sleep = () => { if (document.hidden) shut(); else open(); };
   document.addEventListener('visibilitychange', sleep); onLeave(() => { dead = true; shut(); document.removeEventListener('visibilitychange', sleep); });
 
   const seg = h('div.seg', { role: 'group', 'aria-label': 'Mode' }, [['normal', 'Normal'], ['siaga', 'Siaga'], ['privasi', 'Privasi']].map(([m, t]) => h('button' + (m === 'siaga' ? '.hot' : ''), { 'data-m': m, disabled: !isAdmin(), onclick: async () => { try { await api('mode', 'POST', { mode: m }); refresh(); } catch (e) { toast(e.message); } } }, t)));
-  const mhelp = h('small'), prob = h('div'), sir = h('div'), recent = h('div.grid'), presets = h('div.row');
+  const mhelp = h('small'), pass = h('small'), prob = h('div'), sir = h('div'), recent = h('div.grid'), presets = h('div.row');
   const press = (to, ic, label) => h('button', { 'aria-label': label, onclick: run(() => api('move', 'POST', { to }).then(() => { })) }, icon(ic));
   const pad = h('div.pad', null, press('jauh', 'zout', 'Perkecil'), press('atas', 'up', 'Atas'), press('dekat', 'zin', 'Perbesar'), press('kiri', 'left', 'Kiri'), h('button', { 'aria-label': 'Posisi utama', onclick: run(() => { const p = st?.presets?.find(x => x.home); if (!p) throw new Error('Simpan dulu satu posisi utama'); return api(`presets/${p.id}/go`, 'POST').then(() => 'Menuju ' + p.name); }) }, icon('home')), press('kanan', 'right', 'Kanan'), h('span'), press('bawah', 'down', 'Bawah'));
   const talk = h('button', null, icon('mic'), 'Tahan untuk bicara'); hookTalk(talk);
-  main.append(h('section.card', null, stage, sir, prob, seg, mhelp, isAdmin() && h('div.acts', null,
+  main.append(h('section.card', null, stage, sir, prob, seg, mhelp, pass, isAdmin() && h('div.acts', null,
       h('button.bad', { onclick: run(async () => { if (await confirm('Bunyikan sirine sekarang?', 'Bunyikan', true)) { await api('siren', 'POST', { on: true }); refresh(); } }) }, icon('siren'), 'Sirine'),
       talk, h('button', { onclick: run(async () => (await api('light', 'POST', { on: true })).message) }, icon('light'), 'Lampu nyala'), h('button', { onclick: run(async () => (await api('light', 'POST', { on: false })).message) }, icon('light'), 'Lampu mati'),
       h('button', { onclick: run(async () => { const b = await api('live.jpg'); save(b, `cctv-${Date.now()}.jpg`); }) }, icon('cam'), 'Simpan foto'))),
@@ -96,10 +125,10 @@ function live(main) {
   watch(s => {
     const on = !!s.camera?.online && !s.off, priv = s.mode === 'privasi';
     dot.className = 'dot' + (on && !priv ? ' ok' : ''); tagt.textContent = s.off ? 'Laptop tidak terjangkau' : priv ? 'Privasi' : on ? 'Langsung' : 'Terputus';
-    const want = on && !priv; if (want !== wantOn) { wantOn = want; if (want) connect(); else shut(); }
+    const want = on && !priv; if (want !== wantOn) { wantOn = want; if (want) open(); else shut(); }
     if (!want) { msg.hidden = false; msg.textContent = s.off || (priv ? 'Mode privasi aktif. Kamera tidak ditayangkan dan tidak direkam.' : s.camera?.configured === false ? 'Kamera belum diatur' : 'Kamera terputus, sedang disambungkan lagi...'); }
     seg.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === s.mode));
-    mhelp.textContent = { normal: 'Kejadian dicatat dan dikirim ke HP.', siaga: 'Orang yang tidak dikenal langsung dianggap bahaya dan sirine menyala.', privasi: 'Kamera tidak merekam dan tidak mendeteksi.' }[s.mode] || '';
+    pass.textContent = s.detector?.passed ? `Hari ini lewat garis: ${s.detector.passed.in} masuk, ${s.detector.passed.out} keluar` : ''; mhelp.textContent = { normal: 'Kejadian dicatat dan dikirim ke HP.', siaga: 'Orang yang tidak dikenal langsung dianggap bahaya dan sirine menyala.', privasi: 'Kamera tidak merekam dan tidak mendeteksi.' }[s.mode] || '';
     const pk = JSON.stringify([s.problems, s.siren?.active, s.siren?.left, s.presets, s.camera?.configured]); if (pk === sig) return; sig = pk;
     prob.replaceChildren(...(s.problems?.length ? [h('div.warn', null, s.problems.map(p => h('div', null, p)), isAdmin() && !s.camera.configured && h('button.main', { onclick: wizard }, 'Atur kamera'))] : []));
     sir.replaceChildren(...(s.siren?.active ? [h('div.siren', null, h('span', null, `Sirine menyala, ${s.siren.left} detik lagi`), isAdmin() && h('button.alarm', { onclick: run(async () => { await api('siren', 'POST', { on: false }); refresh(); }) }, 'Matikan'))] : []));
@@ -150,7 +179,7 @@ function detail(e, changed) {
 function events(main) {
   let kind = '', level = '', items = [], busy = false, end = false;
   const grid = h('div.grid'), more = h('button', { onclick: () => load() }, 'Muat lebih banyak');
-  const opts = [['Semua', '', ''], ['Perlu perhatian', '', 'penting'], ['Orang', 'orang', ''], ['Kendaraan', 'kendaraan', ''], ['Hewan', 'hewan', ''], ['Gerakan', 'gerakan', '']];
+  const opts = [['Semua', '', ''], ['Perlu perhatian', '', 'penting'], ['Orang', 'orang', ''], ['Kendaraan', 'kendaraan', ''], ['Hewan', 'hewan', ''], ['Barang', 'barang', ''], ['Gerakan', 'gerakan', '']];
   const chips = h('div.chips', null, opts.map(([t, k, l], i) => h('button', { 'aria-pressed': String(!i), onclick: e => { kind = k; level = l; chips.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b === e.currentTarget)); items = []; end = false; grid.replaceChildren(); load(); } }, t)));
   const draw = () => { grid.replaceChildren(...items.map(card)); if (!items.length) grid.replaceChildren(h('p.empty', null, 'Belum ada kejadian di sini')); more.hidden = end; };
   async function load() {
@@ -220,11 +249,12 @@ function wizard() {
 function zones(box, list) {
   let zs = structuredClone(list), draft = [], type = 'bahaya';
   const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg'), img = h('img', { src: '/api/live.jpg?' + Date.now(), alt: 'Gambar kamera' }); svg.setAttribute('viewBox', '0 0 1000 1000'); svg.setAttribute('preserveAspectRatio', 'none');
+  const line = pts => { const g = document.createElementNS(NS, 'g'), [a, b] = pts.map(([x, y]) => [x * 1000, y * 1000]), mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2, k = 16 / 9, dx = (b[0] - a[0]) * k, dy = b[1] - a[1], n = Math.hypot(dx, dy) || 1, tip = [mx - dy / n * 90 / k, my + dx / n * 90]; for (const [u, v, w] of [[a, b, 5], [[mx, my], tip, 3]]) { const l = document.createElementNS(NS, 'line'); l.setAttribute('x1', u[0]); l.setAttribute('y1', u[1]); l.setAttribute('x2', v[0]); l.setAttribute('y2', v[1]); l.setAttribute('stroke', '#ffd24a'); l.setAttribute('stroke-width', w); l.setAttribute('vector-effect', 'non-scaling-stroke'); g.append(l); } const c = document.createElementNS(NS, 'ellipse'); c.setAttribute('cx', tip[0]); c.setAttribute('cy', tip[1]); c.setAttribute('rx', 9); c.setAttribute('ry', 16); c.setAttribute('fill', '#ffd24a'); g.append(c); return g; };
   const poly = (pts, t, open) => { const p = document.createElementNS(NS, open ? 'polyline' : 'polygon'); p.setAttribute('points', pts.map(([x, y]) => `${x * 1000},${y * 1000}`).join(' ')); p.setAttribute('fill', open ? 'none' : t === 'bahaya' ? '#e5393555' : '#0009'); p.setAttribute('stroke', t === 'bahaya' ? '#ff6b61' : '#ddd'); p.setAttribute('stroke-width', '3'); p.setAttribute('vector-effect', 'non-scaling-stroke'); return p; };
-  const names = h('div.list'), draw = () => { svg.replaceChildren(...zs.map(z => poly(z.points, z.type)), ...(draft.length ? [poly(draft.length > 1 ? draft : [draft[0], [draft[0][0] + .006, draft[0][1]]], type, true)] : [])); names.replaceChildren(...zs.map((z, i) => h('div.row.sp', null, `${i + 1}. ${z.type === 'bahaya' ? 'Zona bahaya' : 'Diabaikan'}`, h('button.bad', { onclick: () => { zs.splice(i, 1); draw(); } }, 'Hapus')))); };
-  svg.addEventListener('click', e => { const b = svg.getBoundingClientRect(); draft.push([(e.clientX - b.left) / b.width, (e.clientY - b.top) / b.height]); draw(); });
-  const sel = h('select', { onchange: () => { type = sel.value; draw(); } }, h('option', { value: 'bahaya' }, 'Zona bahaya: siapa pun yang masuk langsung dilaporkan'), h('option', { value: 'abaikan' }, 'Abaikan: gerakan di sini tidak dilihat'));
-  box.append(h('p', null, 'Ketuk gambar di beberapa titik untuk mengelilingi area, lalu tekan Tutup area.'), sel, h('div.zone', null, img, svg), h('div.row', null, h('button', { onclick: () => { if (draft.length < 3) return toast('Minimal tiga titik'); zs.push({ type, points: draft }); draft = []; draw(); } }, 'Tutup area'), h('button', { onclick: () => { draft.pop(); draw(); } }, 'Mundur satu titik')), names, h('button.main', { onclick: run(async () => { await api('settings', 'POST', { zones: zs }); return 'Zona tersimpan'; }) }, 'Simpan zona')); draw();
+  const names = h('div.list'), draw = () => { svg.replaceChildren(...zs.map(z => z.type === 'garis' ? line(z.points) : poly(z.points, z.type)), ...(draft.length ? [poly(draft.length > 1 ? draft : [draft[0], [draft[0][0] + .006, draft[0][1]]], type, true)] : [])); names.replaceChildren(...zs.map((z, i) => h('div.row.sp', null, h('span.grow', null, `${i + 1}. ${{ bahaya: 'Zona bahaya', garis: 'Garis hitung' }[z.type] || 'Diabaikan'}`), z.type === 'garis' && h('button', { onclick: () => { z.points.reverse(); draw(); } }, 'Balik arah'), h('button.bad', { onclick: () => { zs.splice(i, 1); draw(); } }, 'Hapus')))); };
+  svg.addEventListener('click', e => { const b = svg.getBoundingClientRect(); draft.push([(e.clientX - b.left) / b.width, (e.clientY - b.top) / b.height]); if (type === 'garis' && draft.length === 2) { zs.push({ type, points: draft }); draft = []; } draw(); });
+  const sel = h('select', { onchange: () => { type = sel.value; draft = []; draw(); } }, h('option', { value: 'bahaya' }, 'Zona bahaya: siapa pun yang masuk langsung dilaporkan'), h('option', { value: 'abaikan' }, 'Abaikan: gerakan di sini tidak dilihat'), h('option', { value: 'garis' }, 'Garis hitung: orang masuk dan keluar'));
+  box.append(h('p', null, 'Ketuk gambar di beberapa titik untuk mengelilingi area, lalu tekan Tutup area. Untuk garis hitung cukup dua titik; tanda bulat menunjukkan arah masuk.'), sel, h('div.zone', null, img, svg), h('div.row', null, h('button', { onclick: () => { if (type === 'garis') return toast('Ketuk dua titik di gambar'); if (draft.length < 3) return toast('Minimal tiga titik'); zs.push({ type, points: draft }); draft = []; draw(); } }, 'Tutup area'), h('button', { onclick: () => { draft.pop(); draw(); } }, 'Mundur satu titik')), names, h('button.main', { onclick: run(async () => { await api('settings', 'POST', { zones: zs }); return 'Zona tersimpan'; }) }, 'Simpan zona')); draw();
 }
 async function people(box) {
   const draw = async () => {
@@ -247,7 +277,7 @@ async function users(box) {
 function askBox(box) { const q = h('input', { placeholder: 'Contoh: siapa saja yang datang semalam?', maxLength: 500 }), a = h('p', { 'aria-live': 'polite' }); box.append(h('p.dim', null, 'Yang dikirim ke layanan AI hanya catatan kejadian, bukan gambar.'), q, h('button.main', { onclick: run(async () => { if (!q.value.trim()) return; a.textContent = 'Sedang dijawab...'; try { a.textContent = (await api('ask', 'POST', { q: q.value })).answer; } catch (e) { a.textContent = ''; throw e; } }) }, 'Tanya'), a); }
 function system(box) {
   let boot = null; const info = h('div.list'), auto = h('div.box', { hidden: true }, h('p', null, 'CCTV menyala saat Windows login. Supaya menyala juga sebelum login, misalnya sesudah mati listrik, Windows butuh satu klik Ya dengan mouse di laptop server.'), h('button', { onclick: run(async () => (await api('autostart', 'POST', {})).message) }, 'Tampilkan tombol Ya di laptop server')); watch(s => { boot = s.autostart ?? null; auto.hidden = boot !== false; if (s.off || !s.backup) return; const b = (n, x) => `${n}: ${!x.on ? 'belum diatur' : x.error ? 'bermasalah, ' + x.error : x.last ? 'terakhir ' + jam(x.last, 1) : 'siap'}`;
-    info.replaceChildren(...[`Versi ${s.version} ${s.release}`, `Menyala ${Math.floor(s.uptime / 3600)} jam ${Math.floor(s.uptime % 3600 / 60)} menit`, `Sisa disk ${s.disk.free} dari ${s.disk.total} GB`, b('Google Drive', s.backup.gdrive), b('Cloudflare R2', s.backup.r2), s.tunnel.url ? 'Link luar rumah: ' + s.tunnel.url : 'Link luar rumah: ' + (s.tunnel.error || 'mati'), s.update.error && 'Pembaruan: ' + s.update.error].filter(Boolean).map(t => h('div', { style: 'overflow-wrap:anywhere' }, t))); });
+    info.replaceChildren(...[`Versi ${s.version} ${s.release}`, `Model deteksi: ${s.detector.model || 'sedang disiapkan'}`, `Menyala ${Math.floor(s.uptime / 3600)} jam ${Math.floor(s.uptime % 3600 / 60)} menit`, `Sisa disk ${s.disk.free} dari ${s.disk.total} GB`, b('Google Drive', s.backup.gdrive), b('Cloudflare R2', s.backup.r2), s.tunnel.url ? 'Link luar rumah: ' + s.tunnel.url : 'Link luar rumah: ' + (s.tunnel.error || 'mati'), s.update.error && 'Pembaruan: ' + s.update.error].filter(Boolean).map(t => h('div', { style: 'overflow-wrap:anywhere' }, t))); });
   box.append(info, auto, h('button', { onclick: run(async () => { const b = await api('report', 'POST'); save(b, 'laporan-cctv.pdf'); }) }, 'Unduh laporan hari ini'), h('button', { onclick: run(async () => (await api('update', 'POST')).message) }, 'Periksa pembaruan'),
     h('button', { onclick: run(async () => { if (await confirm('Mulai ulang aplikasi CCTV? Rekaman berhenti sekitar 30 detik.', 'Mulai ulang')) return (await api('restart', 'POST', {})).message; }) }, 'Mulai ulang aplikasi'), h('button.bad', { onclick: run(async () => { if (await confirm('Mulai ulang laptop? CCTV berhenti sekitar 3 menit.' + (boot === false ? ' Perhatian: kalau Windows di laptop itu meminta password, CCTV baru menyala setelah ada yang login.' : ''), 'Mulai ulang', true)) return (await api('restart', 'POST', { what: 'laptop' })).message; }) }, 'Mulai ulang laptop'));
 }
