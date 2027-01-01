@@ -9,6 +9,7 @@ import time
 import uuid
 
 from .core import DATA, OLD_DATA, log
+from .profile import describe
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events(
@@ -52,6 +53,10 @@ CREATE TABLE IF NOT EXISTS duty(id INTEGER PRIMARY KEY, who TEXT NOT NULL, start
 CREATE TABLE IF NOT EXISTS health(
   day TEXT PRIMARY KEY, since REAL NOT NULL, up REAL NOT NULL DEFAULT 0, cam REAL NOT NULL DEFAULT 0, camw REAL NOT NULL DEFAULT 0,
   rec REAL NOT NULL DEFAULT 0, recw REAL NOT NULL DEFAULT 0, net REAL NOT NULL DEFAULT 0, netw REAL NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS ratings(
+  id TEXT PRIMARY KEY, at REAL NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', box TEXT NOT NULL DEFAULT '', look TEXT NOT NULL DEFAULT '', ok INTEGER, who TEXT NOT NULL DEFAULT '', rated REAL);
+CREATE INDEX IF NOT EXISTS rat_ok ON ratings(ok, kind);
+CREATE TABLE IF NOT EXISTS visits(id INTEGER PRIMARY KEY, first REAL NOT NULL, last REAL NOT NULL, n INTEGER NOT NULL, sig TEXT NOT NULL, events TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS counts(day TEXT, what TEXT, n INTEGER NOT NULL, PRIMARY KEY(day, what));
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 """
@@ -121,7 +126,7 @@ class Store:
             old = sqlite3.connect(bad, timeout=5)
         except sqlite3.Error:
             return
-        for t in ("users", "faces", "presets", "plates", "events", "recordings", "vault", "uploads", "audit", "meta", "incidents", "duty", "health", "counts"):
+        for t in ("users", "faces", "presets", "plates", "events", "recordings", "vault", "uploads", "audit", "meta", "incidents", "duty", "health", "counts", "ratings"):
             try:
                 cur = old.execute(f"SELECT * FROM {t}")
                 names = [c[0] for c in cur.description]
@@ -189,6 +194,7 @@ class Store:
                 r["profile"] = json.loads(r.get("profile") or "{}")
             except ValueError:
                 r["profile"] = {}
+            r["text"] = describe(r["profile"])
         return r
 
     def events(self, limit=40, before: float = 0, kind="", level="", start: float = 0, end: float = 0) -> list[dict]:

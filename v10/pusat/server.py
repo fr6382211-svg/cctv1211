@@ -20,10 +20,11 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import VERSION, ai, alerts, app as application, auth, camera, cuaca, komando, report, selfset, tunnel, updater, vault
+from . import VERSION, ai, alerts, app as application, auth, benda, camera, cari, ciri, cuaca, ketelitian, komando, report, selfset, tunnel, updater, vault
 from . import drive
 from .core import cfg, log, mask
 from .detect import detector
+from .pintu import doors
 from .record import media_path, remove_event
 from .siren import siren
 from .store import db
@@ -420,6 +421,55 @@ def build() -> FastAPI:
         d = await body(r)
         db.set_event(eid, **({"starred": int(bool(d["starred"]))} if "starred" in d else {}), **({"note": text(d, "note", 300)} if "note" in d else {}))
         return db.event(eid) or {}
+
+    @a.post("/api/events/{eid}/rate")
+    async def event_rate(eid: str, r: Request, s=O):
+        ok = bool((await body(r)).get("ok"))
+        e = db.event(eid)
+        if not e:
+            raise HTTPException(404, "Kejadian itu sudah tidak ada")
+        i = db.one("SELECT status FROM incidents WHERE id=?", eid)
+        if i and i["status"] in komando.OPEN:
+            await run_in_threadpool(komando.act, eid, "benar" if ok else "palsu", s["name"])
+            return ketelitian.score(7)
+        return await run_in_threadpool(ketelitian.rate, eid, ok, s["name"])
+
+    @a.get("/api/search")
+    def search(q: str = "", before: float = 0, s=V):
+        return {"items": cari.search(q[:120], 30, before)}
+
+    @a.post("/api/find")
+    async def find(r: Request, s=A):
+        d = await run_in_threadpool(detector.find_object, text(await body(r), "word", 60))
+        return {"text": benda.found_text(d).removeprefix("🔎 "), "items": d["items"], "photo": "data:image/jpeg;base64," + base64.b64encode(d["photo"]).decode()}
+
+    @a.get("/api/measure")
+    def measured(s=A):
+        c = ciri.calibration()
+        return {"when": c.get("when"), "cam": c.get("cam")}
+
+    @a.post("/api/measure")
+    async def measure(r: Request, s=A):
+        try:
+            cm = float(text(await body(r), "cm", 8).replace(",", "."))
+        except ValueError:
+            raise HTTPException(400, "Tinggi harus berupa angka") from None
+        return {"message": await run_in_threadpool(detector.measure, cm), "done": not detector._marks}
+
+    @a.get("/api/doors")
+    def door_list(s=A):
+        return {"items": doors.view(), "minutes": cfg.door_minutes}
+
+    @a.post("/api/doors/{n}")
+    async def door_save(n: int, r: Request, s=A):
+        d = await body(r)
+        if not camera.reader.online():
+            raise HTTPException(409, "Kamera sedang tidak tersambung")
+        return {"message": await run_in_threadpool(doors.save, n, text(d, "state"), camera.reader.frame, detector._gray, camera.ptz.at)}
+
+    @a.get("/api/accuracy")
+    def accuracy(s=V):
+        return {**ketelitian.score(7), "before": ketelitian.score(7, time.time() - 7 * 86400), "extras": detector.extras()}
 
     @a.delete("/api/events/{eid}")
     def event_del(eid: str, s=A):

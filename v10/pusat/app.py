@@ -135,7 +135,7 @@ def note_pids(ev: threading.Event):
 
 
 def start_services():
-    from . import alerts, auth, backup, cuaca, deps, komando, report, selfset, tunnel, updater, vault
+    from . import alerts, auth, backup, cuaca, deps, komando, report, selfset, suara, tunnel, updater, vault
     from .bot import bot
     from .camera import hub, keeper, reader
     from .detect import detector
@@ -155,6 +155,7 @@ def start_services():
     service("rekam", recorder.loop, stop)
     service("rawat", recorder.care, stop)
     service("deteksi", detector.loop, stop)
+    service("dengar", suara.loop, stop)
     service("telegram", bot.loop, stop)
     service("gudang", vault.loop, stop)
     service("cadangan", backup.loop, stop)
@@ -260,7 +261,7 @@ def follow_supervisor():
 def main():
     from . import server
     if "--periksa" in sys.argv:  # dipakai sebelum memasang versi baru
-        from . import ai, alerts, auth, backup, bot, camera, cuaca, deps, detect, komando, record, report, selfset, siren, tunnel, updater, vault  # noqa: F401
+        from . import ai, alerts, auth, backup, bot, camera, cari, catat, cuaca, deps, detect, komando, record, report, selfset, siren, suara, tunnel, updater, vault  # noqa: F401
         server.build()
         status()
         print("OK", VERSION)
