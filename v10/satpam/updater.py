@@ -5,7 +5,6 @@ import io
 import json
 import os
 import pathlib
-import re
 import shutil
 import subprocess
 import sys
@@ -17,7 +16,7 @@ import zipfile
 from . import alerts
 from .core import DATA, NO_WINDOW, OLD_DATA, cfg, log, mask
 from .store import db
-from .supervisor import UPDATE, load_state, release_root, save_state
+from .supervisor import UPDATE, load_state, release_dir, release_root, save_state, valid_sha
 
 state = {"checked": 0.0, "error": "", "available": "", "message": "", "busy": False}
 _lock = threading.Lock()
@@ -39,7 +38,7 @@ def check() -> str:
     """Tanya GitHub. Mengembalikan SHA versi baru, atau kosong bila sudah terbaru."""
     d = json.loads(alerts.http(f"https://api.github.com/repos/{cfg.update_repo}/commits/{cfg.update_branch}", headers={"Accept": "application/vnd.github+json"}, timeout=20))
     sha = str(d.get("sha") or "")
-    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+    if not valid_sha(sha):
         raise OSError("jawaban GitHub tidak dikenal")
     state.update(checked=time.time(), error="", message=str(d["commit"]["message"]).splitlines()[0][:120])
     have = current()
@@ -65,7 +64,7 @@ def _unpack(raw: bytes, dest: pathlib.Path):
 
 def install(sha: str) -> str:
     """Unduh, uji, lalu jadikan versi berikutnya. Server tidak dihentikan bila ada yang gagal."""
-    dest = DATA / "releases" / sha
+    dest = release_dir(sha)
     tmp = pathlib.Path(tempfile.mkdtemp(dir=DATA, prefix="unduh-"))
     try:
         _unpack(alerts.http(f"https://codeload.github.com/{cfg.update_repo}/zip/{sha}", timeout=180), tmp)

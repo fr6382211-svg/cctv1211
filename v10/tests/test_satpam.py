@@ -196,6 +196,16 @@ def uji_pembaruan():
     assert not list(TMP.parent.glob("jahat.txt")) and not list(TMP.rglob("jahat.txt"))
     supervisor.save_state(bad=["b" * 40])
     assert supervisor.choose()[0] == ""
+    try:  # repo ini memakai nomor versi 64 huruf
+        supervisor.save_state(current="", baseline="c" * 64)
+        alerts.http = lambda *a, **k: json.dumps({"sha": "d" * 64, "commit": {"message": "baru"}}).encode()
+        assert updater.check() == "d" * 64
+        alerts.http = lambda *a, **k: pack(False)
+        updater.install("d" * 64)
+        assert supervisor.choose()[0] == "d" * 64
+    finally:
+        alerts.http = asli
+        supervisor.save_state(current="", bad=[], baseline="", previous="")
 
 
 def uji_klik_update():
