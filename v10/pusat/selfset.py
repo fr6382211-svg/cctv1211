@@ -15,7 +15,7 @@ from .core import DATA, HOME, NO_WINDOW, WINDOWS, log
 from .siren import session_zero
 from .store import db
 
-PS1 = pathlib.Path(__file__).resolve().parent / "windows"
+PS1 = pathlib.Path(__file__).resolve().parents[1] / "satpam" / "windows"
 state = {"login": False, "error": ""}
 
 

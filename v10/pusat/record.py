@@ -2,7 +2,6 @@
 File ditulis per potongan kecil, jadi listrik mati paling banyak menghilangkan beberapa detik."""
 from __future__ import annotations
 
-import json
 import pathlib
 import re
 import shutil
@@ -10,9 +9,9 @@ import subprocess
 import threading
 import time
 
-from . import alerts
+from . import alerts, drive, vault
 from .camera import hub, reader
-from .core import MEDIA, NO_WINDOW, OLD_DATA, RECORDINGS, TMP, blur_filter, cfg, find_tool, log, mask, run
+from .core import NO_WINDOW, RECORDINGS, TMP, blur_filter, cfg, find_tool, log, mask, run
 from .store import db
 
 NAME = re.compile(r"^\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.mp4$")
@@ -134,6 +133,15 @@ class Recorder:
         if cfg.keep_days:
             for r in db.q("SELECT name FROM recordings WHERE start<?", time.time() - cfg.keep_days * 86400):
                 self._delete(r["name"])
+        if vault.on() and db.one("SELECT coalesce(sum(bytes),0) b FROM recordings")["b"] > cfg.wait_gb * 1e9:
+            # Internet mati lama: kejadian selalu disimpan, rekaman biasa yang paling lama dilepas.
+            over = db.one("SELECT sum(bytes) b FROM recordings")["b"] - cfg.wait_gb * 1e9
+            for r in db.q("SELECT name,bytes FROM recordings ORDER BY drive DESC, start")[:-2]:
+                if over <= 0:
+                    break
+                self._delete(r["name"])
+                over -= r["bytes"]
+            vault.warn("tunggu", f"Rekaman yang menunggu dikirim ke Google Drive melewati {cfg.wait_gb:g} GB, jadi yang paling lama dihapus. Periksa internet dan Google Drive.")
         free = lambda: shutil.disk_usage(RECORDINGS).free / 1024 ** 3
         if free() < cfg.min_free_gb:
             for r in db.q("SELECT name FROM recordings ORDER BY drive DESC, start")[:-2]:
@@ -144,7 +152,7 @@ class Recorder:
                 if time.time() - self._warned_disk > 86400:
                     self._warned_disk = time.time()
                     alerts.send(f"⚠️ Disk laptop hampir penuh ({free():.1f} GB) dan tidak ada lagi rekaman baru yang bisa dihapus. Hapus file lain di laptop.", level="waspada")
-        for e in db.q("SELECT id,photo,clip FROM events WHERE start<? AND starred=0 AND id NOT LIKE 'lama-%'", time.time() - cfg.keep_event_days * 86400):
+        for e in db.q("SELECT id,photo,clip FROM events WHERE start<? AND starred=0 AND id NOT LIKE 'lama-%' AND id NOT IN (SELECT id FROM incidents WHERE evidence!='{}')", time.time() - cfg.keep_event_days * 86400):
             remove_event(e)
         for p in TMP.iterdir():
             if p.is_file() and time.time() - p.stat().st_mtime > 6 * 3600:
@@ -231,24 +239,22 @@ class Shot:
         return self.out if self.p.returncode == 0 and self.out.is_file() and self.out.stat().st_size > 2000 else None
 
 
-def media_path(rel: str) -> pathlib.Path | None:
-    """Ubah nama media di database menjadi file, dan tolak apa pun di luar folder media."""
-    rel = (rel or "").replace("\\", "/")
-    base, name = (OLD_DATA, rel[5:]) if rel.startswith("lama/") else (MEDIA, rel)
-    if rel.startswith("lama/") and not re.fullmatch(r"(foto|klip)/[^/]+", name):
+def media_path(rel: str, strict: bool = False) -> pathlib.Path | None:
+    """File foto atau klip kejadian, dari laptop atau diambil dari Drive. None bila tidak ada.
+    strict: bila ada di Drive tetapi tidak terjangkau, beri tahu, jangan dianggap hilang."""
+    try:
+        return vault.fetch(rel)
+    except drive.DriveError as e:
+        if strict:
+            raise RuntimeError(f"Belum bisa dibuka: {e}") from None
+        log.info("Media belum bisa diambil: %s", e)
         return None
-    p = (base / name).resolve()
-    return p if name and p.is_relative_to(base.resolve()) and p.is_file() else None
 
 
 def remove_event(e: dict):
     for rel in (e.get("photo"), e.get("clip")):
-        p = media_path(rel)
-        if p and not str(rel).startswith("lama/"):
-            try:
-                p.unlink()
-            except OSError:
-                pass
+        if rel:
+            vault.drop(rel)
     db.x("DELETE FROM events WHERE id=?", e["id"])
 
 

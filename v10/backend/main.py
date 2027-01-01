@@ -70,6 +70,6 @@ if __name__ == "__main__":
     if "--lama" in sys.argv or os.getenv("SATPAM_SISTEM") == "lama":
         main()
     else:
-        # Sistem baru (v10/satpam). Bila tidak bisa menyala, pengawasnya sendiri yang menjalankan sistem lama ini.
-        from v10.satpam.supervisor import main as run_new
+        # Sistem baru (v10/pusat). Bila tidak bisa menyala, pengawasnya sendiri yang menjalankan sistem lama ini.
+        from v10.pusat.supervisor import main as run_new
         run_new()

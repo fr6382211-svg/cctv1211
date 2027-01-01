@@ -31,6 +31,12 @@ CREATE TABLE IF NOT EXISTS outbox(
   next REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS ob_next ON outbox(channel, next);
 CREATE TABLE IF NOT EXISTS uploads(target TEXT, path TEXT, bytes INTEGER, at REAL, PRIMARY KEY(target, path));
+CREATE TABLE IF NOT EXISTS vault(
+  path TEXT PRIMARY KEY, kind TEXT NOT NULL, drive_id TEXT NOT NULL, bytes INTEGER NOT NULL, md5 TEXT NOT NULL DEFAULT '',
+  start REAL NOT NULL, seconds REAL NOT NULL DEFAULT 0, at REAL NOT NULL, dead INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS vault_start ON vault(kind, start);
+CREATE INDEX IF NOT EXISTS ev_photo ON events(photo);
+CREATE INDEX IF NOT EXISTS ev_clip ON events(clip);
 CREATE TABLE IF NOT EXISTS plates(
   plate TEXT PRIMARY KEY, owner TEXT NOT NULL DEFAULT '', known INTEGER NOT NULL DEFAULT 0,
   seen INTEGER NOT NULL DEFAULT 1, first REAL NOT NULL, last REAL NOT NULL);
@@ -56,6 +62,29 @@ class Store:
         self.path = path or DATA / "satpam.db"
         self._lock = threading.RLock()
         self._con = self._open()
+        self._restore(self._con)
+
+    def _restore(self, con: sqlite3.Connection):
+        """Pasang salinan dari Drive yang diminta lewat /pulihkan. Catatan yang sekarang disimpan dulu, tidak dihapus."""
+        new = pathlib.Path(f"{self.path}.pulih")
+        if not new.is_file():
+            return
+        keep = self.path.with_name(f"satpam.sebelum-pulih-{int(time.time())}.db")
+        for src, dst in ((con, sqlite3.connect(keep)), (sqlite3.connect(new), con)):
+            src.backup(dst)
+            (dst if src is con else src).close()
+        new.unlink()
+        con.execute("PRAGMA journal_mode=WAL")
+        con.executescript(SCHEMA)
+        log.info("Catatan dari Google Drive dipasang, yang lama disimpan sebagai %s", keep.name)
+
+    def copy_to(self, dest: pathlib.Path):
+        out = sqlite3.connect(dest)
+        try:
+            with self._lock:
+                self._con.backup(out)
+        finally:
+            out.close()
 
     def _connect(self) -> sqlite3.Connection:
         con = sqlite3.connect(self.path, timeout=15, check_same_thread=False, isolation_level=None)
@@ -92,7 +121,7 @@ class Store:
             old = sqlite3.connect(bad, timeout=5)
         except sqlite3.Error:
             return
-        for t in ("users", "faces", "presets", "plates", "events", "recordings", "audit", "meta", "incidents", "duty", "health", "counts"):
+        for t in ("users", "faces", "presets", "plates", "events", "recordings", "vault", "uploads", "audit", "meta", "incidents", "duty", "health", "counts"):
             try:
                 cur = old.execute(f"SELECT * FROM {t}")
                 names = [c[0] for c in cur.description]

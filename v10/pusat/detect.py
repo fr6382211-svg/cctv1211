@@ -351,7 +351,7 @@ class Detector:
             try:
                 if not (out / "siap").is_file():
                     # Di proses terpisah: prosesor yang terlalu tua bisa membuat OpenVINO mematikan seluruh program.
-                    p = subprocess.run([sys.executable, "-m", "v10.satpam.detect", "--ubah", str(pt), str(size), str(out)], stdin=subprocess.DEVNULL,
+                    p = subprocess.run([sys.executable, "-m", "v10.pusat.detect", "--ubah", str(pt), str(size), str(out)], stdin=subprocess.DEVNULL,
                                        capture_output=True, text=True, errors="ignore", timeout=900, creationflags=NO_WINDOW)
                     if p.returncode:
                         (folder / f"{name}.tanpa-openvino").touch()

@@ -1,6 +1,6 @@
 # CCTV Satpam (EZVIZ H8C + AI + Supabase + Vercel Cloud Tunnel + Flutter App)
 
-## Sistem baru (versi 21, folder `v10/satpam/`)
+## Sistem baru (versi 30, folder `v10/pusat/`)
 
 Ditulis dari awal untuk laptop server yang keyboardnya rusak. Semua yang perlu diketik dilakukan di HP.
 
@@ -8,13 +8,15 @@ Ditulis dari awal untuk laptop server yang keyboardnya rusak. Semua yang perlu d
 2. Layar laptop terbuka di `http://127.0.0.1:8010` (hanya bisa dibuka dari laptop itu). Klik **Tampilkan kode untuk HP**, lalu arahkan kamera HP ke kodenya.
 3. Atur kamera, zona, Telegram, dan akun keluarga dari HP di menu **Atur**.
 
-Pengaturan dari `.env` dan riwayat lama dipindahkan otomatis. File lama tidak diubah.
+Pengaturan dari `.env` dan riwayat lama dipindahkan otomatis.
+
+**Penyimpanan di Google Drive:** rekaman, foto, klip, dan laporan dikirim ke folder Drive yang sudah diatur, ukuran dan MD5-nya dicocokkan, lalu file di laptop dihapus, termasuk file peninggalan sistem lama. Aplikasi dan Telegram memutarnya langsung dari Drive. Yang tetap di laptop: program, pengaturan, catatan kejadian (SQLite), sekitar 10 menit terakhir, dan antrean kirim. Salinan catatan yang terkunci dikirim ke Drive tiap hari; `/pulihkan` di Telegram mengambilnya lagi. Kalau Drive hampir penuh, rekaman biasa yang paling lama dihapus; kejadian tidak.
 
 Kalau sistem baru gagal menyala tiga kali, sistem lama dijalankan sebagai cadangan. Untuk sengaja memakai sistem lama: `python -m v10.backend.main --lama`.
 
 Deteksi: gerakan, orang, kendaraan, hewan, wajah, plat, orang sedang apa, warna baju, barang bawaan, benda berbahaya, skor ancaman 0-100, orang jatuh, berlari, mondar-mandir, ramai, garis hitung, barang tertinggal, orang lama di dekat kendaraan parkir, kendaraan parkir berpindah, dan kamera ditutup. Modelnya YOLO26 lewat OpenVINO, atau YOLOv8 bila paket baru belum terpasang.
 
-Uji otomatis: `python -m v10.tests.test_satpam`
+Uji otomatis: `python -m v10.tests.test_pusat`
 
 ---
 

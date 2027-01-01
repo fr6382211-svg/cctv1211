@@ -1,4 +1,4 @@
-"""Uji sistem baru (v10/satpam). Jalankan: python -m v10.tests.test_satpam
+"""Uji sistem baru (v10/pusat). Jalankan: python -m v10.tests.test_pusat
 Memakai folder sementara; data dan pengaturan asli tidak disentuh."""
 import io
 import json
@@ -17,10 +17,10 @@ os.environ.update(SATPAM_HOME=str(TMP), V10_DATA_DIR=str(TMP / "lama"), V10_ENV_
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from v10.satpam import alerts, auth, server, supervisor, updater  # noqa: E402
-from v10.satpam.core import cfg, mask  # noqa: E402
-from v10.satpam.plates import find_plate  # noqa: E402
-from v10.satpam.store import db  # noqa: E402
+from v10.pusat import alerts, auth, server, supervisor, updater  # noqa: E402
+from v10.pusat.core import cfg, mask  # noqa: E402
+from v10.pusat.plates import find_plate  # noqa: E402
+from v10.pusat.store import db  # noqa: E402
 
 H = {"x-satpam": "1"}
 app = TestClient(server.build(), base_url="http://127.0.0.1:18000")
@@ -75,7 +75,7 @@ def uji_kode_sekali_pakai():
 
 
 def uji_email_admin_lama():
-    from v10.satpam.core import BY_KEY
+    from v10.pusat.core import BY_KEY
     assert BY_KEY["admin_emails"].default, "pemilik lama harus tetap bisa masuk walau .env tidak memuat ADMIN_EMAIL"
     cfg.update({"supabase_url": "https://contoh.supabase.co", "supabase_key": "k"})
     asli = alerts.http
@@ -89,7 +89,7 @@ def uji_email_admin_lama():
 
 
 def uji_atur_laptop_sendiri():
-    from v10.satpam import selfset
+    from v10.pusat import selfset
     assert (selfset.PS1 / "pasang.ps1").is_file() and (selfset.PS1 / "saat-login.ps1").is_file()
     assert "RunAs" in selfset.setup_command(False)[-1]
     a = selfset.setup_command(True, True)[-1]
@@ -131,7 +131,7 @@ def uji_antrean_notifikasi():
 
 def uji_bot_telegram():
     import urllib.error
-    from v10.satpam import bot as b
+    from v10.pusat import bot as b
     cfg.update({"telegram_token": "123456789:" + "a" * 35, "telegram_chat": "77"})
     asli, calls, bentrok = alerts.http, [], [True]
     now = int(time.time())
@@ -175,7 +175,7 @@ def uji_pembaruan():
     def pack(rusak):
         b = io.BytesIO()
         with zipfile.ZipFile(b, "w") as z:
-            for p in [root / "__init__.py", *(root / "satpam").rglob("*")]:
+            for p in [root / "__init__.py", *(root / "satpam").rglob("*"), *(root / "pusat").rglob("*")]:
                 if p.is_file() and "__pycache__" not in p.parts:
                     z.writestr("r/v10/" + p.relative_to(root).as_posix(), b"def (" if rusak and p.name == "app.py" else p.read_bytes())
             z.writestr("r/v10/../../jahat.txt", "x")
@@ -224,7 +224,7 @@ def uji_klik_update():
 def _adegan(step, secs, fps=5, t0=2e9):
     """Putar adegan buatan: step(detik) mengembalikan daftar (jenis, nama, kotak)."""
     import numpy as np
-    from v10.satpam import detect
+    from v10.pusat import detect
     d, hasil = detect.Detector(), []
     d._open = lambda kind, label, level, reasons, *a: hasil.append((label, level, list(reasons)))
     d._identify = lambda *a: None
@@ -256,7 +256,7 @@ def uji_deteksi_perilaku():
 
 
 def uji_garis_hitung():
-    from v10.satpam.detect import Detector
+    from v10.pusat.detect import Detector
     cfg.update({"zones": [{"type": "garis", "points": [[.5, 1], [.5, 0]]}]})
     db.set_meta("lewat", "")
     o = lambda x: [("orang", "Orang", (x, .3, x + .08, .7))]
@@ -269,7 +269,7 @@ def uji_garis_hitung():
 
 def uji_kamera_ditutup():
     import numpy as np
-    from v10.satpam import detect
+    from v10.pusat import detect
     d, sent, asli = detect.Detector(), [], alerts.send
     terang = np.random.default_rng(0).integers(0, 255, (90, 160, 3), np.uint8).repeat(8, 0).repeat(8, 1)
     alerts.send = lambda *a, **k: sent.append(a[0])
@@ -288,7 +288,7 @@ def uji_kamera_ditutup():
 
 def uji_profil_orang():
     import numpy as np
-    from v10.satpam import detect, profile
+    from v10.pusat import detect, profile
     cfg.update({"zones": [], "night_start": "", "night_end": "", "mode": "normal", "vehicle_seconds": 10, "loiter_seconds": 20, "bag_seconds": 3600})
     f = np.full((720, 1280, 3), 110, np.uint8)
     f[290:400, 380:520], f[400:540, 380:520] = (30, 30, 200), (20, 20, 20)      # baju merah, celana hitam (BGR)
@@ -319,7 +319,7 @@ def uji_profil_orang():
 
 
 def uji_lama_di_dekat_motor():
-    from v10.satpam import detect
+    from v10.pusat import detect
     alasan = []
     asli, detect.Detector._extend = detect.Detector._extend, lambda self, t, level, reasons, *a: alasan.extend(reasons)
     try:
@@ -340,7 +340,7 @@ def uji_lama_di_dekat_motor():
 
 def uji_gerakan_instan():
     import numpy as np
-    from v10.satpam import detect
+    from v10.pusat import detect
     cfg.update({"mode": "normal", "detect_tamper": False, "zones": []})
     d, buka = detect.Detector(), []
     d._open = lambda *a: buka.append(a[5])
@@ -361,7 +361,7 @@ def uji_telegram_lengkap():
     import hashlib
     import hmac
     import urllib.parse
-    from v10.satpam import bot as b
+    from v10.pusat import bot as b
     db.x("INSERT OR IGNORE INTO presets(id,name,token,home) VALUES(77,'Gerbang','t',0)")
     for ketik, tombol in {"/menu": "menu", "/foto@satpam_bot": "photo", "/dengar 20": "listen:20", "/lampu mati": "light:off", "/ptz kiri": "ptz:kiri", "/preset gerbang": "preset:77", "/motion sensitif": "motion:sensitif",
                           "/sirine off": "siren:off", "/ai siapa datang?": "ai:siapa datang?", "/pdf": "report", "/aneh": "", "/": "", "/siaga off": "mode:normal", "/privasi on": "mode:privasi", "/sirine auto": "set:siren_auto:on", "/patroli 30": "patrol:30", "/putar kiri": "ptz:kiri", "/kejadian bahaya": "events:penting"}.items():
@@ -403,7 +403,7 @@ def uji_semua_tombol_telegram():
     """Tekan setiap tombol yang pernah dikirim bot, mulai dari menu, perintah ketikan, dan tombol sistem lama. Semuanya harus dijawab."""
     import re
     import urllib.error
-    from v10.satpam import app as aplikasi, bot as b, camera
+    from v10.pusat import app as aplikasi, bot as b, camera
     kirim, foto, semula = [], TMP / "contoh.mp4", dict(cfg._v)
     foto.write_bytes(b"x" * 100)
 
@@ -425,7 +425,7 @@ def uji_semua_tombol_telegram():
     ganti = [(b, "tg", tg), (b, "Shot", Rekam), (camera.hub, "photo", lambda: b"jpg"), (camera.hub, "play", lambda *a: (True, "Diputar")), (camera, "to_wav", lambda *a: b"w"), (camera, "light", lambda on: (True, "Lampu")),
              (camera.ezviz, "quiet", lambda: (True, "Senyap")), (camera.keeper, "hunt", lambda: (False, "Tidak ada")), (b.detector, "analyze", lambda: {"items": [], "photo": b"jpg"}), (b.detector.faces, "add", lambda n, r: (True, f"Wajah {n} tersimpan")),
              (aplikasi, "sweep", lambda: ""), (aplikasi, "reboot", lambda w: "Dimulai ulang"), (aplikasi, "shutdown", lambda *a: None), (b.updater, "apply", lambda **k: "Sudah versi terbaru"), (alerts, "http", lambda *a, **k: b"raw"),
-             (b.cuaca, "refresh", lambda *a: None), (b.time, "sleep", lambda s: None), *[(camera.ptz, n, f) for n, f in (("move", lambda *a: None), ("goto", lambda *a: None), ("stop", lambda: None), ("remove", lambda i: None), ("save", lambda n, h=False: {"name": n}))]]
+             (b.cuaca, "refresh", lambda *a: None), (b.vault, "restore_db", lambda: "2027-01-01"), (b.time, "sleep", lambda s: None), *[(camera.ptz, n, f) for n, f in (("move", lambda *a: None), ("goto", lambda *a: None), ("stop", lambda: None), ("remove", lambda i: None), ("save", lambda n, h=False: {"name": n}))]]
     asli = [(o, n, getattr(o, n)) for o, n, _ in ganti]
     for o, n, f in ganti:
         setattr(o, n, f)
@@ -499,7 +499,7 @@ def uji_semua_tombol_telegram():
 def uji_layar_telegram():
     """Satu layar berubah di tempat, peringatan tidak ditimpa, dan versi baru diumumkan sekali."""
     import urllib.error
-    from v10.satpam import VERSION, app as aplikasi, bot as b, camera
+    from v10.pusat import VERSION, app as aplikasi, bot as b, camera
     semula, kirim, galat = dict(cfg._v), [], []
     nomor = iter(range(100, 999))
 
@@ -552,7 +552,7 @@ def uji_layar_telegram():
 
 
 def uji_ringkasan_ai():
-    from v10.satpam import ai, detect
+    from v10.pusat import ai, detect
     d, tanya, asli = detect.Detector(), [], ai.ask
     ev = {"kind": "orang", "level": "waspada", "label": "Orang", "who": "", "plate": "", "owner": "", "reasons": ["jam rawan"], "start": time.time() - 20, "seen": time.time(), "profile": {"activity": "berjalan", "top": "merah", "score": 45}}
     ai.ask = lambda prompt, *a: tanya.append(prompt) or "Ringkas."
@@ -568,7 +568,7 @@ def uji_ringkasan_ai():
 
 
 def uji_sirine_terus():
-    from v10.satpam.siren import siren
+    from v10.pusat.siren import siren
     asli, alerts.send = alerts.send, lambda *a, **k: None
     try:
         cfg.update({"siren_hold": True, "siren_camera": False, "siren_light": False})
@@ -586,7 +586,7 @@ def uji_sirine_terus():
 
 
 def uji_laporan_lengkap():
-    from v10.satpam import report
+    from v10.pusat import report
     now = time.time()
     for i in range(130):
         e = db.add_event("orang", "Orang", "waspada" if i % 9 == 0 else "normal", ["jam rawan"] if i % 9 == 0 else [], start=now - 3600 + i)
@@ -604,8 +604,8 @@ def uji_laporan_lengkap():
 
 def uji_komando_kejadian():
     """Dari peringatan sampai selesai: berkas, pengingat, bukti, tombol darurat, dan angka kinerja."""
-    from v10.satpam import camera, komando as k
-    from v10.satpam.core import MEDIA
+    from v10.pusat import camera, komando as k
+    from v10.pusat.core import MEDIA
     kirim, asli = [], (alerts.send, camera.hub.photo, camera.hub.play)
     alerts.send = lambda *a, **b: kirim.append(a[0])
     camera.hub.photo, camera.hub.play = lambda: b"jpg", lambda *a: (True, "Diputar")
@@ -663,7 +663,7 @@ def uji_komando_kejadian():
         teks = k.end_duty("kunci di laci")
         assert "Tombol darurat" in teks and "kunci di laci" in teks and not k.on_duty()
     finally:
-        from v10.satpam.siren import siren
+        from v10.pusat.siren import siren
         siren.stop("uji")
         siren._snooze = 0
         time.sleep(.2)
@@ -706,7 +706,7 @@ def uji_dua_langkah():
 
 
 def uji_listrik_internet():
-    from v10.satpam import komando as k
+    from v10.pusat import komando as k
     kirim, asli = [], alerts.send
     alerts.send = lambda *a, **b: kirim.append(a[0])
     db.x("DELETE FROM health")
@@ -741,7 +741,7 @@ def uji_arah_parkir_hitung():
 
 def uji_indikasi_api():
     import numpy as np
-    from v10.satpam import detect
+    from v10.pusat import detect
     rng = np.random.default_rng(1)
 
     def putar(gambar):
@@ -771,7 +771,7 @@ def uji_indikasi_api():
 
 
 def uji_cuaca_gempa():
-    from v10.satpam import cuaca as c
+    from v10.pusat import cuaca as c
     kirim, asli, now = [], (alerts.send, alerts.http), time.time()
     iso = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(now - 300))
     gempa = {"DateTime": iso, "Magnitude": "5.6", "Kedalaman": "10 km", "Wilayah": "Dekat Cianjur", "Potensi": "Tidak berpotensi tsunami", "Coordinates": "-6.86,107.01"}
@@ -805,7 +805,7 @@ def uji_cuaca_gempa():
 
 def uji_area_privasi():
     import numpy as np
-    from v10.satpam.core import blur_filter, blur_zones
+    from v10.pusat.core import blur_filter, blur_zones
     f = np.full((100, 200, 3), 200, np.uint8)
     assert blur_zones(f) is f and blur_filter() == ""
     cfg.update({"zones": [{"type": "samar", "points": [[0, 0], [.5, 0], [.5, .5], [0, .5]]}]})
@@ -815,11 +815,235 @@ def uji_area_privasi():
 
 
 def uji_laporan_berkala():
-    from v10.satpam import report
+    from v10.pusat import report
     t = lambda *a: time.mktime((*a, 0, 0, 0, 0, 0, -1))
     assert report.months_back(t(2027, 1, 1)) == t(2026, 12, 1) and report.months_back(t(2027, 3, 1)) == t(2027, 2, 1)
     pdf, teks = report.build(report._day(time.time() - 6 * 86400), time.time(), "mingguan")
     assert "mingguan" in pdf.name and "mingguan" in teks and pdf.stat().st_size > 20_000
+
+
+def _gudang():
+    """Drive tiruan yang bersih, dan laptop yang bersih."""
+    import shutil
+    from v10.pusat import core, drive, vault
+    from v10.tests.drive_tiruan import Drive
+    d = Drive()
+    drive.API = f"http://127.0.0.1:{d.port}"
+    drive.FILES, drive.TOKEN = drive.API + "/drive/v3/files", drive.API + "/token"
+    drive.forget()
+    for t in ("vault", "uploads", "recordings", "events", "outbox"):
+        db.x(f"DELETE FROM {t}")
+    db.x("DELETE FROM meta WHERE k IN ('v30','drive_dikenali','salinan') OR k LIKE 'ingat_%'")
+    for p in (core.MEDIA, core.RECORDINGS, core.DATA / "laporan", vault.CACHE, core.OLD_DATA / "foto", core.OLD_DATA / "rekaman"):
+        shutil.rmtree(p, ignore_errors=True)
+    core.setup_dirs()
+    cfg.update({"gdrive_mode": "semua", "gdrive_client_id": "a", "gdrive_client_secret": "b", "gdrive_refresh_token": "c", "delete_after_upload": True})
+    vault.state.update(error="", why="", checked=0.0, waiting=0, oldest=0.0)
+    db.set_meta("salinan", time.strftime("%Y-%m-%d"))
+    return d
+
+
+def _berkas(p, isi, umur=3600):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(isi)
+    os.utime(p, (time.time() - umur,) * 2)
+    return p
+
+
+def _rekaman(umur, isi, catat=True):
+    from v10.pusat import core
+    at = time.time() - umur
+    p = _berkas(core.RECORDINGS / time.strftime("%Y-%m-%d_%H-%M-%S.mp4", time.localtime(at)), isi, umur - 60)
+    if catat:
+        db.x("INSERT INTO recordings(name,start,seconds,bytes) VALUES(?,?,60,?)", p.name, at, len(isi))
+    return p
+
+
+def uji_gudang_kirim_hapus():
+    from v10.pusat import core, vault
+    d, stop = _gudang(), threading.Event()
+    r1, baru, mentah = _rekaman(7200, b"r" * 5000), _rekaman(200, b"b" * 3000), _rekaman(100, b"m" * 100, catat=False)
+    eid = db.add_event("orang", "Orang", photo="2027-01/a.jpg")
+    db.set_event(eid, clip="2027-01/a.mp4", end=time.time() - 3000)
+    foto, klip = _berkas(core.MEDIA / "2027-01/a.jpg", b"foto"), _berkas(core.MEDIA / "2027-01/a.mp4", b"klip" * 900)
+    buka = db.add_event("orang", "Orang", photo="2027-01/buka.jpg")
+    foto2 = _berkas(core.MEDIA / "2027-01/buka.jpg", b"belum final")
+    pdf, antre = _berkas(core.DATA / "laporan/laporan-2027-01-01.pdf", b"pdf"), _berkas(core.DATA / "laporan/laporan-antre.pdf", b"antre")
+    db.x("INSERT INTO outbox(channel,kind,file,created,next) VALUES('telegram','document',?,0,0)", str(antre))
+    d.mode = "sebagian"
+    vault.tick(stop)
+    hari = time.strftime("%Y-%m-%d", time.localtime(time.time() - 7200))
+    assert f"CCTV-Satpam/rekaman/{hari}/{r1.name}" in d.paths() and "CCTV-Satpam/laporan/laporan-2027-01-01.pdf" in d.paths(), d.paths()
+    assert not any(p.exists() for p in (r1, foto, klip, pdf)), "sudah aman di Drive, jadi dihapus dari laptop"
+    assert foto2.exists() and not any("buka.jpg" in x for x in d.paths()), "foto kejadian yang masih berlangsung belum final"
+    assert mentah.exists() and not any(mentah.name in x for x in d.paths()), "segmen yang masih ditulis"
+    assert baru.exists() and antre.exists() and any(baru.name in x for x in d.paths()), "terkirim, tetapi masih dipakai"
+    assert all(f["raw"] in (b"r" * 5000, b"b" * 3000, b"foto", b"klip" * 900, b"pdf", b"antre") for f in d.files.values() if f["raw"] is not None)
+    n = len(d.paths())
+    vault.tick(stop)
+    assert len(d.paths()) == n, "tidak dikirim dua kali"
+    # diputar dari Drive
+    login(app)
+    hasil = app.get("/api/recordings", params={"day": hari}).json()
+    assert r1.name in [x["name"] for x in hasil["items"]] and hari in hasil["days"]
+    x = app.get(f"/api/recordings/{r1.name}", headers={"Range": "bytes=10-19"})
+    assert x.status_code == 206 and x.content == b"r" * 10 and x.headers["content-range"] == "bytes 10-19/5000"
+    assert app.get(f"/api/media/{eid}/photo").content == b"foto" and app.get(f"/api/media/{eid}/clip").content == b"klip" * 900
+    assert app.get("/api/recordings/2020-01-01_00-00-00.mp4").status_code == 404 and app.get("/api/recordings/..%2f..%2fconfig.json").status_code == 404
+    # bukti dikunci saat internet mati tidak boleh disebut hilang
+    from v10.pusat import komando
+    import shutil
+    komando.act(eid, "kunci", "uji")
+    assert komando.check_evidence(eid)[0]
+    shutil.rmtree(vault.CACHE)
+    d.mode = "putus"
+    try:
+        komando.check_evidence(eid)
+        raise AssertionError("harus bilang belum bisa dibuka")
+    except RuntimeError as e:
+        assert "internet" in str(e)
+    assert app.get(f"/api/recordings/{r1.name}").status_code == 503
+    d.mode = ""
+    # hapus kejadian ikut menghapus di Drive
+    komando.act(eid, "lepas", "uji")
+    assert app.delete(f"/api/events/{eid}", headers=H).json()["ok"]
+    vault.tick(stop)
+    assert not any("/a.jpg" in x or "/a.mp4" in x for x in d.paths())
+    db.x("DELETE FROM events WHERE id=?", buka)
+
+
+def uji_gudang_gangguan():
+    """Dalam keadaan apa pun, file di laptop tidak hilang sebelum salinannya di Drive terbukti sama."""
+    from v10.pusat import drive, vault
+    d, stop = _gudang(), threading.Event()
+    p = _rekaman(7200, b"z" * 4000)
+    for mode, why in (("putus", "internet"), ("izin", "izin"), ("rusak", "lain")):
+        drive.forget()
+        d.mode = mode
+        try:
+            vault.tick(stop)
+            raise AssertionError(mode)
+        except Exception as e:
+            x = drive.explain(e)
+            assert x.why == why, (mode, x.why, str(e))
+        assert p.exists() and not vault.row("rekaman/" + p.name), mode
+    assert not d.paths(), "salinan rusak dibuang dari Drive"
+    vault.state.update(why="izin", error="x")
+    assert "Izin Google Drive habis" in vault.problem()
+    vault.state.update(why="", error="")
+    # listrik mati tepat setelah terkirim, sebelum dicatat: tidak dikirim dua kali
+    d.mode = ""
+    drive.upload(p, vault._home(p, "", "rekaman"), *drive.fingerprint(p), stop)
+    vault.tick(stop)
+    assert len(d.paths()) == 1 and not p.exists() and vault.row("rekaman/" + p.name)
+    # Drive rusak isinya saat diambil
+    f = next(f for f in d.files.values() if f["raw"])
+    f["raw"] = b"y" * 4000
+    try:
+        vault.fetch("rekaman/" + p.name)
+        raise AssertionError
+    except drive.DriveError:
+        pass
+
+
+def uji_gudang_penuh():
+    from v10.pusat import core, vault
+    from v10.pusat.record import recorder
+    d, stop = _gudang(), threading.Event()
+    cfg.update({"drive_reserve_gb": .5})
+    for i in range(6):
+        k = f"rekaman/{time.strftime('%Y-%m-%d_%H-%M-%S.mp4', time.localtime(time.time() - (10 - i) * 86400))}"
+        vault.note(k, "rekaman", d.add(k[8:], "x", b"1")["id"], 200_000_000, "m", time.time() - (10 - i) * 86400)
+    vault.note("2027-01/penting.jpg", "kejadian", d.add("penting.jpg", "x", b"1")["id"], 900_000_000, "m", 1)
+    d.limit, d.other = 10 ** 10, 10 ** 10 - 300_000_000
+    vault.make_room(stop)
+    sisa = db.q("SELECT kind,start FROM vault ORDER BY start")
+    assert len(sisa) == 5 and sisa[0]["kind"] == "kejadian" and len([f for f in d.files.values() if f["raw"]]) == 5, sisa   # butuh 0,3 GB: dua rekaman terlama
+    cfg.update({"telegram_token": "1:x", "telegram_chat": "9", "drive_reserve_gb": 5})
+    vault.make_room(stop)
+    assert [r["kind"] for r in db.q("SELECT kind FROM vault")] == ["kejadian"], "kejadian tidak pernah dihapus"
+    assert "hampir penuh" in db.one("SELECT text FROM outbox ORDER BY id DESC LIMIT 1")["text"]
+    # internet mati lama: tempat tunggu di laptop dibatasi, yang terlama dilepas, kejadian tetap ada
+    cfg.update({"wait_gb": 1})
+    tua, sedang, muda = _rekaman(9000, b"1"), _rekaman(8000, b"1"), _rekaman(7000, b"1")
+    db.x("UPDATE recordings SET bytes=600000000")
+    foto = _berkas(core.MEDIA / "2027-01/x.jpg", b"1")
+    recorder.clean_disk()
+    assert not tua.exists() and sedang.exists() and muda.exists() and foto.exists()
+    db.x("DELETE FROM outbox")
+    cfg.update({"telegram_token": "", "telegram_chat": "", "drive_reserve_gb": 2, "wait_gb": 20})
+
+
+def uji_gudang_data_lama():
+    """File yang dulu sudah di Drive dikenali; file lama di laptop dipindahkan hanya bila isinya sama."""
+    from v10.pusat import core, drive, vault
+    d, stop = _gudang(), threading.Event()
+    d.page = 2   # paksa membaca beberapa halaman
+    akar = drive.folder("rekaman")
+    for m in range(5):
+        d.add(f"2026-12-30_10-{m:02d}-00.mp4", akar, b"lama%d" % m)
+    beda = _berkas(core.RECORDINGS / "2026-12-30_10-01-00.mp4", b"LAMA1", 99999)   # ukuran sama, isi beda
+    sama = _berkas(core.RECORDINGS / "2026-12-30_10-02-00.mp4", b"lama2", 99999)
+    for p in (beda, sama):
+        db.x("INSERT INTO recordings(name,start,seconds,bytes) VALUES(?,?,60,5)", p.name, vault.segment_start(p.name))
+    db.x("INSERT INTO events(id,start,end,kind,label,photo) VALUES('lama-1',5,5,'orang','Orang','lama/foto/tua.jpg')")
+    tua = _berkas(core.OLD_DATA / "foto/tua.jpg", b"tua", 99999)
+    v20 = _berkas(core.OLD_DATA / "rekaman/2026-12-01_01-00-00.mp4", b"v20", 99999)
+    vault.tick(stop)
+    assert not any(p.exists() for p in (beda, sama, tua, v20))
+    isi = [f["raw"] for f in d.files.values() if f["raw"]]
+    vault.tick(stop)
+    isi = [f["raw"] for f in d.files.values() if f["raw"]]
+    assert b"LAMA1" in isi and b"lama1" not in isi and isi.count(b"lama2") == 1 and b"tua" in isi and b"v20" in isi, isi
+    assert vault.fetch("lama/foto/tua.jpg").read_bytes() == b"tua"
+    assert [r["seconds"] for r in vault.recordings(0, time.time())][1:4] == [60, 60, 60] and vault.recording_days() == ["2026-12-30", "2026-12-01"]
+    for jahat in ("lama/foto/../../v10.db", "../config.json", "rekaman/../satpam.db", "laporan/../config.json", ""):
+        assert vault.local(jahat) is None, jahat
+
+
+def uji_gudang_salinan_catatan():
+    import importlib.util
+    if importlib.util.find_spec("cryptography") is None:
+        print("       (paket cryptography belum ada, salinan catatan dilewati)")
+        return
+    from v10.pusat import core, vault
+    from v10.pusat.store import Store
+    d, stop = _gudang(), threading.Event()
+    cfg.update({"telegram_token": "123:rahasia"})
+    db.x("INSERT INTO plates VALUES('B1234XY','Budi',1,1,1,1)")
+    vault.backup_db(stop)
+    assert d.paths() == [f"CCTV-Satpam/sistem/catatan-{time.strftime('%Y-%m-%d')}.kunci"]
+    raw = next(f["raw"] for f in d.files.values() if f["raw"])
+    assert b"SQLite" not in raw and b"Budi" not in raw
+    db.x("DELETE FROM plates")
+    assert vault.restore_db() == time.strftime("%Y-%m-%d")
+    lagi = Store(core.DATA / "satpam.db")
+    assert lagi.one("SELECT owner FROM plates WHERE plate='B1234XY'")["owner"] == "Budi" and list(core.DATA.glob("satpam.sebelum-pulih-*.db"))
+    lagi._con.close()
+    cfg.update({"telegram_token": "999:lain"})
+    try:
+        vault.restore_db()
+        raise AssertionError
+    except RuntimeError as e:
+        assert "token" in str(e)
+    db.x("DELETE FROM plates")
+    cfg.update({"telegram_token": "", "gdrive_client_id": ""})
+
+
+def uji_kembali_ke_versi_23():
+    """Versi dari .bat tidak bisa menyala sama sekali: pengawas mengambil versi 23, bukan berputar di versi yang rusak."""
+    asli = updater.install
+    supervisor.save_state(current="", good="", bad=[], baseline="e" * 64)
+    def pasang(sha):
+        (supervisor.release_dir(sha) / "v10/satpam").mkdir(parents=True)
+        (supervisor.release_dir(sha) / "v10/satpam/app.py").write_text("")
+    updater.install = pasang
+    try:
+        assert supervisor.Supervisor.step_back()
+        assert supervisor.choose()[0] == supervisor.SEBELUMNYA and "e" * 64 in supervisor.load_state()["bad"]
+    finally:
+        updater.install = asli
+        supervisor.save_state(current="", good="", bad=[], baseline="", failed="")
 
 
 def uji_satu_pengawas():

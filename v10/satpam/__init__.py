@@ -1,6 +1,2 @@
-"""Satpam: sistem CCTV rumah yang ditulis ulang dari awal.
-
-Alur: kamera -> go2rtc (satu koneksi) -> perekam, pendeteksi, dan siaran langsung.
-Semua kejadian disimpan di SQLite, lalu dikirim lewat antrean yang tahan internet putus.
-"""
-VERSION = "23.0"
+"""Pintu lama. Sejak versi 30 sistem ada di v10/pusat; nama ini dipertahankan karena pengawas, tugas Windows,
+dan file .bat yang sudah terpasang di laptop masih memanggilnya."""

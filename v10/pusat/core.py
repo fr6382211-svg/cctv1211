@@ -241,18 +241,20 @@ FIELDS: tuple[Field, ...] = (
 
     F("record", "bool", True, "Rekaman", "Rekam 24 jam"),
     F("record_audio", "bool", True, "Rekaman", "Rekam suara"),
-    F("segment_seconds", "int", 300, "Rekaman", "Panjang tiap file (detik)", "", "SEGMENT_SECONDS", 60, 1800),
-    F("keep_days", "int", 0, "Rekaman", "Simpan rekaman (hari)", "0 berarti disimpan sampai disk hampir penuh.", "", 0, 365),
+    F("segment_seconds", "int", 60, "Rekaman", "Panjang tiap file (detik)", "", "SEGMENT_SECONDS", 60, 1800),
+    F("keep_days", "int", 0, "Rekaman", "Simpan rekaman (hari)", "0 berarti disimpan sampai tempatnya hampir penuh.", "", 0, 365),
     F("keep_event_days", "int", 90, "Rekaman", "Simpan foto & klip kejadian (hari)", "", "", 7, 3650),
     F("min_free_gb", "float", 5.0, "Rekaman", "Sisa disk minimum (GB)", "Rekaman terlama dihapus bila sisa disk di bawah ini.", "MIN_FREE_GB", 1, 500),
 
-    F("gdrive_mode", "choice", "semua", "Cadangan", "Cadangkan ke Google Drive", "", "", choices=(("mati", "Mati"), ("waspada", "Kejadian waspada"), ("kejadian", "Semua kejadian"), ("semua", "Kejadian dan rekaman 24 jam"))),
-    F("gdrive_client_id", "text", "", "Cadangan", "Google Client ID", "", "GDRIVE_CLIENT_ID"),
-    F("gdrive_client_secret", "secret", "", "Cadangan", "Google Client Secret", "", "GDRIVE_CLIENT_SECRET"),
-    F("gdrive_refresh_token", "secret", "", "Cadangan", "Google Refresh Token", "", "GDRIVE_REFRESH_TOKEN"),
-    F("gdrive_folder", "text", "CCTV-Satpam", "Cadangan", "Nama folder Drive", "", "GDRIVE_FOLDER_NAME"),
-    F("gdrive_folder_id", "text", "", "Cadangan", "ID folder Drive (opsional)", "", "GDRIVE_FOLDER_ID"),
-    F("delete_after_upload", "bool", False, "Cadangan", "Hapus rekaman di laptop setelah aman di Drive", "", "GDRIVE_DELETE_LOCAL_AFTER_UPLOAD"),
+    F("gdrive_mode", "choice", "semua", "Google Drive", "Yang disimpan di Google Drive", "", "", choices=(("mati", "Mati"), ("kejadian", "Kejadian dan laporan"), ("semua", "Kejadian, laporan, dan rekaman 24 jam"))),
+    F("gdrive_client_id", "text", "", "Google Drive", "Google Client ID", "", "GDRIVE_CLIENT_ID"),
+    F("gdrive_client_secret", "secret", "", "Google Drive", "Google Client Secret", "", "GDRIVE_CLIENT_SECRET"),
+    F("gdrive_refresh_token", "secret", "", "Google Drive", "Google Refresh Token", "", "GDRIVE_REFRESH_TOKEN"),
+    F("gdrive_folder", "text", "CCTV-Satpam", "Google Drive", "Nama folder Drive", "", "GDRIVE_FOLDER_NAME"),
+    F("gdrive_folder_id", "text", "", "Google Drive", "ID folder Drive (opsional)", "", "GDRIVE_FOLDER_ID"),
+    F("delete_after_upload", "bool", True, "Google Drive", "Simpan hanya di Drive", "File di laptop dihapus setelah isinya terbukti sama dengan yang di Drive.", "GDRIVE_DELETE_LOCAL_AFTER_UPLOAD"),
+    F("drive_reserve_gb", "float", 2.0, "Google Drive", "Sisakan tempat kosong di Drive (GB)", "Bila kurang dari ini, rekaman biasa yang paling lama dihapus. Kejadian tetap disimpan.", "", 0.5, 500),
+    F("wait_gb", "float", 20.0, "Google Drive", "Tempat tunggu di laptop (GB)", "Dipakai saat internet mati. Bila penuh, rekaman biasa yang paling lama dihapus.", "", 1, 2000),
     F("r2_endpoint", "text", "", "Cadangan", "Cloudflare R2 endpoint", "", "R2_ENDPOINT"),
     F("r2_bucket", "text", "", "Cadangan", "R2 bucket", "", "R2_BUCKET"),
     F("r2_key_id", "secret", "", "Cadangan", "R2 access key", "", "R2_ACCESS_KEY_ID"),
@@ -428,7 +430,7 @@ class Config:
         keys = ",".join(x.strip() for x in (env.get("DEEPSEEK_API_KEY", ""), env.get("DEEPSEEK_API_KEY_2", ""), env.get("DEEPSEEK_API_KEYS", "")) if x.strip())
         if keys:
             out["ai_keys"] = keys
-        out["gdrive_mode"] = {"off": "mati", "suspicious": "waspada", "all_clips": "kejadian"}.get(env.get("GDRIVE_BACKUP_MODE", ""), "semua")
+        out["gdrive_mode"] = {"off": "mati", "suspicious": "kejadian", "all_clips": "kejadian"}.get(env.get("GDRIVE_BACKUP_MODE", ""), "semua")
         if env.get("AUTO_UPDATE_ENABLED", "1").lower() in ("0", "false", "no", "off"):
             out["update_mode"] = "mati"
         if env.get("RECORDING_RETENTION_ENABLED", "0").lower() in ("1", "true", "yes", "on"):

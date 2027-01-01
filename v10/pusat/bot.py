@@ -11,7 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 
-from . import VERSION, ai, alerts, auth, backup, camera, core, cuaca, komando, report, tunnel, updater
+from . import VERSION, ai, alerts, auth, backup, camera, core, cuaca, komando, report, tunnel, updater, vault
 from .alerts import keyboard, tg
 from .core import cfg, log, mask
 from .detect import detector
@@ -30,7 +30,7 @@ GROUPS = {
 GROUP_OF = {**dict.fromkeys(("photo", "video", "listen", "analyze", "clip", "flash", "live"), "lihat"), **dict.fromkeys(("ptz", "presets", "preset", "savepos", "droppos", "sweep"), "kamera"),
             **dict.fromkeys(("mode", "flip", "siren", "light", "sos", "contacts"), "aman"), **dict.fromkeys(("events", "ev", "command", "inc", "kpi", "duty"), "kejadian"),
             **dict.fromkeys(("report", "stats", "recap"), "laporan"), **dict.fromkeys(("faces", "plates", "weather", "city", "ai"), "rumah"),
-            **dict.fromkeys(("status", "settings", "set", "patrol", "auto", "drive", "sync", "clean", "hunt", "audit", "audio", "hud", "ezviz", "help", "motion", "reset", "link", "update", "restart"), "sistem")}
+            **dict.fromkeys(("status", "settings", "set", "patrol", "auto", "drive", "sync", "pulih", "clean", "hunt", "audit", "audio", "hud", "ezviz", "help", "motion", "reset", "link", "update", "restart"), "sistem")}
 
 
 def group_keys(g: str) -> list:
@@ -49,7 +49,7 @@ def group_keys(g: str) -> list:
         return [[("📊 Angka hari ini", "stats"), ("📝 Ringkasan", "recap")], [("📋 PDF hari ini", "report")], [("📋 PDF 7 hari", "report:mingguan"), ("📋 PDF 30 hari", "report:bulanan")]]
     if g == "rumah":
         return [[("👪 Keluarga", "faces"), ("🚗 Plat", "plates")], [("🌦 Cuaca & gempa", "weather"), ("🤖 Tanya AI", "ai:")]]
-    return [[("📊 Status lengkap", "status"), ("🔗 Buka aplikasi", "link")], [("🎚 Saklar fitur", "settings"), ("👁 Sensor gerak", "motion:")], [("☁️ Cadangan", "drive"), ("🔍 Cari kamera", "hunt")],
+    return [[("📊 Status lengkap", "status"), ("🔗 Buka aplikasi", "link")], [("🎚 Saklar fitur", "settings"), ("👁 Sensor gerak", "motion:")], [("☁️ Google Drive", "drive"), ("🔍 Cari kamera", "hunt")],
             [("⬆️ Perbarui", "update:yes"), ("♻️ Mulai ulang", "restart:ask")], [("📜 Riwayat", "audit"), ("❔ Bantuan", "help")]]
 
 
@@ -88,15 +88,29 @@ def status_text() -> str:
         *(f"⚠️ {p}" for p in s["problems"])])
 
 
+def drive_text() -> str:
+    s = vault.state
+    if not vault.on():
+        return "☁️ Google Drive belum diatur, jadi rekaman masih tersimpan di laptop. Isi di aplikasi: Atur > Google Drive."
+    gb = lambda n: f"{n / 1e9:.1f} GB"
+    n = db.one("SELECT count(*) n, coalesce(sum(bytes),0) b FROM vault WHERE dead=0")
+    lines = ["☁️ Google Drive", f"❌ {s['error'].capitalize()}" if s["error"] else "✅ Tersambung", f"Milik CCTV: {n['n']} file, {gb(n['b'])}"]
+    lines += [f"Sisa tempat: {gb(s['free'])} dari {gb(s['limit'])}"] if s["limit"] else []
+    lines += [f"Rekaman bisa disimpan sekitar {s['days']:.0f} hari"] if s["days"] >= 1 else []
+    lines += [f"Menunggu dikirim: {s['waiting']} file, {gb(s['waiting_bytes'])}" if s["waiting"] else "Semua sudah terkirim"]
+    lines += [f"Terakhir mengirim {time.strftime('%d/%m %H:%M', time.localtime(s['last']))}"] if s["last"] else []
+    return "\n".join(lines + ([f"Cloudflare R2: {backup.state['error'] or 'aktif'}"] if backup.r2_ready() else []))
+
+
 COMMANDS = (("menu", "Semua tombol"), ("live", "Live video di dalam Telegram"), ("foto", "Foto sekarang"), ("analisa", "Siapa dan sedang apa sekarang"), ("video", "Video 6 detik"), ("dengar", "Dengar suara sekitar kamera"),
             ("klip", "Klip kejadian terakhir"), ("kejadian", "Kejadian terbaru"), ("siaga", "Mode siaga"), ("normal", "Mode normal"), ("privasi", "Mode privasi"), ("sirine", "Nyalakan sirine"), ("komando", "Kejadian yang belum ditangani dan kondisi sistem"), ("darurat", "Tombol darurat"), ("kinerja", "Angka kinerja 7 hari"), ("jaga", "Mulai jaga: /jaga Budi"), ("serah", "Selesai jaga dan serah terima"), ("cuaca", "Cuaca dan gempa"), ("kota", "Kota rumah: /kota Bandung"), ("kontak", "Nomor darurat"), ("mingguan", "Laporan 7 hari"), ("bulanan", "Laporan 30 hari"), ("stop", "Matikan sirine"),
             ("lampu", "Lampu kamera: /lampu atau /lampu mati"), ("ptz", "Geser kamera: /ptz kiri"), ("preset", "Posisi tersimpan"), ("sweep", "Putaran 180° sambil merekam"), ("keluarga", "Wajah yang dikenal"), ("plat", "Plat yang terlihat"),
-            ("motion", "Sensor gerak: on, off, sensitif, normal"), ("pdf", "Laporan PDF hari ini"), ("timelapse", "Hari ini dalam video singkat"), ("status", "Keadaan CCTV"), ("pengaturan", "Nyalakan atau matikan fitur"), ("analitik", "Angka hari ini"), ("ringkas", "Ringkasan hari ini"), ("drive", "Keadaan cadangan"), ("cari", "Cari kamera di Wi-Fi"), ("audit", "Tindakan terakhir"), ("patroli", "Putaran otomatis: on, off, atau menit"), ("ai", "Tanya AI"), ("link", "Buka aplikasi"), ("update", "Periksa pembaruan"), ("restart", "Mulai ulang"), ("reset", "Kembalikan setelan deteksi"), ("help", "Semua perintah"))
+            ("motion", "Sensor gerak: on, off, sensitif, normal"), ("pdf", "Laporan PDF hari ini"), ("timelapse", "Hari ini dalam video singkat"), ("status", "Keadaan CCTV"), ("pengaturan", "Nyalakan atau matikan fitur"), ("analitik", "Angka hari ini"), ("ringkas", "Ringkasan hari ini"), ("drive", "Isi dan antrean Google Drive"), ("pulihkan", "Ambil catatan dari Google Drive"), ("cari", "Cari kamera di Wi-Fi"), ("audit", "Tindakan terakhir"), ("patroli", "Putaran otomatis: on, off, atau menit"), ("ai", "Tanya AI"), ("link", "Buka aplikasi"), ("update", "Periksa pembaruan"), ("restart", "Mulai ulang"), ("reset", "Kembalikan setelan deteksi"), ("help", "Semua perintah"))
 MAIN = ("menu", "foto", "live", "analisa", "kejadian", "komando", "siaga", "normal", "sirine", "stop", "darurat", "ptz", "pdf", "status", "link", "help")   # yang tampil di daftar "/"; sisanya tetap berfungsi
 QUICK = {"start": "menu", "menu": "menu", "help": "help", "bantuan": "help", "foto": "photo", "cek": "photo", "klip": "clip:last", "video": "video", "live": "live", "analisa": "analyze", "profil": "analyze", "orang": "analyze",
          "kejadian": "events", "events": "events", "terakhir": "clip:last", "status": "status", "link": "link", "remote": "link", "luar": "link", "laporan": "report", "pdf": "report", "timelapse": "flash", "restart": "restart:ask",
          "sweep": "sweep", "putaran": "sweep", "keluarga": "faces", "wajah": "faces", "plat": "plates", "reset": "reset:ask", "home": "ptz:home", "stop": "siren:off", "matikan": "siren:off", "analitik": "stats", "analytics": "stats",
-         "ringkas": "recap", "summary": "recap", "drive": "drive", "sync": "sync", "cari": "hunt", "audit": "audit", "bersih": "clean", "perf": "clean", "audio": "audio", "hud": "hud", "pengaturan": "settings", "setelan": "settings", "atur": "settings",
+         "ringkas": "recap", "summary": "recap", "drive": "drive", "pulihkan": "pulih:ask", "sync": "sync", "cari": "hunt", "audit": "audit", "bersih": "clean", "perf": "clean", "audio": "audio", "hud": "hud", "pengaturan": "settings", "setelan": "settings", "atur": "settings",
          "normal": "mode:normal", "komando": "command", "insiden": "command", "darurat": "sos:ask", "sos": "sos:ask", "kinerja": "kpi", "kpi": "kpi", "cuaca": "weather", "gempa": "weather", "kontak": "contacts",
          "mingguan": "report:mingguan", "bulanan": "report:bulanan"}
 ON, OFF = ("on", "1", "aktif", "nyala", "hidup", "bunyi"), ("off", "0", "mati", "stop", "henti", "berhenti")
@@ -276,7 +290,7 @@ class Bot:
 
     def clip(self, chat, eid):
         ev = next((e for e in db.events(limit=30) if e["clip"]), None) if eid == "last" else db.event(eid)
-        p = media_path(ev["clip"]) if ev else None
+        p = media_path(ev["clip"], strict=True) if ev else None
         if not p:
             return self.say(chat, "Klip belum ada. Klip selesai sekitar 20 detik setelah kejadian berakhir.")
         tg("sendVideo", file=("video", p.name, p.read_bytes()), chat_id=chat, caption=f"{ev['who'] or ev['label']} · {time.strftime('%d/%m %H:%M', time.localtime(ev['start']))}", supports_streaming="true")
@@ -426,16 +440,25 @@ class Bot:
                 text = ai.ask(f"{text}\n\nCatatan:\n{ai.events_text(24)}", "Ringkas keadaan rumah hari ini dalam 4 sampai 5 kalimat bahasa Indonesia, hanya dari data ini. Tanpa format.") or text
             self.say(chat, text, [[("🗂 Kejadian", "events"), ("📋 PDF", "report")], BACK])
         elif cmd == "drive":
-            line = lambda n, on, s: f"{n}: " + ("belum diatur" if not on else f"bermasalah, {s['error']}" if s["error"] else f"aktif, terakhir {time.strftime('%d/%m %H:%M', time.localtime(s['last']))}" if s["last"] else "aktif")
-            self.say(chat, "☁️ Cadangan\n" + line("Google Drive", backup.drive_ready(), backup.state["gdrive"]) + "\n" + line("Cloudflare R2", backup.r2_ready(), backup.state["r2"]), [[("☁️ Cadangkan sekarang", "sync"), ("🧹 Rapikan disk", "clean")], BACK])
+            self.say(chat, drive_text(), [[("☁️ Kirim sekarang", "sync"), ("🧹 Rapikan disk", "clean")], [("♻️ Pulihkan catatan", "pulih:ask")], BACK])
         elif cmd == "sync":
-            if not (backup.drive_ready() or backup.r2_ready()):
-                return "Google Drive dan R2 belum diatur. Isi di aplikasi: Atur > Cadangan."
-            backup.wake.set()
-            return "☁️ Pencadangan dimulai. Kejadian didahulukan, rekaman menyusul."
+            if not vault.on():
+                return "Google Drive belum diatur. Isi di aplikasi: Atur > Google Drive."
+            vault.state["checked"] = 0.0
+            vault.wake.set()
+            return "☁️ Pengiriman ke Google Drive dimulai. Kejadian didahulukan, rekaman menyusul."
+        elif cmd == "pulih":
+            if arg != "yes":
+                self.say(chat, "♻️ Ganti catatan kejadian, wajah, plat, dan akun di laptop dengan salinan terakhir dari Google Drive?\nDipakai kalau laptop diganti atau catatannya hilang. Catatan yang sekarang tetap disimpan di laptop.", [[("Ya, pulihkan", "pulih:yes"), ("Batal", "menu")]])
+            else:
+                day = vault.restore_db()
+                db.audit(who, "pulihkan catatan", day)
+                from .app import shutdown
+                threading.Timer(2, shutdown, (10,)).start()
+                return f"♻️ Salinan tanggal {day} dipasang. Server dimulai ulang sekitar satu menit, lalu masuk lagi di aplikasi."
         elif cmd == "clean":
             recorder.clean_disk()
-            return f"🧹 Selesai. Sisa disk {shutil.disk_usage(core.DATA).free / 1e9:.1f} GB. Rekaman lama dihapus sendiri hanya bila disk hampir penuh."
+            return f"🧹 Selesai. Sisa disk {shutil.disk_usage(core.DATA).free / 1e9:.1f} GB. File yang sudah aman di Google Drive dihapus sendiri dari laptop."
         elif cmd == "hunt":
             self.say(chat, "🔍 Mencari kamera di Wi-Fi rumah...")
             ok, why = camera.keeper.hunt()

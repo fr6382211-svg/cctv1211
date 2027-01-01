@@ -12,7 +12,7 @@ import time
 from .core import NO_WINDOW, cfg, log
 
 # nama modul -> paket. Semuanya opsional: tanpa paket ini kamera, rekaman, dan notifikasi tetap jalan.
-NEEDED = {"PIL": "pillow>=10", "rapidocr_onnxruntime": "rapidocr-onnxruntime>=1.2,<2", "pyezvizapi": "pyezvizapi",
+NEEDED = {"PIL": "pillow>=10", "rapidocr_onnxruntime": "rapidocr-onnxruntime>=1.2,<2", "pyezvizapi": "pyezvizapi", "cryptography": "cryptography>=42",
           "ultralytics": "ultralytics>=8.4,<9", "openvino": "openvino>=2024.6"}
 RELOAD = {"ultralytics", "openvino"}  # baru dipakai setelah server dimulai ulang
 state: dict[str, str] = {}
