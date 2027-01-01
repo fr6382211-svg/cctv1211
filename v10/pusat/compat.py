@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
-from . import VERSION, auth, camera
+from . import VERSION, auth, camera, vault
 from .core import cfg
 from .record import media_path
 from .siren import siren
@@ -169,5 +169,5 @@ def mount(a: FastAPI):
 
     @a.get("/api/recordings/local")
     def local(s=V):
-        rows = db.q("SELECT * FROM recordings ORDER BY start DESC LIMIT 200")
+        rows = vault.recordings(time.time() - 86400, time.time() + 60)[::-1][:200]
         return {"ok": True, "files": [{"name": r["name"], "size_mb": round(r["bytes"] / 1e6, 1), "created_time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r["start"])), "url": f"/api/recordings/{r['name']}"} for r in rows]}

@@ -20,8 +20,9 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import VERSION, ai, alerts, app as application, auth, camera, cuaca, komando, report, selfset, tunnel, updater
-from .core import RECORDINGS, cfg, log, mask
+from . import VERSION, ai, alerts, app as application, auth, camera, cuaca, komando, report, selfset, tunnel, updater, vault
+from . import drive
+from .core import cfg, log, mask
 from .detect import detector
 from .record import media_path, remove_event
 from .siren import siren
@@ -152,6 +153,35 @@ def send_file(p: pathlib.Path | None, download: str = "") -> Response:
     if not p:
         raise HTTPException(404, "File sudah tidak ada")
     return FileResponse(p, filename=download or None, headers={"Cache-Control": "private, max-age=3600"})
+
+
+def send_stored(key: str, r: Request, download: str = "") -> Response:
+    """Video dari laptop bila masih ada, kalau tidak dialirkan langsung dari Google Drive tanpa disimpan dulu."""
+    p = vault.local(key)
+    if p:
+        return send_file(p, download)
+    v = vault.row(key)
+    if not v:
+        raise HTTPException(404, "File sudah tidak ada")
+    rng = r.headers.get("range", "")
+    rng = rng if re.fullmatch(r"bytes=\d*-\d*", rng) and rng != "bytes=-" else ""
+    try:
+        src = drive.open_file(v["drive_id"], rng)
+    except Exception as e:
+        x = drive.explain(e)
+        raise HTTPException(404 if x.why == "hilang" else 503, str(x).capitalize()) from None
+
+    def chunks():
+        with src:
+            while block := src.read(256 << 10):
+                yield block
+    h = {"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600"}
+    for k in ("Content-Length", "Content-Range"):
+        if src.headers.get(k):
+            h[k] = src.headers[k]
+    if download:
+        h["Content-Disposition"] = f'attachment; filename="{re.sub(r"[^A-Za-z0-9._-]", "_", download)}"'
+    return StreamingResponse(chunks(), status_code=206 if src.status == 206 else 200, media_type="video/mp4", headers=h)
 
 
 def listen_only(sdp: str) -> str:
@@ -402,32 +432,32 @@ def build() -> FastAPI:
         return {"ok": bool(e)}
 
     @a.get("/api/media/{eid}/{what}")
-    def media(eid: str, what: str, dl: int = 0, s=V):
+    def media(eid: str, what: str, r: Request, dl: int = 0, s=V):
         e = db.event(eid)
         if dl and e:
             db.audit(s["name"], "unduh " + {"photo": "foto", "clip": "klip"}.get(what, what), eid)
-        p = media_path(e[what]) if e and what in ("photo", "clip") else None
+        if e and what == "clip" and e["clip"]:
+            return send_stored(e["clip"], r, pathlib.PurePosixPath(e["clip"]).name if dl else "")
+        p = media_path(e[what]) if e and what == "photo" else None
         return send_file(p, p.name if p and dl else "")
 
     # --- rekaman
     @a.get("/api/recordings")
     def recordings(day: str = "", s=V):
-        days = [r["d"] for r in db.q("SELECT DISTINCT date(start,'unixepoch','localtime') d FROM recordings ORDER BY d DESC")]
+        days = vault.recording_days()
         day = day or (days[0] if days else time.strftime("%Y-%m-%d"))
         try:
             t0 = time.mktime(time.strptime(day, "%Y-%m-%d"))
         except (ValueError, OverflowError):
             raise HTTPException(400, "Tanggal salah") from None
-        return {"days": days, "day": day, "start": t0, "items": db.q("SELECT name,start,seconds,bytes,drive FROM recordings WHERE start>=? AND start<? ORDER BY start", t0 - 1800, t0 + 86400),
+        return {"days": days, "day": day, "start": t0, "items": vault.recordings(t0 - 1800, t0 + 86400),
                 "events": [{k: e[k] for k in ("id", "start", "kind", "level", "label")} for e in db.events(500, start=t0, end=t0 + 86400)]}
 
     @a.get("/api/recordings/{name}")
-    def recording(name: str, dl: int = 0, s=V):
-        p = RECORDINGS / name
-        ok = re.fullmatch(r"[\d_-]+\.mp4", name) and p.is_file()
-        if dl and ok:
-            db.audit(s["name"], "unduh rekaman", name)
-        return send_file(p if ok else None, name if dl else "")
+    def recording(name: str, r: Request, dl: int = 0, s=V):
+        if dl:
+            db.audit(s["name"], "unduh rekaman", name[:40])
+        return send_stored("rekaman/" + name, r, name if dl else "")
 
     # --- pusat komando
     @a.get("/api/command")
@@ -497,10 +527,9 @@ def build() -> FastAPI:
     def face_del(fid: int, s=A):
         f = db.one("SELECT photo FROM faces WHERE id=?", fid)
         if f:
-            p = media_path(f["photo"])
             db.x("DELETE FROM faces WHERE id=?", fid)
-            if p:
-                p.unlink(missing_ok=True)
+            if f["photo"]:
+                vault.drop(f["photo"])
         return {"ok": bool(f)}
 
     @a.post("/api/plates/{plate}")

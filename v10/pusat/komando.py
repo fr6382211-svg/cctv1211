@@ -155,7 +155,7 @@ def act(eid: str, what: str, who: str, value: str = "") -> dict:
 def _hashes(eid: str) -> dict:
     e, out = db.event(eid) or {}, {}
     for k in ("photo", "clip"):
-        p = media_path(e.get(k, ""))
+        p = media_path(e.get(k, ""), strict=True)
         if p:
             h = hashlib.sha256()
             with p.open("rb") as fh:

@@ -6,7 +6,7 @@ $py = Join-Path $Root 'venv\Scripts\python.exe'
 function Get-Cctv {
   Get-CimInstance Win32_Process | Where-Object {
     $_.ProcessId -ne $PID -and $_.Name -match '^(python|pythonw|go2rtc|cloudflared|ffmpeg)' -and
-    $_.CommandLine -match 'v10\.backend|v10\.satpam|go2rtc|cloudflared|:28554/|:8554/|(^|[\s"\\])(main|detector|recorder|server)\.py'
+    $_.CommandLine -match 'v10\.(backend|satpam|pusat)|go2rtc|cloudflared|:28554/|:8554/|(^|[\s"\\])(main|detector|recorder|server)\.py'
   }
 }
 

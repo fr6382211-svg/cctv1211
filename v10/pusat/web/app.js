@@ -269,6 +269,18 @@ function command(main) {
 }
 
 // ---------------------------------------------------------------- rekaman
+const gb = n => (n / 1e9).toLocaleString('id-ID', { maximumFractionDigits: 1 }) + ' GB';
+const gudang = g => !g.on ? 'Google Drive: belum diatur, rekaman masih di laptop' : `Google Drive: ${g.error ? 'bermasalah, ' + g.error : 'tersambung'}${g.waiting ? `, ${g.waiting} file (${gb(g.waiting_bytes)}) menunggu dikirim` : ', semua sudah terkirim'}`;
+function driveCard() {
+  const fill = h('i'), bar = h('div.meter', { role: 'img' }, fill), text = h('p', null, 'Memeriksa...'), more = h('p.dim'), box = h('section.card', null, h('h2', null, 'Google Drive'), bar, text, more);
+  watch(s => {
+    const g = s.backup?.gdrive; if (!g) return; const pct = g.limit ? Math.min(100, g.used / g.limit * 100) : 0;
+    bar.hidden = !g.on || !g.limit; fill.style.width = pct + '%'; bar.classList.toggle('full', pct > 90); bar.setAttribute('aria-label', `Terpakai ${Math.round(pct)}%`);
+    text.textContent = gudang(g).replace('Google Drive: ', '').replace(/^./, c => c.toUpperCase());
+    more.textContent = [g.on && g.limit && `Sisa ${gb(g.free)} dari ${gb(g.limit)}`, g.on && g.days >= 1 && `rekaman muat sekitar ${Math.round(g.days)} hari`].filter(Boolean).join(', ');
+  });
+  return box;
+}
 function rec(main) {
   const video = h('video', { controls: true, playsInline: true, style: 'width:100%;background:#000;border-radius:10px;aspect-ratio:16/9' }), day = h('select', { 'aria-label': 'Tanggal', onchange: () => load(day.value) }), tl = h('div.tl', { role: 'slider', tabIndex: 0, 'aria-label': 'Garis waktu', 'aria-valuemin': 0, 'aria-valuemax': 86400 }), now = h('p', { 'aria-live': 'polite' }, 'Ketuk garis waktu untuk memutar'), dl = h('div.row'), list = h('div.grid'), cur = h('s', { hidden: true });
   let data = null, idx = -1;
@@ -277,7 +289,7 @@ function rec(main) {
     const far = r => t < r.start ? r.start - t : Math.max(0, t - r.start - r.seconds); // satu ketukan jari bisa meleset beberapa menit
     const i = data.items.reduce((b, r, n) => b < 0 || far(r) < far(data.items[b]) ? n : b, -1); if (i < 0 || far(data.items[i]) > 900) return toast('Tidak ada rekaman pada jam itu');
     const r = data.items[i]; t = Math.min(t, r.start + Math.max(0, r.seconds - 1)); const off = Math.max(0, t - r.start), start = () => { video.currentTime = off; video.play().catch(() => { }); };
-    if (i !== idx) { idx = i; video.src = '/api/recordings/' + r.name; video.onloadedmetadata = start; dl.replaceChildren(h('a', { href: `/api/recordings/${r.name}?dl=1` }, `Unduh bagian ini (${(r.bytes / 1e6).toFixed(0)} MB)`), r.drive ? h('small', null, 'Sudah ada di Google Drive') : ''); } else start();
+    if (i !== idx) { idx = i; now.textContent = 'Membuka rekaman...'; video.onerror = () => { now.textContent = 'Rekaman ini belum bisa dibuka. Kalau sudah di Google Drive, periksa internet di rumah.'; }; video.src = '/api/recordings/' + r.name; video.onloadedmetadata = start; dl.replaceChildren(h('a', { href: `/api/recordings/${r.name}?dl=1` }, `Unduh bagian ini (${(r.bytes / 1e6).toFixed(0)} MB)`), h('small', null, r.drive ? 'Tersimpan di Google Drive' : 'Masih di laptop, menunggu dikirim')); } else start();
   }
   video.ontimeupdate = () => { const r = data?.items[idx]; if (!r) return; const t = r.start + video.currentTime; cur.hidden = false; cur.style.left = pos(t); now.textContent = 'Memutar ' + jam(t); tl.setAttribute('aria-valuenow', Math.round(t - data.start)); tl.setAttribute('aria-valuetext', jam(t)); };
   video.onended = () => { const n = data.items[idx + 1]; if (n) play(n.start); };
@@ -291,7 +303,7 @@ function rec(main) {
       if (!data.items.length) now.textContent = 'Belum ada rekaman yang selesai. Rekaman muncul di sini beberapa menit setelah kamera menyala.'; else now.textContent = 'Ketuk garis waktu untuk memutar';
     } catch (e) { toast(e.message); }
   }
-  main.append(h('h1', null, 'Rekaman'), h('section.card', null, video, now, day, tl, dl), h('section.card', null, h('h2', null, 'Lompat ke kejadian'), list), isAdmin() && h('section.card', null, h('h2', null, 'Timelapse hari ini'), h('p.dim', null, 'Seluruh hari dalam sekitar satu menit.'), h('button', { onclick: run(async () => { toast('Sedang dibuat, sekitar satu menit...'); save(await api('flash', 'POST'), 'timelapse-cctv.mp4'); }) }, 'Buat dan unduh')));
+  main.append(h('h1', null, 'Rekaman'), h('section.card', null, video, now, day, tl, dl), h('section.card', null, h('h2', null, 'Lompat ke kejadian'), list), driveCard(), isAdmin() && h('section.card', null, h('h2', null, 'Timelapse hari ini'), h('p.dim', null, 'Seluruh hari dalam sekitar satu menit.'), h('button', { onclick: run(async () => { toast('Sedang dibuat, sekitar satu menit...'); save(await api('flash', 'POST'), 'timelapse-cctv.mp4'); }) }, 'Buat dan unduh')));
   load(); onLeave(() => { video.pause(); video.removeAttribute('src'); video.load(); });
 }
 
@@ -363,7 +375,7 @@ async function twoStep(u, done) {
 function askBox(box) { const q = h('input', { placeholder: 'Contoh: siapa saja yang datang semalam?', maxLength: 500 }), a = h('p', { 'aria-live': 'polite' }); box.append(h('p.dim', null, 'Yang dikirim ke layanan AI hanya catatan kejadian, bukan gambar.'), q, h('button.main', { onclick: run(async () => { if (!q.value.trim()) return; a.textContent = 'Sedang dijawab...'; try { a.textContent = (await api('ask', 'POST', { q: q.value })).answer; } catch (e) { a.textContent = ''; throw e; } }) }, 'Tanya'), a); }
 function system(box) {
   let boot = null; const info = h('div.list'), auto = h('div.box', { hidden: true }, h('p', null, 'CCTV menyala saat Windows login. Supaya menyala juga sebelum login, misalnya sesudah mati listrik, Windows butuh satu klik Ya dengan mouse di laptop server.'), h('button', { onclick: run(async () => (await api('autostart', 'POST', {})).message) }, 'Tampilkan tombol Ya di laptop server')); watch(s => { boot = s.autostart ?? null; auto.hidden = boot !== false; if (s.off || !s.backup) return; const b = (n, x) => `${n}: ${!x.on ? 'belum diatur' : x.error ? 'bermasalah, ' + x.error : x.last ? 'terakhir ' + jam(x.last, 1) : 'siap'}`;
-    info.replaceChildren(...[`Versi ${s.version} ${s.release}`, `Model deteksi: ${s.detector.model || 'sedang disiapkan'}`, `Menyala ${Math.floor(s.uptime / 3600)} jam ${Math.floor(s.uptime % 3600 / 60)} menit`, `Sisa disk ${s.disk.free} dari ${s.disk.total} GB`, b('Google Drive', s.backup.gdrive), b('Cloudflare R2', s.backup.r2), s.tunnel.url ? 'Link luar rumah: ' + s.tunnel.url : 'Link luar rumah: ' + (s.tunnel.error || 'mati'), s.update.error && 'Pembaruan: ' + s.update.error].filter(Boolean).map(t => h('div', { style: 'overflow-wrap:anywhere' }, t))); });
+    info.replaceChildren(...[`Versi ${s.version} ${s.release}`, `Model deteksi: ${s.detector.model || 'sedang disiapkan'}`, `Menyala ${Math.floor(s.uptime / 3600)} jam ${Math.floor(s.uptime % 3600 / 60)} menit`, `Sisa disk ${s.disk.free} dari ${s.disk.total} GB`, gudang(s.backup.gdrive), b('Cloudflare R2', s.backup.r2), s.tunnel.url ? 'Link luar rumah: ' + s.tunnel.url : 'Link luar rumah: ' + (s.tunnel.error || 'mati'), s.update.error && 'Pembaruan: ' + s.update.error].filter(Boolean).map(t => h('div', { style: 'overflow-wrap:anywhere' }, t))); });
   box.append(info, auto, h('button', { onclick: run(async () => { const b = await api('report', 'POST'); save(b, 'laporan-cctv.pdf'); }) }, 'Unduh laporan hari ini'), h('button', { onclick: run(async () => (await api('update', 'POST')).message) }, 'Periksa pembaruan'),
     h('button', { onclick: run(async () => { if (await confirm('Mulai ulang aplikasi CCTV? Rekaman berhenti sekitar 30 detik.', 'Mulai ulang')) return (await api('restart', 'POST', {})).message; }) }, 'Mulai ulang aplikasi'), h('button.bad', { onclick: run(async () => { if (await confirm('Mulai ulang laptop? CCTV berhenti sekitar 3 menit.' + (boot === false ? ' Perhatian: kalau Windows di laptop itu meminta password, CCTV baru menyala setelah ada yang login.' : ''), 'Mulai ulang', true)) return (await api('restart', 'POST', { what: 'laptop' })).message; }) }, 'Mulai ulang laptop'));
 }

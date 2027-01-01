@@ -59,7 +59,7 @@ try {
   New-NetFirewallRule -DisplayName 'CCTV Satpam UDP' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 8555 -RemoteAddress LocalSubnet | Out-Null
 
   # 5. Ganti server yang sedang berjalan dengan yang dijalankan Windows.
-  Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'v10\.(backend|satpam)' -and $_.ProcessId -ne $PID } | ForEach-Object { & taskkill /F /T /PID $_.ProcessId 2>&1 | Out-Null }
+  Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'v10\.(backend|satpam|pusat)' -and $_.ProcessId -ne $PID } | ForEach-Object { & taskkill /F /T /PID $_.ProcessId 2>&1 | Out-Null }
   Start-Sleep -Seconds 3
   Start-ScheduledTask -TaskName 'CCTV Satpam'
   $ok = $false
