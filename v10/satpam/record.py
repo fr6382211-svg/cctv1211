@@ -12,7 +12,7 @@ import time
 
 from . import alerts
 from .camera import hub, reader
-from .core import MEDIA, NO_WINDOW, OLD_DATA, RECORDINGS, TMP, cfg, find_tool, log, mask, run
+from .core import MEDIA, NO_WINDOW, OLD_DATA, RECORDINGS, TMP, blur_filter, cfg, find_tool, log, mask, run
 from .store import db
 
 NAME = re.compile(r"^\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.mp4$")
@@ -180,7 +180,7 @@ class Recorder:
         ff = find_tool("ffmpeg")
         if not parts or not ff:
             return False
-        encode = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p", "-vf", "scale='min(1280,iw)':-2", "-c:a", "aac", "-ac", "1", "-b:a", "64k"]
+        encode = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p", "-vf", ",".join(filter(None, (blur_filter(), "scale='min(1280,iw)':-2"))), "-c:a", "aac", "-ac", "1", "-b:a", "64k"]
         tmps: list[pathlib.Path] = []
         try:
             for n, (p, ss, t) in enumerate(parts):
@@ -216,7 +216,7 @@ class Shot:
             raise RuntimeError("Kamera sedang tidak tersambung")
         self.out = out
         what = (["-vn", "-af", "highpass=f=120,lowpass=f=7000,afftdn=nf=-25,alimiter=limit=0.95", "-c:a", "libmp3lame", "-b:a", "64k", "-ac", "1"] if audio_only else
-                ["-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale='min(1280,iw)':-2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", "-ac", "1", "-movflags", "+faststart"])
+                ["-map", "0:v:0", "-map", "0:a:0?", "-vf", ",".join(filter(None, (blur_filter(), "scale='min(1280,iw)':-2"))), "-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", "-ac", "1", "-movflags", "+faststart"])
         self.p = subprocess.Popen([ff, "-y", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", hub.rtsp, *what, "-t", str(seconds), str(out)],
                                   stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
         self.limit = seconds + 40

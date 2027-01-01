@@ -93,6 +93,7 @@ def status() -> dict:
         "camera": {"name": cfg.camera_name, "online": reader.online(), "configured": bool(cfg.rtsp_url), "state": keeper.state, "detail": keeper.detail, **info},
         "recorder": {"running": recorder.running, "wanted": recorder.wanted(), "error": recorder.error},
         "detector": {"ready": detector.model is not None, "error": detector.error, "model": detector.name, "passed": detector.today() if any(z["type"] == "garis" for z in cfg.zones) else None, "fps": detector.fps, "boxes": detector.boxes, "event": bool(detector.event)},
+        "masks": [z["points"] for z in cfg.zones if z["type"] == "samar"], "open": db.one("SELECT count(*) n FROM incidents WHERE status IN ('baru','ditangani') AND urgency>=2")["n"],
         "siren": siren.status(), "disk": {"free": round(du.free / 1e9, 1), "total": round(du.total / 1e9, 1)},
         "notify": alerts.status(), "telegram_bot": bot_state, "tunnel": {"url": tunnel.link(), "error": tunnel.error if cfg.tunnel else ""},
         "backup": {"gdrive": {**backup.state["gdrive"], "on": backup.drive_ready()}, "r2": {**backup.state["r2"], "on": backup.r2_ready()}},
@@ -130,7 +131,7 @@ def note_pids(ev: threading.Event):
 
 
 def start_services():
-    from . import alerts, auth, backup, deps, report, selfset, tunnel, updater
+    from . import alerts, auth, backup, cuaca, deps, komando, report, selfset, tunnel, updater
     from .bot import bot
     from .camera import hub, keeper, reader
     from .detect import detector
@@ -161,6 +162,8 @@ def start_services():
     service("senyap", quiet_camera, stop)
     service("pid", note_pids, stop)
     service("laptop", selfset.loop, stop)
+    service("komando", komando.loop, stop)
+    service("cuaca", cuaca.loop, stop)
     if not db.meta("salam"):
         db.set_meta("salam", "1")
         alerts.send("✅ Sistem CCTV baru sudah menyala. Tidak perlu mengetik apa pun di laptop server.\nTekan tombol di bawah untuk membuka aplikasi di HP ini tanpa password.",
@@ -170,6 +173,8 @@ def start_services():
         if "rtsp_url" in keys:
             db.set_meta("cam_mac", "")
             threading.Thread(target=hub.restart, daemon=True).start()
+        if "city" in keys:
+            cuaca.wake.set()
     cfg.on_change(changed)
 
 
@@ -249,7 +254,7 @@ def follow_supervisor():
 def main():
     from . import server
     if "--periksa" in sys.argv:  # dipakai sebelum memasang versi baru
-        from . import ai, alerts, auth, backup, bot, camera, deps, detect, record, report, selfset, siren, tunnel, updater  # noqa: F401
+        from . import ai, alerts, auth, backup, bot, camera, cuaca, deps, detect, komando, record, report, selfset, siren, tunnel, updater  # noqa: F401
         server.build()
         status()
         print("OK", VERSION)

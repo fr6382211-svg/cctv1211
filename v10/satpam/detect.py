@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import ai, alerts, camera, profile
 from .camera import ptz, reader
-from .core import DATA, HOME, MEDIA, NO_WINDOW, atomic_write, cfg, in_window, log
+from .core import DATA, HOME, MEDIA, NO_WINDOW, atomic_write, blur_zones, cfg, in_window, log
 from .record import recorder
 from .siren import siren
 from .store import db
@@ -98,6 +98,8 @@ class Track:
         self.looked, self.tops, self.bottoms, self.colors = 0.0, [], [], []
         self.profile: dict = {}
         self.gone = 0
+        self.rest, self.still = self.home, now       # tempat dan waktu mulai diam
+        self.counted = self.illegal = False
         self.crossed: dict[int, float] = {}
         self.hits, self.moved, self.who, self.stranger, self.plate, self.tries = 1, 0.0, "", 0, "", 0
 
@@ -109,6 +111,8 @@ class Track:
         size = max(0.03, math.hypot(box[2] - box[0], box[3] - box[1]))
         self.far = math.dist(c, self.home) / size
         self.moved = max(self.moved, self.far)
+        if math.dist(c, self.rest) > size * 0.15:
+            self.rest, self.still = c, now
         self.trail = [p for p in self.trail if now - p[0] < 2] + [(now, c[0], box[3])]
         if now - self.path[-1][0] >= 1:
             self.path = [p for p in self.path if now - p[0] < 60] + [(now, c[0], box[3])]
@@ -281,6 +285,9 @@ class Detector:
         self._lamp = False
         self._story_at = 0.0
         self._gray = False
+        self._odd = (0, False)
+        self._fire_at = self._fire_told = 0.0
+        self._flames: list[tuple] = []
 
     @property
     def boxes(self) -> list[dict]:
@@ -466,10 +473,12 @@ class Detector:
             self._bg, self.boxes, self._motion_since = None, [], 0.0
             self._show_moves([])
             self._sharp = self._dim_since = 0.0
+            self._flames = []
             self.tracker = Tracker()  # setelah kamera bergeser, posisi lama tidak berlaku
             self._close_if_done()
             return
         self._tamper(frame, now)
+        self._fire(frame, now)
         pct = self.motion(frame)
         moving = pct >= cfg.motion_area
         self._show_moves(self._regions if moving and cfg.notify_motion else [])
@@ -510,9 +519,15 @@ class Detector:
             boxes.append({"id": t.id, "label": (t.who or t.label) + (" jatuh" if t.fell else ""), "kind": t.kind, "box": [round(v, 4) for v in t.box], "conf": round(t.conf, 2)})
             if t.hits < 2 or t.kind == "barang":
                 continue
+            self._tally(t)
             if t.kind == "kendaraan":
+                if not t.parked and t.moved >= 0.3 and now - t.still > 120:
+                    t.home, t.far, t.moved = t.rest, 0.0, 0.0   # baru datang lalu parkir: kejadiannya selesai
                 if t.moved < 0.3:
-                    t.parked = t.parked or (now - t.first > 120 and t.hits > 5)
+                    t.parked = t.parked or (now - t.still > 120 and t.hits > 5)
+                    if not t.illegal and not self.event and self._blocking(t, now):
+                        t.illegal = True
+                        self._open(t.kind, t.label, "waspada", ["parkir di area terlarang"], frame, now, t)
                     continue  # parkir
                 t.gone = t.gone + 1 if t.far > 0.5 else 0
                 if t.parked and t.gone < 3:
@@ -629,6 +644,8 @@ class Detector:
             if t.stranger >= 2:
                 reasons.append("wajah tidak dikenal")
                 lv = max(lv, 1)
+            if cfg.detect_odd and self._odd_hour(now):
+                reasons.append("jam yang biasanya sepi")
         if t.kind == "orang":
             for name, why in profile.WEAPONS.items():
                 if t.items.get(name, 0) >= 3:
@@ -646,22 +663,86 @@ class Detector:
         if t.kind == "kendaraan" and t.parked and cfg.detect_parked:
             reasons.append(f"{t.label.lower()} yang parkir berpindah")
             lv = max(lv, 2 if late or armed else 1)
+        if t.kind == "kendaraan" and not t.illegal and self._blocking(t, now):
+            t.illegal = True
+            reasons.append("parkir di area terlarang")
+            lv = max(lv, 1)
         for way in self._lines(t, now):
             reasons.append(way)
+            if way == "salah arah":
+                lv = max(lv, 1)
         return LEVELS[lv], reasons
 
     def _lines(self, t: Track, now: float) -> list[str]:
         if len(t.trail) < 2 or t.kind not in ("orang", "kendaraan"):
             return []
         out, a, b = [], t.trail[-2][1:], t.trail[-1][1:]
-        for i, z in enumerate(z for z in cfg.zones if z["type"] == "garis"):
+        for i, z in enumerate(z for z in cfg.zones if z["type"] in ("garis", "searah")):
             way = crosses(a, b, *z["points"])
             if way and now - t.crossed.get(i, 0) > 3:
                 t.crossed[i] = now
+                if z["type"] == "searah":
+                    if way < 0:
+                        out.append("salah arah")
+                    continue
                 out.append("masuk lewat garis" if way > 0 else "keluar lewat garis")
                 if t.kind == "orang":
                     self.count(way)
         return out
+
+    @staticmethod
+    def _blocking(t: Track, now: float) -> bool:
+        return now - t.still > cfg.park_seconds and zone_hit((t.box[0] + t.box[2]) / 2, min(t.box[3], .999), "parkir")
+
+    @staticmethod
+    def _tally(t: Track):
+        """Hitungan harian: tiap orang atau kendaraan yang lewat dihitung sekali per kemunculan."""
+        if not t.counted and t.hits >= 3 and (t.kind == "orang" or (t.kind == "kendaraan" and t.moved >= .3)):
+            t.counted = True
+            db.tally("Orang" if t.kind == "orang" else t.label)
+
+    def _odd_hour(self, now: float) -> bool:
+        """Jam ini tidak pernah ada orang pada 14 hari terakhir, padahal catatannya sudah cukup."""
+        key = int(now // 3600)
+        if self._odd[0] != key:
+            first = db.one("SELECT min(day) d FROM health")["d"]
+            old = bool(first) and first <= time.strftime("%Y-%m-%d", time.localtime(now - 7 * 86400))
+            hour = time.strftime("%H", time.localtime(now))
+            self._odd = (key, old and not db.one("SELECT 1 FROM events WHERE kind='orang' AND start>? AND start<? AND strftime('%H',start,'unixepoch','localtime')=?", now - 14 * 86400, now - 3600, hour))
+        return self._odd[1]
+
+    def _fire(self, frame, now: float):
+        """Indikasi api: nyala oranye-kuning yang bentuknya terus berubah tetapi tetap di satu tempat selama 8 detik.
+        Lampu berbentuk tetap, kendaraan berpindah, dan gambar malam tanpa warna tidak dihitung."""
+        import cv2
+        import numpy as np
+        if not cfg.detect_fire or now - self._fire_at < .5:
+            return
+        self._fire_at = now
+        small = cv2.resize(frame, (320, 180), interpolation=cv2.INTER_AREA).astype(np.int16)
+        b, g, r = small[..., 0], small[..., 1], small[..., 2]
+        m = ((r > 200) & (g > 80) & (b < 150) & (r > g + 25) & (g > b + 20)).astype(np.uint8)
+        for o in self._boxes:
+            if o["kind"] != "orang":
+                continue
+            x1, y1, x2, y2 = o["box"]
+            m[int(y1 * 180):int(y2 * 180) + 1, int(x1 * 320):int(x2 * 320) + 1] = 0
+        self._flames = [f for f in self._flames if now - f[0] < 8] + [(now, m)]
+        if len(self._flames) < 12 or now - self._flames[0][0] < 6:
+            return
+        masks = [f[1] for f in self._flames]
+        areas = [int(x.sum()) for x in masks]
+        if sum(a > 60 for a in areas) < len(areas) * .85 or max(areas) > 320 * 180 * .5:
+            return
+        same = [float((p & q).sum()) / max(1, int((p | q).sum())) for p, q in zip(masks, masks[1:])]
+        spots = [(float(xs.mean()), float(ys.mean())) for ys, xs in (np.nonzero(x) for x in masks) if len(xs)]
+        drift = max(max(s[i] for s in spots) - min(s[i] for s in spots) for i in (0, 1))
+        if not (.15 < sum(same) / len(same) < .88 and drift < 40) or now - self._fire_told < 600 or self.event:
+            return
+        self._fire_told = now
+        ys, xs = np.nonzero(masks[-1]) if areas[-1] else ([0], [0])
+        t = Track("api", "Indikasi api", (min(xs) / 320, min(ys) / 180, (max(xs) + 1) / 320, (max(ys) + 1) / 180), .6, now)
+        self._open("api", "Indikasi api", "bahaya", ["nyala seperti api"], frame, now, t)
 
     @staticmethod
     def today() -> dict:
@@ -804,7 +885,7 @@ class Detector:
     # --- kejadian
     def _photo(self, frame, t: Track | None, everything: bool = False) -> bytes:
         import cv2
-        img = frame.copy()
+        img = blur_zones(frame).copy()
         for b in self.boxes if everything else self._moves if not t else ():
             h, w = img.shape[:2]
             x1, y1, x2, y2 = (int(v * (w if i % 2 == 0 else h)) for i, v in enumerate(b["box"]))
@@ -892,7 +973,7 @@ class Detector:
         threading.Thread(target=go, daemon=True).start()
 
     def caption(self, ev: dict) -> str:
-        icon = {"normal": {"orang": "🚶", "kendaraan": "🚗", "hewan": "🐈", "barang": "🎒"}.get(ev["kind"], "👁"), "waspada": "⚠️", "bahaya": "🚨"}[ev["level"]]
+        icon = {"normal": {"orang": "🚶", "kendaraan": "🚗", "hewan": "🐈", "barang": "🎒", "api": "🔥"}.get(ev["kind"], "👁"), "waspada": "⚠️", "bahaya": "🚨"}[ev["level"]]
         who = ev["who"] or ev["label"]
         lines = [f"{icon} {who} · {time.strftime('%d/%m %H:%M:%S', time.localtime(ev['start']))}", cfg.camera_name]
         if profile.describe(ev["profile"]):
@@ -917,7 +998,8 @@ class Detector:
                 self._last_sent[ev["kind"]] = now
             ev["sent"] = ev["level"] if ev["kind"] != "gerakan" else "gerakan"
             ev["told"] = True
-            btn = [[("🎬 Klip", f"clip:{ev['id']}"), ("📷 Foto sekarang", "photo")], [("🚨 Sirine", "siren:ask"), ("☰ Menu", "menu")]]
+            check = [[("✅ Benar", f"inc:benar:{ev['id']}"), ("❌ Alarm palsu", f"inc:palsu:{ev['id']}")]] if ev["level"] != "normal" else []
+            btn = check + [[("🎬 Klip", f"clip:{ev['id']}"), ("📷 Foto sekarang", "photo")], [("🚨 Sirine", "siren:ask"), ("☰ Menu", "menu")]]
             alerts.send(self.caption(ev), MEDIA / ev["photo"], "photo", ev["level"], btn)
         except Exception:
             log.exception("Notifikasi gagal dibuat")

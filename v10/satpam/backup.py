@@ -159,9 +159,22 @@ def sync(target: str, stop: threading.Event):
         state[target].update(last=time.time(), error="")
 
 
+wake = threading.Event()   # diisi saat ada yang meminta pencadangan sekarang
+
+
+def _idle(stop: threading.Event, seconds: float) -> bool:
+    """Tunggu giliran berikutnya. True bila server berhenti."""
+    end = time.time() + seconds
+    while time.time() < end and not wake.is_set():
+        if stop.wait(1):
+            return True
+    wake.clear()
+    return stop.is_set()
+
+
 def loop(stop: threading.Event):
     pause = 60
-    while not stop.wait(pause):
+    while not _idle(stop, pause):
         pause = 60
         for target, ready in (("gdrive", drive_ready), ("r2", r2_ready)):
             if not ready():

@@ -37,6 +37,16 @@ CREATE TABLE IF NOT EXISTS plates(
 CREATE TABLE IF NOT EXISTS faces(id INTEGER PRIMARY KEY, name TEXT NOT NULL, vec TEXT NOT NULL, photo TEXT NOT NULL DEFAULT '', created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS presets(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, token TEXT NOT NULL, home INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at REAL NOT NULL, who TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS incidents(
+  id TEXT PRIMARY KEY, opened REAL NOT NULL, type TEXT NOT NULL, urgency INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'baru',
+  verified REAL, closed REAL, officer TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '', steps TEXT NOT NULL DEFAULT '[]',
+  log TEXT NOT NULL DEFAULT '[]', evidence TEXT NOT NULL DEFAULT '{}', nudged INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS inc_open ON incidents(status, opened);
+CREATE TABLE IF NOT EXISTS duty(id INTEGER PRIMARY KEY, who TEXT NOT NULL, start REAL NOT NULL, end REAL, note TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS health(
+  day TEXT PRIMARY KEY, since REAL NOT NULL, up REAL NOT NULL DEFAULT 0, cam REAL NOT NULL DEFAULT 0, camw REAL NOT NULL DEFAULT 0,
+  rec REAL NOT NULL DEFAULT 0, recw REAL NOT NULL DEFAULT 0, net REAL NOT NULL DEFAULT 0, netw REAL NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS counts(day TEXT, what TEXT, n INTEGER NOT NULL, PRIMARY KEY(day, what));
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 """
 
@@ -82,7 +92,7 @@ class Store:
             old = sqlite3.connect(bad, timeout=5)
         except sqlite3.Error:
             return
-        for t in ("users", "faces", "presets", "plates", "events", "recordings", "audit", "meta"):
+        for t in ("users", "faces", "presets", "plates", "events", "recordings", "audit", "meta", "incidents", "duty", "health", "counts"):
             try:
                 cur = old.execute(f"SELECT * FROM {t}")
                 names = [c[0] for c in cur.description]
@@ -114,6 +124,9 @@ class Store:
 
     def audit(self, who: str, action: str, detail: str = "", ip: str = ""):
         self.x("INSERT INTO audit(at,who,action,detail,ip) VALUES(?,?,?,?,?)", time.time(), who, action, detail[:300], ip)
+
+    def tally(self, what: str, n: int = 1):
+        self.x("INSERT INTO counts VALUES(?,?,?) ON CONFLICT(day,what) DO UPDATE SET n=n+excluded.n", time.strftime("%Y-%m-%d"), what, n)
 
     # --- kejadian
     def add_event(self, kind: str, label: str, level: str = "normal", reasons: list | None = None, **kw) -> str:

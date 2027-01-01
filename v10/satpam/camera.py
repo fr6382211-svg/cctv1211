@@ -20,7 +20,7 @@ import wave
 import zipfile
 from xml.sax.saxutils import escape, unescape
 
-from .core import DATA, HOME, NO_WINDOW, TMP, WINDOWS, atomic_write, cfg, find_tool, log, mask, run
+from .core import DATA, HOME, NO_WINDOW, TMP, WINDOWS, atomic_write, blur_zones, cfg, find_tool, log, mask, run
 from .store import db
 
 STREAM = "kamera"
@@ -237,6 +237,8 @@ class Hub:
         return self._cache[1]
 
     def photo(self) -> bytes:
+        if any(z["type"] == "samar" for z in cfg.zones):
+            return reader.jpeg()
         try:
             return self._call("frame.jpeg", src=STREAM, timeout=8)
         except Exception:
@@ -296,7 +298,7 @@ class Reader:
             if self.frame is None:
                 return b""
             if self._jpeg[0] != self.seq or max_w:
-                f = self.frame
+                f = blur_zones(self.frame)
                 if max_w and max_w < self.W:
                     f = cv2.resize(f, (max_w, max_w * self.H // self.W))
                 b = cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, 78])[1].tobytes()

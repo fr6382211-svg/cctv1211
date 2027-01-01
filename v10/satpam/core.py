@@ -203,6 +203,9 @@ FIELDS: tuple[Field, ...] = (
     F("detect_parked", "bool", True, "Deteksi", "Jaga kendaraan parkir", "Lapor bila motor atau mobil yang sudah parkir berpindah."),
     F("detect_tamper", "bool", True, "Deteksi", "Deteksi kamera ditutup"),
     F("night_light", "bool", True, "Deteksi", "Lampu kamera menyala saat ada orang di jam rawan", "Mati lagi setelah kejadian selesai."),
+    F("park_seconds", "int", 60, "Deteksi", "Batas berhenti di zona dilarang parkir (detik)", "Zonanya digambar di Zona di gambar.", "", 10, 3600),
+    F("detect_fire", "bool", True, "Deteksi", "Deteksi indikasi api (percobaan)", "Mencari nyala oranye yang berkedip di satu tempat. Hanya saat gambar berwarna. Bukan pengganti alarm asap."),
+    F("detect_odd", "bool", True, "Deteksi", "Tandai orang di jam yang biasanya sepi", "Mulai bekerja setelah ada catatan 7 hari."),
     F("zones", "json", [], "", "Zona"),
 
     F("night_siaga", "bool", False, "Siaga", "Langsung siaga di jam rawan", "Orang tak dikenal yang muncul di jam rawan membunyikan sirine walau mode Normal."),
@@ -227,6 +230,14 @@ FIELDS: tuple[Field, ...] = (
     F("quiet_end", "time", "", "Notifikasi", "Jam tenang selesai", "", "QUIET_END"),
     F("daily_report", "bool", True, "Notifikasi", "Laporan harian PDF", "", "DAILY_REPORT_ENABLED"),
     F("report_time", "time", "06:00", "Notifikasi", "Jam laporan", "", "DAILY_REPORT_TIME"),
+
+    F("weekly_report", "bool", True, "Notifikasi", "Laporan mingguan dan bulanan PDF", "Dikirim tiap Senin dan tanggal 1."),
+
+    F("city", "text", "", "Pusat komando", "Kota atau kecamatan rumah", "Untuk cuaca dan gempa. Hanya nama ini yang dikirim ke layanan cuaca Open-Meteo."),
+    F("weather_alert", "bool", True, "Pusat komando", "Peringatan hujan lebat dan angin kencang"),
+    F("quake_km", "int", 300, "Pusat komando", "Peringatan gempa dalam radius (km)", "Data BMKG. 0 berarti mati.", "", 0, 2000),
+    F("escalate_minutes", "int", 5, "Pusat komando", "Ingatkan lagi bila belum diperiksa (menit)", "Untuk kejadian tinggi dan kritis, paling banyak dua kali. 0 berarti mati.", "", 0, 120),
+    F("contacts", "text", "", "Pusat komando", "Kontak darurat tambahan", "Contoh: Pak RT 08123456789, Satpam 08129876543"),
 
     F("record", "bool", True, "Rekaman", "Rekam 24 jam"),
     F("record_audio", "bool", True, "Rekaman", "Rekam suara"),
@@ -318,16 +329,40 @@ def coerce(f: Field, v: Any) -> Any:
 
 
 def clean_zones(raw: Any) -> list[dict]:
-    """Zona = poligon 0..1. Jenis: bahaya (langsung bahaya) atau abaikan (tidak dilihat)."""
+    """Zona = poligon 0..1. Jenis: bahaya, abaikan (tidak dilihat), parkir (dilarang parkir), samar (ditutup di gambar).
+    Garis = dua titik: garis (hitung masuk dan keluar) atau searah (keluar berarti salah arah)."""
     out = []
     for z in raw if isinstance(raw, list) else []:
         try:
             pts = [[min(1.0, max(0.0, float(x))), min(1.0, max(0.0, float(y)))] for x, y in z["points"]][:24]
         except (KeyError, TypeError, ValueError):
             continue
-        if (len(pts) >= 3 and z.get("type") in ("bahaya", "abaikan")) or (len(pts) == 2 and z.get("type") == "garis" and pts[0] != pts[1]):
+        if (len(pts) >= 3 and z.get("type") in ("bahaya", "abaikan", "parkir", "samar")) or (len(pts) == 2 and z.get("type") in ("garis", "searah") and pts[0] != pts[1]):
             out.append({"type": z["type"], "name": str(z.get("name") or "")[:40], "points": pts})
     return out[:20]
+
+
+def blur_zones(frame):
+    """Tutup area privasi pada satu gambar. Gambar aslinya tidak diubah."""
+    areas = [z["points"] for z in cfg.zones if z["type"] == "samar"]
+    if not areas:
+        return frame
+    import cv2
+    import numpy as np
+    h, w = frame.shape[:2]
+    out = frame.copy()
+    cv2.fillPoly(out, [np.array([[x * w, y * h] for x, y in p], np.int32) for p in areas], (40, 40, 40))
+    return out
+
+
+def blur_filter() -> str:
+    """Penutup yang sama untuk video hasil potongan, berbentuk kotak di sekeliling area. Kosong bila tidak ada."""
+    out = []
+    for z in cfg.zones:
+        if z["type"] == "samar":
+            xs, ys = [p[0] for p in z["points"]], [p[1] for p in z["points"]]
+            out.append(f"drawbox=x=iw*{min(xs):.4f}:y=ih*{min(ys):.4f}:w=iw*{max(xs) - min(xs):.4f}:h=ih*{max(ys) - min(ys):.4f}:color=0x282828:t=fill")
+    return ",".join(out)
 
 
 class Config:

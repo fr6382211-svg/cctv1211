@@ -7,7 +7,7 @@ from collections import Counter
 
 WEAPONS = {"Pisau": "diduga membawa pisau", "Gunting": "diduga membawa gunting", "Tongkat": "diduga membawa tongkat"}
 POINTS = {"masuk zona bahaya": 30, "jam rawan": 22, "mondar-mandir": 22, "berlama-lama di lokasi": 12, "berlari": 18, "wajah tidak dikenal": 15, "orang jatuh": 70,
-          "ramai": 15, "saat siaga": 60, "jongkok di tempat rawan": 20, "lama di dekat kendaraan parkir": 22, **{r: 65 for r in WEAPONS.values()}}
+          "ramai": 15, "saat siaga": 60, "jam yang biasanya sepi": 10, "jongkok di tempat rawan": 20, "lama di dekat kendaraan parkir": 22, **{r: 65 for r in WEAPONS.values()}}
 
 
 def color_name(h: float, s: float, v: float) -> str:
