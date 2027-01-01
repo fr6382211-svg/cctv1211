@@ -129,6 +129,46 @@ def uji_antrean_notifikasi():
         alerts.http = asli
 
 
+def uji_bot_telegram():
+    import urllib.error
+    from v10.satpam import bot as b
+    cfg.update({"telegram_token": "123456789:" + "a" * 35, "telegram_chat": "77"})
+    asli, calls, bentrok = alerts.http, [], [True]
+    now = int(time.time())
+    msg = lambda i, chat, text, date=now: {"update_id": i, "message": {"chat": {"id": chat}, "from": {"first_name": "F"}, "text": text, "date": date}}
+    queue = [msg(1, 77, "/foto", now - 4000), msg(2, 77, "/menu"), msg(3, 77, "/status"), msg(4, 99, "/menu"), msg(5, 99, "/sirine"),
+             {"update_id": 6, "callback_query": {"id": "c", "data": "mode:siaga", "message": {"chat": {"id": 77}}, "from": {}}}]
+
+    def http(url, body=None, *a, **k):
+        m = url.rsplit("/", 1)[1]
+        if m == "getUpdates":
+            if bentrok[0]:
+                bentrok[0] = False
+                raise urllib.error.HTTPError(url, 409, "Conflict", {}, io.BytesIO(b"{}"))
+            out = [u for u in queue if u["update_id"] >= body["offset"]]
+            if not out:
+                time.sleep(0.2)
+            return json.dumps({"ok": True, "result": out}).encode()
+        calls.append((m, body))
+        return b'{"ok":true,"result":{}}'
+    alerts.http, stop = http, threading.Event()
+    try:
+        threading.Thread(target=b.bot.loop, args=(stop,), daemon=True).start()
+        time.sleep(1)
+        assert "program lain" in b.state["error"]
+        time.sleep(7.5)
+        said = [(c["chat_id"], c["text"]) for m, c in calls if m == "sendMessage"]
+        assert any(c == 77 and "Pilih perintah" in t for c, t in said), said
+        assert any(c == 77 and "Mode:" in t for c, t in said), said
+        assert sum(c == 99 for c, _ in said) == 1, "chat asing cukup dijawab sekali"
+        assert cfg.mode == "siaga" and b.state["error"] == ""
+        assert not any("Gambar belum ada" in t for _, t in said), "perintah lama harus dilewati"
+    finally:
+        stop.set()
+        alerts.http = asli
+        cfg.update({"mode": "normal"})
+
+
 def uji_pembaruan():
     root = pathlib.Path(__file__).resolve().parents[1]
 

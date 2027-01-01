@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -78,6 +79,10 @@ def status() -> dict:
         problems.append("Disk laptop hampir penuh")
     if not alerts.channels():
         problems.append("Belum ada tujuan notifikasi")
+    if cfg.telegram_token and not cfg.telegram_chat:
+        problems.append("ID chat Telegram belum diisi, jadi bot tidak bisa mengirim")
+    if cfg.telegram_token and bot_state["error"]:
+        problems.append("Bot Telegram: " + bot_state["error"])
     for ch, s in alerts.status().items():
         if s["error"]:
             problems.append(f"Notifikasi {ch} bermasalah: {s['error']}")
@@ -214,6 +219,12 @@ def main():
         print("OK", VERSION)
         return
     core.setup_logging("server")
+    with socket.socket() as probe:
+        probe.settimeout(2)
+        if probe.connect_ex(("127.0.0.1", cfg.web_port)) == 0:
+            # Dihentikan sebelum bot dan kamera menyala: dua server sekaligus saling merebut perintah Telegram.
+            log.error("Port %s masih dipakai server lain", cfg.web_port)
+            sys.exit(1)
     if os.environ.pop("SATPAM_PIPA", ""):
         threading.Thread(target=follow_supervisor, daemon=True, name="pengawas").start()
     threading.Thread(target=_safe_start, daemon=True, name="mulai").start()
