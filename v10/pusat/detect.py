@@ -340,7 +340,6 @@ class Detector:
         import numpy as np
         import ultralytics
         from ultralytics import YOLO
-        ultralytics.settings.update({"sync": False})   # jangan kirim statistik pemakaian ke luar
         ultralytics.settings.update({"sync": False})  # jangan mengirim statistik pemakaian
         folder = DATA / "models"
         folder.mkdir(exist_ok=True)
