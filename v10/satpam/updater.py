@@ -73,7 +73,7 @@ def install(sha: str) -> str:
             raise OSError("versi ini tidak berisi sistem baru")
         with tempfile.TemporaryDirectory() as td:
             env = {**os.environ, "SATPAM_HOME": td, "V10_DATA_DIR": td, "V10_ENV_FILE": str(pathlib.Path(td) / ".env"), "PYTHONPATH": str(tmp), "PYTHONDONTWRITEBYTECODE": "1"}
-            r = subprocess.run([sys.executable, "-m", "v10.satpam.app", "--periksa"], cwd=tmp, env=env, capture_output=True, text=True, errors="ignore", timeout=180, creationflags=NO_WINDOW)
+            r = subprocess.run([sys.executable, "-m", "v10.satpam.app", "--periksa"], stdin=subprocess.DEVNULL, cwd=tmp, env=env, capture_output=True, text=True, errors="ignore", timeout=180, creationflags=NO_WINDOW)
         if r.returncode:
             raise OSError("versi baru tidak lolos pemeriksaan: " + (r.stderr.strip().splitlines() or ["?"])[-1][:120])
         shutil.rmtree(dest, ignore_errors=True)
@@ -145,3 +145,17 @@ def loop(stop: threading.Event):
                 alerts.send(f"⬆️ Ada versi baru: {state['message']}", only="telegram", buttons=[[("Pasang sekarang", "update:yes")]])
         except Exception as e:
             state["error"] = mask(e)[:200]
+
+
+def use_builtin():
+    """Dipakai UPDATE_KE_V10_KLIK_GANDA.bat: folder v10 baru saja diisi kode terbaru, jadi itulah yang dijalankan."""
+    sha = ""
+    try:
+        sha = str(json.loads(alerts.http(f"https://api.github.com/repos/{cfg.update_repo}/commits/{cfg.update_branch}", timeout=15)).get("sha") or "")
+    except Exception as e:
+        log.warning("Nomor versi belum diketahui: %s", e)
+    save_state(current="", good="", previous="", baseline=sha, bad=[], failed="", announce="")
+
+
+if __name__ == "__main__" and "--bawaan" in sys.argv:
+    use_builtin()

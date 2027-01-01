@@ -45,7 +45,7 @@ def reboot(who: str) -> str:
     db.audit(who, "mulai ulang laptop")
     if not WINDOWS:
         return "Hanya bisa di laptop Windows"
-    subprocess.Popen(["shutdown", "/r", "/t", "8", "/c", "Dimulai ulang dari aplikasi CCTV"], creationflags=NO_WINDOW)
+    subprocess.Popen(["shutdown", "/r", "/t", "8", "/c", "Dimulai ulang dari aplikasi CCTV"], stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     return "Laptop dimulai ulang, tunggu sekitar 3 menit"
 
 
@@ -186,6 +186,25 @@ def patrol_loop(ev: threading.Event):
             log.info("Patroli dilewati: %s", msg)
 
 
+def follow_supervisor():
+    """Pipa dari pengawas tertutup berarti pengawasnya mati. Server ikut berhenti supaya tidak menahan port dan kamera."""
+    try:
+        pipe = os.dup(0)  # dipindah supaya program lain yang dijalankan server tidak ikut memegang pipa ini
+        null = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(null, 0)
+        os.close(null)
+    except OSError:
+        return
+    try:
+        while os.read(pipe, 1):
+            pass
+    except OSError:
+        pass
+    if not stop.is_set():
+        log.warning("Pengawas mati, server ikut berhenti")
+        shutdown(0)
+
+
 def main():
     from . import server
     if "--periksa" in sys.argv:  # dipakai sebelum memasang versi baru
@@ -195,6 +214,8 @@ def main():
         print("OK", VERSION)
         return
     core.setup_logging("server")
+    if os.environ.pop("SATPAM_PIPA", ""):
+        threading.Thread(target=follow_supervisor, daemon=True, name="pengawas").start()
     threading.Thread(target=_safe_start, daemon=True, name="mulai").start()
     try:
         server.serve(stop)

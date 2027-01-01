@@ -158,6 +158,19 @@ def uji_pembaruan():
     assert supervisor.choose()[0] == ""
 
 
+def uji_klik_update():
+    """UPDATE_KE_V10_KLIK_GANDA.bat harus memakai folder v10 yang baru diisi, bukan versi unduhan sebelumnya."""
+    asli = alerts.http
+    supervisor.save_state(current="b" * 40, good="b" * 40, bad=[])
+    assert supervisor.choose()[0] == "b" * 40
+    try:
+        alerts.http = lambda *a, **k: json.dumps({"sha": "d" * 40}).encode()
+        updater.use_builtin()
+    finally:
+        alerts.http = asli
+    assert supervisor.choose()[0] == "" and updater.current() == "d" * 40
+
+
 def uji_satu_pengawas():
     a = supervisor.single_instance()
     assert a and supervisor.single_instance() is None

@@ -105,12 +105,12 @@ class Supervisor:
         self.port = cfg.web_port + 10
 
     def spawn(self, args: list[str], cwd: pathlib.Path) -> subprocess.Popen:
-        env = {**os.environ, "SATPAM_HOME": str(HOME), "PYTHONPATH": str(cwd), "PYTHONUTF8": "1", "SATPAM_SUPERVISED": "1"}
+        env = {**os.environ, "SATPAM_HOME": str(HOME), "PYTHONPATH": str(cwd), "PYTHONUTF8": "1", "SATPAM_SUPERVISED": "1", "SATPAM_PIPA": "1"}
         out = open(DATA / "server-keluaran.log", "ab")
         if out.tell() > 3_000_000:
             out.truncate(0)
         try:
-            return subprocess.Popen([sys.executable, "-m", *args], cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+            return subprocess.Popen([sys.executable, "-m", *args], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=out, stderr=out,
                                     creationflags=NO_WINDOW, start_new_session=not WINDOWS)
         finally:
             out.close()
