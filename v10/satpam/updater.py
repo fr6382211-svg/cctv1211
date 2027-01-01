@@ -13,12 +13,12 @@ import threading
 import time
 import zipfile
 
-from . import alerts
+from . import VERSION, alerts
 from .core import DATA, NO_WINDOW, OLD_DATA, cfg, log, mask
 from .store import db
 from .supervisor import UPDATE, load_state, release_dir, release_root, save_state, valid_sha
 
-state = {"checked": 0.0, "error": "", "available": "", "message": "", "busy": False}
+state = {"checked": 0.0, "error": "", "available": "", "message": "", "busy": False, "fails": 0}
 _lock = threading.Lock()
 
 
@@ -40,7 +40,7 @@ def check() -> str:
     sha = str(d.get("sha") or "")
     if not valid_sha(sha):
         raise OSError("jawaban GitHub tidak dikenal")
-    state.update(checked=time.time(), error="", message=str(d["commit"]["message"]).splitlines()[0][:120])
+    state.update(checked=time.time(), error="", fails=0, message=str(d["commit"]["message"]).splitlines()[0][:120])
     have = current()
     if not have:
         save_state(baseline=sha)
@@ -106,7 +106,7 @@ def apply(force: bool = False) -> str:
         threading.Timer(2, shutdown, (UPDATE,)).start()
         return f"Versi {sha[:7]} lolos pemeriksaan dan sedang dipasang"
     except Exception as e:
-        state["error"] = mask(e)[:200]
+        state.update(error=mask(e)[:200], fails=state["fails"] + 1)
         log.warning("Pembaruan gagal: %s", e)
         return f"Pembaruan gagal: {state['error']}"
     finally:
@@ -121,7 +121,7 @@ def announce():
         alerts.send(f"⚠️ Versi baru {st['failed'][:7]} gagal menyala. Saya kembali ke versi sebelumnya dan CCTV tetap bekerja.", level="waspada")
         save_state(failed="", announce="")
     elif st.get("announce") and st["announce"] == st.get("good"):
-        alerts.send(f"✅ Sistem CCTV diperbarui ke versi {st['announce'][:7]}.")
+        alerts.send(f"✅ Sistem CCTV diperbarui ke versi {VERSION}.")
         save_state(announce="")
 
 
@@ -143,7 +143,8 @@ def loop(stop: threading.Event):
                 asked = sha
                 alerts.send(f"⬆️ Ada versi baru: {state['message']}", only="telegram", buttons=[[("Pasang sekarang", "update:yes")]])
         except Exception as e:
-            state["error"] = mask(e)[:200]
+            state.update(error=mask(e)[:200], fails=state["fails"] + 1)   # muncul di daftar masalah, supaya tidak gagal diam-diam
+            log.warning("Pembaruan tidak bisa diperiksa: %s", state["error"])
 
 
 def use_builtin():

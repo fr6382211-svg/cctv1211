@@ -158,7 +158,7 @@ def uji_bot_telegram():
         assert "program lain" in b.state["error"]
         time.sleep(7.5)
         said = [(c["chat_id"], c["text"]) for m, c in calls if m == "sendMessage"]
-        assert any(c == 77 and "Pilih perintah" in t for c, t in said), said
+        assert any(c == 77 and "🏠" in t and "versi" in t for c, t in said), said
         assert any(c == 77 and "Mode:" in t for c, t in said), said
         assert sum(c == 99 for c, _ in said) == 1, "chat asing cukup dijawab sekali"
         assert cfg.mode == "siaga" and b.state["error"] == ""
@@ -494,6 +494,61 @@ def uji_semua_tombol_telegram():
         b.siren._snooze = 0
         db.x("DELETE FROM events WHERE id=?", eid)
         cfg._v = semula  # semua saklar sudah ditekan
+
+
+def uji_layar_telegram():
+    """Satu layar berubah di tempat, peringatan tidak ditimpa, dan versi baru diumumkan sekali."""
+    import urllib.error
+    from v10.satpam import VERSION, app as aplikasi, bot as b, camera
+    semula, kirim, galat = dict(cfg._v), [], []
+    nomor = iter(range(100, 999))
+
+    def tg(m, **k):
+        if galat and m.startswith("edit"):
+            raise urllib.error.HTTPError("u", 400, "x", {}, io.BytesIO(galat[0]))
+        kirim.append((m, k))
+        return {"result": {"message_id": next(nomor)}} if m.startswith("send") else {"result": {}}
+    asli = (b.tg, camera.hub.photo, camera.reader.online)
+    b.tg, camera.hub.photo, camera.reader.online = tg, lambda: b"jpg", lambda: True
+    cfg.update({"telegram_token": "1:uji", "telegram_chat": "42,-5", "public_url": "https://cctv.contoh.id"})
+
+    def tekan(data, mid, chat=42, photo=True):
+        kirim.clear()
+        b.bot.handle({"callback_query": {"id": "1", "data": data, "from": {}, "message": {"message_id": mid, "chat": {"id": chat}, **({"photo": [1]} if photo else {})}}})
+        return [(m, k) for m, k in kirim if m != "answerCallbackQuery"]
+    try:
+        db.set_meta("bot_versi", "")
+        b.bot.welcome()
+        assert [m for m, _ in kirim] == ["sendMessage", "sendPhoto"] and VERSION in kirim[0][1]["text"] and "keyboard" in kirim[0][1]["reply_markup"]
+        assert VERSION in kirim[1][1]["caption"]
+        kirim.clear()
+        b.bot.welcome()
+        assert not kirim, "salam hanya sekali"
+        layar = 101
+        for data, cara in (("go:aman", "editMessageCaption"), ("mode:siaga", "editMessageCaption"), ("menu", "editMessageMedia"), ("photo", "editMessageMedia"), ("go:kamera", "editMessageMedia")):
+            r = tekan(data, layar)
+            assert [m for m, _ in r] == [cara] and r[0][1]["message_id"] == layar, (data, r)
+        kembali = [t["callback_data"] for t in tekan("photo", layar)[0][1]["reply_markup"]["inline_keyboard"][-1]]
+        assert kembali == ["go:lihat", "menu"]
+        assert [m for m, _ in tekan("menu", 5)] == ["sendPhoto"], "pesan peringatan tidak boleh ditimpa"
+        assert [m for m, _ in tekan("menu", layar, -5)] == ["sendPhoto"], "nomor pesan berlaku per chat"
+        assert "web_app" not in str(tekan("menu", 5, -5)) and "web_app" in str(tekan("menu", 5))
+        galat.append(b"message is not modified")
+        assert tekan("go:aman", layar) == []
+        galat[0] = b"message to edit not found"
+        assert [m for m, _ in tekan("go:aman", layar)] == ["sendMessage"]
+        for tombol, isi in b.QUICK_KEYS.items():
+            kirim.clear()
+            b.bot.handle({"message": {"message_id": 1, "chat": {"id": 42}, "from": {}, "text": tombol}})
+            assert kirim and "tidak dikenal" not in str(kirim), tombol
+        db.add_event("orang", "Orang", "info", [])
+        b.updater.state.update(fails=3, error="GitHub tidak menjawab")
+        assert any("Pembaruan tidak berjalan" in p for p in aplikasi.status()["problems"])
+    finally:
+        b.tg, camera.hub.photo, camera.reader.online = asli
+        b.updater.state.update(fails=0, error="")
+        db.x("DELETE FROM events")
+        cfg._v = semula
 
 
 def uji_ringkasan_ai():
