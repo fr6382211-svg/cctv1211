@@ -1,4 +1,7 @@
-"""Bot Telegram: remote untuk laptop tanpa keyboard. Semua perintah cukup dengan tombol."""
+"""Bot Telegram: remote untuk laptop tanpa keyboard.
+
+Satu layar yang berubah di tempat: Beranda berisi gambar kamera dan keadaan, lalu tujuh kelompok tombol. Tombol cepat
+menetap di bawah kolom ketik. Pesan peringatan tidak pernah ditimpa; tombolnya membuka layar baru."""
 from __future__ import annotations
 
 import json
@@ -8,33 +11,70 @@ import time
 import urllib.error
 import urllib.parse
 
-from . import ai, alerts, auth, backup, camera, core, cuaca, komando, report, tunnel, updater
+from . import VERSION, ai, alerts, auth, backup, camera, core, cuaca, komando, report, tunnel, updater
 from .alerts import keyboard, tg
 from .core import cfg, log, mask
 from .detect import detector
 from .record import Shot, media_path, recorder
 from .siren import siren
 from .store import db
+from .profile import describe
 
 MODES = {"normal": "🏠 Normal", "siaga": "🛡 Siaga", "privasi": "🙈 Privasi"}
 state = {"ok": 0.0, "error": ""}
 
 
-def menu() -> list:
-    return [[("📺 Live video", "live"), ("📷 Foto", "photo")],
-            [("🕵️ Analisa", "analyze"), ("🎞 Video 6 dtk", "video"), ("🎧 Dengar", "listen:10")],
-            [("🎬 Klip terakhir", "clip:last"), ("🗂 Kejadian", "events")],
-            [(("• " if cfg.mode == m else "") + t, f"mode:{m}") for m, t in MODES.items()],
-            [("⬅️", "ptz:kiri"), ("⬆️", "ptz:atas"), ("⬇️", "ptz:bawah"), ("➡️", "ptz:kanan"), ("🎯", "ptz:home")],
-            [("📍 Posisi", "presets"), ("🔄 Putaran 180°", "sweep")],
-            [("🚨 Sirine", "siren:ask"), ("🔕 Matikan", "siren:off"), ("💡 Lampu", "light:on"), ("🌑 Lampu", "light:off")],
-            [("👪 Keluarga", "faces"), ("🚗 Plat", "plates"), ("👁 Sensor gerak", "motion:")],
-            [("📊 Status", "status"), ("📋 Laporan PDF", "report"), ("⏩ Timelapse", "flash")],
-            [("🧭 Pusat komando", "command"), ("🆘 Darurat", "sos:ask")],
-            [("🌦 Cuaca & gempa", "weather"), ("☎️ Kontak", "contacts"), ("👮 Jaga", "duty")],
-            [("🔗 Buka aplikasi", "link")],
-            [("⚙️ Pengaturan", "settings"), ("☁️ Cadangan", "drive"), ("❔ Bantuan", "help")],
-            [("⬆️ Perbarui", "update:yes"), ("♻️ Mulai ulang", "restart:ask")]]
+GROUPS = {
+    "lihat": "👁 Lihat", "kamera": "🎮 Gerakkan kamera", "aman": "🛡 Keamanan", "kejadian": "🧭 Kejadian", "laporan": "📋 Laporan", "rumah": "👪 Rumah", "sistem": "⚙️ Sistem"}
+# Layar asal tiap perintah, untuk tombol Kembali.
+GROUP_OF = {**dict.fromkeys(("photo", "video", "listen", "analyze", "clip", "flash", "live"), "lihat"), **dict.fromkeys(("ptz", "presets", "preset", "savepos", "droppos", "sweep"), "kamera"),
+            **dict.fromkeys(("mode", "flip", "siren", "light", "sos", "contacts"), "aman"), **dict.fromkeys(("events", "ev", "command", "inc", "kpi", "duty"), "kejadian"),
+            **dict.fromkeys(("report", "stats", "recap"), "laporan"), **dict.fromkeys(("faces", "plates", "weather", "city", "ai"), "rumah"),
+            **dict.fromkeys(("status", "settings", "set", "patrol", "auto", "drive", "sync", "clean", "hunt", "audit", "audio", "hud", "ezviz", "help", "motion", "reset", "link", "update", "restart"), "sistem")}
+
+
+def group_keys(g: str) -> list:
+    if g == "lihat":
+        return [[("📷 Gambar terbaru", "photo"), ("🕵️ Analisa", "analyze")], [("🎞 Video 6 detik", "video"), ("🎧 Dengar 10 detik", "listen:10")], [("🎬 Klip terakhir", "clip:last"), ("⏩ Timelapse", "flash")]]
+    if g == "kamera":
+        ps = db.q("SELECT id,name,home FROM presets ORDER BY home DESC,name LIMIT 6")
+        return [[("➖ Jauh", "ptz:jauh"), ("⬆️", "ptz:atas"), ("➕ Dekat", "ptz:dekat")], [("⬅️", "ptz:kiri"), ("🎯 Utama", "ptz:home"), ("➡️", "ptz:kanan")], [("⏹ Berhenti", "ptz:stop"), ("⬇️", "ptz:bawah"), ("🔄 180°", "sweep")],
+                *[[(("★ " if p["home"] else "📍 ") + p["name"], f"preset:{p['id']}") for p in ps[i:i + 3]] for i in range(0, len(ps), 3)], [("💾 Simpan posisi ini", "savepos:")]]
+    if g == "aman":
+        return [[(("✅ " if cfg.mode == m else "") + t, f"mode:{m}") for m, t in MODES.items()], [("🔕 Matikan sirine", "siren:off")] if siren.active else [("🚨 Sirine", "siren:ask"), ("🔕 Matikan", "siren:off")],
+                [("💡 Lampu nyala", "light:on"), ("🌑 Lampu mati", "light:off")], [("🆘 Darurat", "sos:ask"), ("☎️ Kontak", "contacts")]]
+    if g == "kejadian":
+        return [[("🖼 Lihat satu per satu", "ev:last"), ("🗂 Daftar", "events")], [("⚠️ Yang penting", "events:penting"), ("🧭 Belum ditangani", "command")], [("📈 Angka kinerja", "kpi"), ("👮 Giliran jaga", "duty")]]
+    if g == "laporan":
+        return [[("📊 Angka hari ini", "stats"), ("📝 Ringkasan", "recap")], [("📋 PDF hari ini", "report")], [("📋 PDF 7 hari", "report:mingguan"), ("📋 PDF 30 hari", "report:bulanan")]]
+    if g == "rumah":
+        return [[("👪 Keluarga", "faces"), ("🚗 Plat", "plates")], [("🌦 Cuaca & gempa", "weather"), ("🤖 Tanya AI", "ai:")]]
+    return [[("📊 Status lengkap", "status"), ("🔗 Buka aplikasi", "link")], [("🎚 Saklar fitur", "settings"), ("👁 Sensor gerak", "motion:")], [("☁️ Cadangan", "drive"), ("🔍 Cari kamera", "hunt")],
+            [("⬆️ Perbarui", "update:yes"), ("♻️ Mulai ulang", "restart:ask")], [("📜 Riwayat", "audit"), ("❔ Bantuan", "help")]]
+
+
+HOME_KEY = ("🏠 Beranda", "menu")
+# Tombol cepat yang menetap di bawah kolom ketik.
+QUICK_KEYS = {"📷 Foto": "photo", "📺 Live": "live", "🎮 Kamera": "go:kamera", "🧭 Kejadian": "go:kejadian", "🚨 Sirine": "siren:ask", "🏠 Beranda": "menu"}
+
+
+def home_text() -> str:
+    from .app import status
+    s = status()
+    on, rec, n, d = s["camera"]["online"], s["recorder"]["running"], s["open"], komando.on_duty()
+    lines = [f"🏠 {cfg.camera_name}", ("🟢 Kamera tersambung" if on else "🔴 Kamera terputus") + (", sedang merekam" if rec else ", tidak merekam"), f"Mode: {MODES[cfg.mode]}"]
+    lines += ["🚨 SIRINE SEDANG MENYALA"] if siren.active else []
+    lines += [f"🧭 {n} kejadian menunggu diperiksa" if n else "✅ Tidak ada kejadian yang menunggu"]
+    lines += [f"👮 Yang berjaga: {d['who']}"] if d else []
+    lines += [f"🌦 {cuaca.state['now']['text']}, {cuaca.state['now']['temp']:g}°C"] if cuaca.state["now"] else []
+    lines += [f"⚠️ {p}"[:140] for p in s["problems"][:3] if not p.startswith("Kamera terputus")]
+    return "\n".join(lines + [f"{time.strftime('%H:%M:%S')} · versi {VERSION}"])
+
+
+def home_keys() -> list:
+    b = live_button()
+    g = [(t, f"go:{k}") for k, t in GROUPS.items()]
+    return [[("📺 Buka live", "app:" + b["web_app"]["url"] if b else "live")]] + [g[i:i + 2] for i in range(0, 6, 2)] + [[g[6], ("🔄 Segarkan", "menu")]]
 
 
 def status_text() -> str:
@@ -44,7 +84,7 @@ def status_text() -> str:
     return "\n".join([
         f"📊 {cfg.camera_name}", f"{ic(s['camera']['online'])} Kamera: {s['camera']['state']}" + (f" ({s['camera']['detail']})" if s['camera']['detail'] else ""),
         f"{ic(s['recorder']['running'])} Rekaman", f"{ic(s['detector']['ready'])} Deteksi orang" + (f": {s['detector']['error']}" if s['detector']['error'] else ""),
-        f"Mode: {MODES[cfg.mode]}", f"💾 Sisa disk {s['disk']['free']} GB", f"⏱ Menyala {s['uptime'] // 3600} jam {s['uptime'] % 3600 // 60} menit",
+        f"Mode: {MODES[cfg.mode]}", f"🧩 Versi {VERSION}, " + (f"pembaruan diperiksa {time.strftime('%H:%M', time.localtime(updater.state['checked']))}" if updater.state["checked"] else "pembaruan belum diperiksa"), f"💾 Sisa disk {s['disk']['free']} GB", f"⏱ Menyala {s['uptime'] // 3600} jam {s['uptime'] % 3600 // 60} menit",
         *(f"⚠️ {p}" for p in s["problems"])])
 
 
@@ -52,6 +92,7 @@ COMMANDS = (("menu", "Semua tombol"), ("live", "Live video di dalam Telegram"), 
             ("klip", "Klip kejadian terakhir"), ("kejadian", "Kejadian terbaru"), ("siaga", "Mode siaga"), ("normal", "Mode normal"), ("privasi", "Mode privasi"), ("sirine", "Nyalakan sirine"), ("komando", "Kejadian yang belum ditangani dan kondisi sistem"), ("darurat", "Tombol darurat"), ("kinerja", "Angka kinerja 7 hari"), ("jaga", "Mulai jaga: /jaga Budi"), ("serah", "Selesai jaga dan serah terima"), ("cuaca", "Cuaca dan gempa"), ("kota", "Kota rumah: /kota Bandung"), ("kontak", "Nomor darurat"), ("mingguan", "Laporan 7 hari"), ("bulanan", "Laporan 30 hari"), ("stop", "Matikan sirine"),
             ("lampu", "Lampu kamera: /lampu atau /lampu mati"), ("ptz", "Geser kamera: /ptz kiri"), ("preset", "Posisi tersimpan"), ("sweep", "Putaran 180° sambil merekam"), ("keluarga", "Wajah yang dikenal"), ("plat", "Plat yang terlihat"),
             ("motion", "Sensor gerak: on, off, sensitif, normal"), ("pdf", "Laporan PDF hari ini"), ("timelapse", "Hari ini dalam video singkat"), ("status", "Keadaan CCTV"), ("pengaturan", "Nyalakan atau matikan fitur"), ("analitik", "Angka hari ini"), ("ringkas", "Ringkasan hari ini"), ("drive", "Keadaan cadangan"), ("cari", "Cari kamera di Wi-Fi"), ("audit", "Tindakan terakhir"), ("patroli", "Putaran otomatis: on, off, atau menit"), ("ai", "Tanya AI"), ("link", "Buka aplikasi"), ("update", "Periksa pembaruan"), ("restart", "Mulai ulang"), ("reset", "Kembalikan setelan deteksi"), ("help", "Semua perintah"))
+MAIN = ("menu", "foto", "live", "analisa", "kejadian", "komando", "siaga", "normal", "sirine", "stop", "darurat", "ptz", "pdf", "status", "link", "help")   # yang tampil di daftar "/"; sisanya tetap berfungsi
 QUICK = {"start": "menu", "menu": "menu", "help": "help", "bantuan": "help", "foto": "photo", "cek": "photo", "klip": "clip:last", "video": "video", "live": "live", "analisa": "analyze", "profil": "analyze", "orang": "analyze",
          "kejadian": "events", "events": "events", "terakhir": "clip:last", "status": "status", "link": "link", "remote": "link", "luar": "link", "laporan": "report", "pdf": "report", "timelapse": "flash", "restart": "restart:ask",
          "sweep": "sweep", "putaran": "sweep", "keluarga": "faces", "wajah": "faces", "plat": "plates", "reset": "reset:ask", "home": "ptz:home", "stop": "siren:off", "matikan": "siren:off", "analitik": "stats", "analytics": "stats",
@@ -66,7 +107,7 @@ OLD = {"menu": "menu", "siren_on": "siren:ask", "siren_stop": "siren:off", "ligh
        "toggle_alarm": "flip:siaga", "toggle_privasi": "flip:privasi", "toggle_patrol": "set:patrol", "toggle_siren_auto": "set:siren_auto", "toggle_night_action": "set:night_siaga", "cleanup": "clean"}
 SWITCHES = (("siren_auto", "Sirine otomatis"), ("siren_hold", "Sirine terus"), ("night_siaga", "Siaga di jam rawan"), ("arm_schedule", "Siaga terjadwal"), ("night_light", "Lampu otomatis"), ("patrol", "Putaran otomatis"), ("notify_motion", "Sensor gerak"),
             ("detect_vehicle", "Deteksi kendaraan"), ("detect_animal", "Deteksi hewan"), ("detect_fall", "Deteksi jatuh"), ("daily_report", "Laporan harian"), ("ai_events", "Ringkasan AI"), ("detect_fire", "Indikasi api"), ("weather_alert", "Peringatan cuaca"), ("weekly_report", "Laporan mingguan"))
-BACK = [("☰ Menu", "menu")]
+BACK = [("☰ Menu", "menu")]   # diganti tombol Kembali dan Beranda saat dikirim
 DOT = ("⚪", "🔵", "🟡", "🟠", "🔴")
 
 
@@ -130,19 +171,108 @@ class Bot:
     def __init__(self):
         self.offset = 0
         self.told: dict = {}
+        self.ctx, self.lock = threading.local(), threading.Lock()
         self.wait: dict[str, tuple] = {}   # chat -> (waktu, yang ditunggu, isinya): jawaban ketikan berikutnya
 
     def allowed(self, chat) -> bool:
         return str(chat) in [c.strip() for c in cfg.telegram_chat.split(",") if c.strip()]
 
-    def say(self, chat, text, rows=None):
-        tg("sendMessage", chat_id=chat, text=text[:4000], reply_markup=keyboard(rows))
+    def _own(self, chat, mid: int) -> bool:
+        """Apakah pesan ini layar milik bot? Hanya layar yang boleh diubah di tempat."""
+        key = f"{chat}:{mid}"
+        with self.lock:
+            try:
+                ids = json.loads(db.meta("layar_bot") or "[]")
+            except ValueError:
+                ids = []
+            return key in ids
 
-    def photo(self, chat):
+    def _claim(self, chat, mid: int):
+        with self.lock:
+            try:
+                ids = json.loads(db.meta("layar_bot") or "[]")
+            except ValueError:
+                ids = []
+            db.set_meta("layar_bot", json.dumps((ids + [f"{chat}:{mid}"])[-60:]))
+
+    def _rows(self, chat, rows: list | None) -> list:
+        """Ganti tombol Menu dengan Kembali ke kelompoknya dan Beranda."""
+        g = getattr(self.ctx, "group", "")
+        foot = ([("⬅️ Kembali", f"go:{g}")] if g else []) + [HOME_KEY]
+        out = [r for r in ([b for b in row if b[1] != "menu" or b[0] == "Batal" or "Segarkan" in b[0]] for row in rows or []) if r]
+        if not any(b[1] == "menu" for r in out for b in r):
+            out.append(foot)
+        group = str(chat).startswith("-")   # Telegram menolak tombol aplikasi di dalam grup, jadi di sana dibuka sebagai link
+        return [[(t, f"go:{g}" if t == "Batal" and g else d[4:] if group and d.startswith("app:") else d) for t, d in r] for r in out]
+
+    def say(self, chat, text, rows=None, raw: bytes = b""):
+        """Tampilkan satu layar: mengubah layar yang sedang dipakai, atau mengirim pesan baru."""
+        keys, c = keyboard(self._rows(chat, rows)), self.ctx
+        mid = getattr(c, "mid", 0)
+        if mid:
+            try:
+                if c.photo and raw:
+                    tg("editMessageMedia", file=("photo", "cctv.jpg", raw), chat_id=chat, message_id=mid, media={"type": "photo", "media": "attach://photo", "caption": text[:1000]}, reply_markup=keys)
+                    return
+                if c.photo and len(text) <= 1000:
+                    tg("editMessageCaption", chat_id=chat, message_id=mid, caption=text, reply_markup=keys)
+                    return
+                if not c.photo and not raw:
+                    tg("editMessageText", chat_id=chat, message_id=mid, text=text[:4000], reply_markup=keys)
+                    return
+            except urllib.error.HTTPError as e:
+                if b"not modified" in e.read():
+                    return
+            except OSError:
+                pass  # tidak bisa diubah: kirim yang baru
+        photo = bool(raw) and len(text) <= 1000
+        r = tg("sendPhoto", file=("photo", "cctv.jpg", raw), chat_id=chat, caption=text, reply_markup=keys) if photo else tg("sendMessage", chat_id=chat, text=text[:4000], reply_markup=keys)
+        new = (r.get("result") or {}).get("message_id") or 0
+        if new:
+            self._claim(chat, new)
+            c.mid, c.photo = new, photo   # langkah berikutnya dari perintah yang sama memperbarui pesan ini
+
+    def home(self, chat):
+        self.ctx.group = ""
+        raw = camera.hub.photo() if cfg.mode != "privasi" and camera.reader.online() else b""
+        self.say(chat, home_text(), home_keys(), raw)
+
+    def quick_keys(self, chat, text: str):
+        labels = list(QUICK_KEYS)
+        tg("sendMessage", chat_id=chat, text=text, reply_markup={"keyboard": [[{"text": t} for t in labels[i:i + 3]] for i in (0, 3)], "resize_keyboard": True, "is_persistent": True, "input_field_placeholder": "Tekan tombol atau ketik pertanyaan"})
+
+    def welcome(self):
+        """Sekali untuk tiap versi: tanda bahwa versi baru benar-benar sudah terpasang, beserta tombol cepatnya."""
+        chat = cfg.telegram_chat.split(",")[0].strip()
+        if not chat or db.meta("bot_versi") == VERSION:
+            return
+        self.quick_keys(chat, f"✅ CCTV versi {VERSION} sudah terpasang.\n\nTombol cepat sekarang ada di bawah kolom ketik. Semua fitur lain ada di Beranda.")
+        db.set_meta("bot_versi", VERSION)
+        self.ctx.mid, self.ctx.photo = 0, False
+        self.home(chat)
+
+    def photo(self, chat, note: str = ""):
+        if cfg.mode == "privasi":
+            return self.say(chat, "Mode privasi aktif, kamera ditutup.")
+        g = getattr(self.ctx, "group", "") or "lihat"
         raw = camera.hub.photo()
         if not raw:
-            return self.say(chat, "Gambar belum ada, kamera sedang tidak tersambung.")
-        tg("sendPhoto", file=("photo", "cctv.jpg", raw), chat_id=chat, caption=time.strftime("%d/%m/%Y %H:%M:%S"), reply_markup=keyboard([[("🔄 Foto lagi", "photo"), ("☰ Menu", "menu")]]))
+            return self.say(chat, "Gambar belum ada, kamera sedang tidak tersambung.", group_keys(g))
+        self.say(chat, f"{note or GROUPS[g]}\n{time.strftime('%d/%m/%Y %H:%M:%S')}", group_keys(g), raw)
+
+    def browse(self, chat, eid: str):
+        """Kejadian satu per satu, dengan foto yang berganti di tempat."""
+        cols = "id,start FROM events WHERE kind!='sistem' AND photo!=''"
+        row = db.one(f"SELECT {cols} ORDER BY start DESC LIMIT 1") if eid == "last" else db.one(f"SELECT {cols} AND id=?", eid)
+        if not row:
+            return self.say(chat, "Belum ada kejadian dengan foto.", group_keys("kejadian"))
+        e = db.event(row["id"])
+        older, newer = db.one(f"SELECT {cols} AND start<? ORDER BY start DESC LIMIT 1", e["start"]), db.one(f"SELECT {cols} AND start>? ORDER BY start LIMIT 1", e["start"])
+        p = media_path(e["photo"])
+        text = "\n".join(x for x in (f"{ {'waspada': '⚠️', 'bahaya': '🚨'}.get(e['level'], '▫️')} {e['who'] or e['label']}, {time.strftime('%d/%m %H:%M:%S', time.localtime(e['start']))}", describe(e["profile"]),
+                                     "Alasan: " + ", ".join(e["reasons"]) if e["reasons"] else "", "Plat: " + e["plate"] if e["plate"] else "", e["note"][:500]) if x)
+        nav = ([("⬅️ Sebelumnya", f"ev:{older['id']}")] if older else []) + ([("Berikutnya ➡️", f"ev:{newer['id']}")] if newer else [])
+        self.say(chat, text, ([nav] if nav else []) + [([("🎬 Klip", f"clip:{e['id']}")] if e["clip"] else []) + [("🧭 Tangani", f"inc:lihat:{e['id']}")]], p.read_bytes() if p else b"")
 
     def clip(self, chat, eid):
         ev = next((e for e in db.events(limit=30) if e["clip"]), None) if eid == "last" else db.event(eid)
@@ -151,37 +281,38 @@ class Bot:
             return self.say(chat, "Klip belum ada. Klip selesai sekitar 20 detik setelah kejadian berakhir.")
         tg("sendVideo", file=("video", p.name, p.read_bytes()), chat_id=chat, caption=f"{ev['who'] or ev['label']} · {time.strftime('%d/%m %H:%M', time.localtime(ev['start']))}", supports_streaming="true")
 
-    def panel(self, chat, mid=0):
-        """Saklar pengaturan. Saat ditekan, pesan yang sama yang berubah, jadi chat tidak penuh."""
-        keys = [[(("✅ " if getattr(cfg, k) else "⬜ ") + t, f"set:{k}") for k, t in SWITCHES[i:i + 2]] for i in range(0, len(SWITCHES), 2)] + [[("♻️ Setelan deteksi bawaan", "reset:ask")], BACK]
-        text = f"⚙️ Pengaturan\nMode: {MODES[cfg.mode]}\nJam rawan {cfg.night_start or '-'} sampai {cfg.night_end or '-'}, putaran tiap {cfg.patrol_minutes} menit.\nTekan untuk menyalakan atau mematikan. Setelan lain ada di aplikasi, bagian Atur."
-        if mid:
-            try:
-                tg("editMessageText", chat_id=chat, message_id=mid, text=text, reply_markup=keyboard(keys))
-                return
-            except Exception:
-                pass  # pesannya sudah terlalu lama untuk diubah: kirim yang baru
-        self.say(chat, text, keys)
+    def panel(self, chat):
+        """Saklar pengaturan. Saat ditekan, layar yang sama yang berubah."""
+        self.say(chat, f"🎚 Saklar fitur\nJam rawan {cfg.night_start or '-'} sampai {cfg.night_end or '-'}, putaran tiap {cfg.patrol_minutes} menit.\nTekan untuk menyalakan atau mematikan. Setelan lain ada di aplikasi, bagian Atur.",
+                 [[(("✅ " if getattr(cfg, k) else "⬜ ") + t, f"set:{k}") for k, t in SWITCHES[i:i + 2]] for i in range(0, len(SWITCHES), 2)] + [[("♻️ Setelan deteksi bawaan", "reset:ask")]])
 
     def expect(self, chat, what: str, value: str = ""):
         self.wait[str(chat)] = (time.time(), what, value)
 
-    def act(self, chat, data: str, who: str, mid: int = 0) -> str | None:
+    def act(self, chat, data: str, who: str) -> str | None:
         """Jalankan satu tombol atau perintah. Mengembalikan jawaban singkat bila belum mengirim pesan sendiri, None bila tidak dikenal."""
         if data.startswith("cb:"):
             old = data[3:]
             data = f"preset:{old[7:]}" if old.startswith("preset_") else OLD.get(old, old)
         cmd, _, arg = data.partition(":")
-        if cmd == "photo":
+        self.ctx.group = arg if cmd == "go" else GROUP_OF.get(cmd, "")
+        if cmd == "go" and arg in GROUPS:
+            if arg == "kamera" and cfg.mode != "privasi" and camera.reader.online():
+                self.photo(chat)
+            else:
+                self.say(chat, GROUPS[arg], group_keys(arg))
+        elif cmd == "ev":
+            self.browse(chat, arg or "last")
+        elif cmd == "photo":
             self.photo(chat)
         elif cmd == "clip":
             self.clip(chat, arg)
         elif cmd == "menu":
-            self.say(chat, "Pilih perintah:", menu())
+            self.home(chat)
         elif cmd == "mode" and arg in MODES:
             cfg.update({"mode": arg})
             db.audit(who, "ganti mode", arg)
-            self.say(chat, f"Mode sekarang: {MODES[arg]}", menu())
+            return f"Mode sekarang: {MODES[arg]}"
         elif cmd == "ptz":
             if arg == "stop":
                 camera.ptz.stop()
@@ -195,7 +326,7 @@ class Bot:
             else:
                 camera.ptz.move(arg)
             time.sleep(0.8)
-            self.photo(chat)
+            self.photo(chat, "🎮 Gerakkan kamera")
         elif cmd == "siren":
             if arg == "ask":
                 self.say(chat, "Nyalakan sirine sekarang?", [[("🚨 Ya, nyalakan", "siren:on"), ("Batal", "menu")]])
@@ -219,7 +350,7 @@ class Bot:
         elif cmd == "live":
             b = live_button()
             if b and not str(chat).startswith("-"):  # Telegram hanya mengizinkan tombol ini di chat pribadi
-                tg("sendMessage", chat_id=chat, text="Live video siap. Tekan tombol di bawah.", reply_markup={"inline_keyboard": [[b], [{"text": "☰ Menu", "callback_data": "menu"}]]})
+                self.say(chat, "📺 Live video siap. Tekan tombol di bawah.", [[(b["text"], "app:" + b["web_app"]["url"])]])
             elif b:
                 self.act(chat, "link", who)
             else:
@@ -236,16 +367,15 @@ class Bot:
             self.say(chat, "\n".join(f"{time.strftime('%d/%m %H:%M', time.localtime(e['start']))} {e['who'] or e['label']}" + (f" ({', '.join(e['reasons'])})" if e["reasons"] else "") for e in rows) or "Belum ada kejadian" + (" yang perlu perhatian." if arg else "."),
                      [[(f"🎬 {time.strftime('%H:%M', time.localtime(e['start']))} {e['who'] or e['label']}"[:40], f"clip:{e['id']}")] for e in rows if e["clip"]][:5] + [[("☰ Menu", "menu")]])
         elif cmd == "presets":
-            ps = db.q("SELECT id,name,home FROM presets ORDER BY home DESC,name")
-            self.say(chat, "Pilih posisi kamera:" if ps else "Belum ada posisi tersimpan. Arahkan kamera, lalu tekan Simpan.", [[(p["name"] + (" ★" if p["home"] else ""), f"preset:{p['id']}")] for p in ps[:12]] +
-                     [[("⬅️", "ptz:kiri"), ("⬆️", "ptz:atas"), ("⬇️", "ptz:bawah"), ("➡️", "ptz:kanan")], [("➕ Dekat", "ptz:dekat"), ("➖ Jauh", "ptz:jauh"), ("⏹ Berhenti", "ptz:stop")], [("📍 Simpan posisi sekarang", "savepos:"), ("☰ Menu", "menu")]])
+            n = db.one("SELECT count(*) n FROM presets")["n"]
+            self.say(chat, "Pilih posisi kamera:" if n else "Belum ada posisi tersimpan. Arahkan kamera, lalu tekan Simpan.", group_keys("kamera"))
         elif cmd == "preset":
             p = db.one("SELECT id FROM presets WHERE id=? OR name=?", int(arg) if arg.isdigit() else -1, arg)
             if not p:
                 return self.act(chat, "presets", who)
             camera.ptz.goto(p["id"])
             time.sleep(4)
-            self.photo(chat)
+            self.photo(chat, "🎮 Gerakkan kamera")
         elif cmd == "sweep":
             from .app import sweep
             self.say(chat, "🔄 Kamera berputar sambil merekam, sekitar 30 detik...")
@@ -267,15 +397,15 @@ class Bot:
             camera.ptz.remove(p["id"])
             return f"Posisi {p['name']} dihapus"
         elif cmd == "settings":
-            self.panel(chat, mid)
+            self.panel(chat)
         elif cmd == "set":
             key, _, want = arg.partition(":")
             if key not in dict(SWITCHES):
                 return None
             cfg.update({key: want == "on" if want else not getattr(cfg, key)})
             db.audit(who, "ubah pengaturan", f"{key}={getattr(cfg, key)}")
-            if mid and not want:
-                self.panel(chat, mid)
+            if not want:
+                self.panel(chat)
             else:
                 return f"{dict(SWITCHES)[key]}: {'menyala ✅' if getattr(cfg, key) else 'mati ⬜'}"
         elif cmd == "flip" and arg in MODES:
@@ -319,7 +449,15 @@ class Bot:
         elif cmd == "ezviz":
             return self.ezviz(arg)
         elif cmd == "help":
-            self.say(chat, "❔ Semua perintah:\n" + "\n".join(f"/{c} - {d}" for c, d in COMMANDS) + "\n\nKirim pesan suara: diputar di speaker kamera.\nKirim foto wajah: disimpan sebagai orang yang dikenal.\nKetik pertanyaan: dijawab AI.", [BACK])
+            names = dict(COMMANDS)
+            by: dict[str, list] = {}
+            for c in names:
+                by.setdefault(GROUP_OF.get(command(c).partition(":")[0], "lihat"), []).append(f"/{c} {names[c]}")
+            if arg in GROUPS:
+                self.say(chat, GROUPS[arg] + "\n" + "\n".join(by.get(arg, [])), [[("❔ Kelompok lain", "help")]])
+            else:
+                self.say(chat, "❔ Cara memakai\nTombol cepat ada di bawah kolom ketik, sisanya di Beranda.\n\n🎙 Kirim pesan suara: diputar di speaker kamera.\n🖼 Kirim foto wajah: disimpan sebagai orang yang dikenal.\n💬 Ketik pertanyaan: dijawab AI.\n\nPilih kelompok untuk melihat perintah ketikannya:",
+                         [[(t, f"help:{k}") for k, t in list(GROUPS.items())[i:i + 2]] for i in range(0, len(GROUPS), 2)])
         elif cmd == "faces":
             names = [f["name"] for f in db.q("SELECT DISTINCT name FROM faces ORDER BY name")]
             self.say(chat, ("👪 Wajah yang dikenal: " + ", ".join(names) if names else "Belum ada wajah yang dikenal.") + "\n\nUntuk menambah: kirim foto wajah dari depan ke chat ini dengan keterangan, contoh: wajah Budi", [[("☰ Menu", "menu")]])
@@ -357,7 +495,7 @@ class Bot:
                 self.incident(chat, komando.view(komando.ensure(eid)))
             elif what in ("benar", "palsu", "ambil", "selesai", "langkah", "kunci", "buka"):
                 i = komando.act(eid, what, who, value)
-                self.incident(chat, i, mid if what == "langkah" else 0)
+                self.incident(chat, i)
             else:
                 return None
         elif cmd == "sos":
@@ -429,7 +567,7 @@ class Bot:
         lines += ["Di bawah sasaran: " + ", ".join(k["label"].lower() for k in bad)] if bad else []
         self.say(chat, "\n".join(lines), [[(f"{DOT[i['urgency']]} {time.strftime('%H:%M', time.localtime(i['opened']))} {i['event']['label']}"[:40], f"inc:lihat:{i['id']}")] for i in rows] + [[("📈 Kinerja", "kpi"), ("👮 Jaga", "duty"), ("🆘 Darurat", "sos:ask")], BACK])
 
-    def incident(self, chat, i: dict, mid: int = 0):
+    def incident(self, chat, i: dict):
         """Satu berkas kejadian dengan tombol langkah berikutnya."""
         e, eid = i["event"], i["id"]
         text = "\n".join([f"{DOT[i['urgency']]} {i['type_label']} · {i['urgency_label']}", f"{e['who'] or e['label']}, {time.strftime('%d/%m %H:%M:%S', time.localtime(i['opened']))}", *(["Alasan: " + ", ".join(e["reasons"])] if e["reasons"] else []),
@@ -441,12 +579,6 @@ class Bot:
             keys = [[("↩️ Buka lagi", f"inc:buka:{eid}")]]
         last = [] if i["locked"] or not e["photo"] else [("🔒 Kunci bukti", f"inc:kunci:{eid}")]
         keys += [([("🎬 Klip", f"clip:{eid}")] if e["clip"] else []) + last + [("🧭 Komando", "command")], BACK]
-        if mid:
-            try:
-                tg("editMessageText", chat_id=chat, message_id=mid, text=text[:4000], reply_markup=keyboard(keys))
-                return
-            except Exception:
-                pass
         self.say(chat, text, keys)
 
     @staticmethod
@@ -485,8 +617,7 @@ class Bot:
     def analyze(self, chat):
         d = detector.analyze()
         lines = [f"• {i['label']}{' ' + i['plate'] if i['plate'] else ''}: {i['text'] or 'terlihat'}" + (f" (skor ancaman {i['score']}/100)" if i["kind"] == "orang" else "") for i in d["items"]]
-        tg("sendPhoto", file=("photo", "analisa.jpg", d["photo"]), chat_id=chat, caption=(f"🕵️ {time.strftime('%d/%m %H:%M:%S')}\n" + ("\n".join(lines) or "Tidak ada orang, kendaraan, atau hewan yang terlihat."))[:1000],
-           reply_markup=keyboard([[("🔄 Ulangi", "analyze"), ("🚨 Sirine", "siren:ask"), ("☰ Menu", "menu")]]))
+        self.say(chat, (f"🕵️ Analisa {time.strftime('%d/%m %H:%M:%S')}\n" + ("\n".join(lines) or "Tidak ada orang, kendaraan, atau hewan yang terlihat."))[:1000], [[("🔄 Ulangi", "analyze"), ("🚨 Sirine", "siren:ask")]], d["photo"])
 
     def voice(self, chat, file_id: str):
         path = tg("getFile", file_id=file_id)["result"]["file_path"]
@@ -505,6 +636,9 @@ class Bot:
         if chat is None:
             return
         user = (cb or msg).get("from") or {}
+        m = (cb or {}).get("message") or {}
+        own = bool(m.get("message_id")) and self._own(chat, m["message_id"])
+        self.ctx.mid, self.ctx.photo, self.ctx.group = (m["message_id"] if own else 0), bool(m.get("photo")), ""
         who = f"telegram:{user.get('first_name', '?')}"[:60]
         if not self.allowed(chat):
             # Dijawab paling sering sekali sejam per chat, supaya pemilik tahu sebabnya dan orang lain tidak bisa membanjiri.
@@ -519,11 +653,11 @@ class Bot:
                     tg("answerCallbackQuery", callback_query_id=cb["id"], text="⏳ Diproses...")
                 except urllib.error.HTTPError as e:
                     if e.code == 400:  # ditekan saat laptop mati: sirine atau gerak kamera tidak boleh menyusul berjam-jam kemudian
-                        return self.say(chat, "Tombol tadi ditekan saat laptop tidak tersambung, jadi tidak dijalankan. Tekan lagi kalau masih perlu.", menu())
+                        return self.say(chat, "Tombol tadi ditekan saat laptop tidak tersambung, jadi tidak dijalankan. Tekan lagi kalau masih perlu.", home_keys())
                 except Exception:
                     pass
                 self.wait.pop(str(chat), None)
-                self.reply(chat, self.act(chat, cb.get("data", ""), who, (cb.get("message") or {}).get("message_id") or 0))
+                self.reply(chat, self.act(chat, cb.get("data", ""), who))
                 return
             voice = msg.get("voice") or msg.get("audio") or msg.get("video_note")
             text = (msg.get("text") or "").strip()
@@ -540,6 +674,11 @@ class Bot:
                 else:
                     self.expect(chat, "wajah", picture["file_id"])
                     self.say(chat, "Siapa nama orang di foto ini? Ketik namanya untuk disimpan sebagai orang yang dikenal.", [[("Batal", "menu")]])
+            elif text in QUICK_KEYS:
+                self.reply(chat, self.act(chat, QUICK_KEYS[text], who))
+            elif text.split("@")[0].lower() == "/start":
+                self.quick_keys(chat, f"👋 CCTV versi {VERSION} siap. Tombol cepat ada di bawah kolom ketik.")
+                self.home(chat)
             elif text.startswith("/"):
                 if text.lower().startswith("/ezviz set"):
                     try:
@@ -558,9 +697,9 @@ class Bot:
                 if ai.ready():
                     self.say(chat, ai.question(text), [[("☰ Menu", "menu")]])
                 else:
-                    self.say(chat, "Asisten AI belum diatur, jadi pertanyaan belum bisa dijawab. Isi API key di aplikasi: Atur > Asisten AI. Perintah lain ada di tombol ini:", menu())
+                    self.say(chat, "Asisten AI belum diatur, jadi pertanyaan belum bisa dijawab. Isi API key di aplikasi: Atur > Asisten AI. Perintah lain ada di tombol ini:", home_keys())
             elif any(k in msg for k in ("sticker", "video", "document", "location", "contact", "animation", "poll", "dice", "venue")):
-                self.say(chat, "Jenis pesan ini tidak dipakai CCTV. Yang bisa: pesan suara untuk speaker kamera, foto wajah untuk orang yang dikenal, teks untuk bertanya, atau tombol ini:", menu())
+                self.say(chat, "Jenis pesan ini tidak dipakai CCTV. Yang bisa: pesan suara untuk speaker kamera, foto wajah untuk orang yang dikenal, teks untuk bertanya, atau tombol ini:", home_keys())
         except Exception as e:
             log.warning("Perintah Telegram gagal: %s", e)
             try:
@@ -569,11 +708,13 @@ class Bot:
                 pass
 
     def reply(self, chat, note: str | None):
-        """Setiap tombol dan perintah selalu dijawab."""
+        """Setiap tombol dan perintah selalu dijawab, dan tombol kelompoknya tetap tampil."""
+        g = getattr(self.ctx, "group", "")
         if note is None:
-            self.say(chat, "Perintah atau tombol ini tidak dikenal. Pilih dari sini:", menu())
+            self.ctx.group = ""
+            self.say(chat, "Perintah atau tombol ini tidak dikenal. Pilih dari sini:", home_keys())
         elif note:
-            self.say(chat, note, [BACK])
+            self.say(chat, note, group_keys(g) if g else home_keys())
 
     def loop(self, stop: threading.Event):
         token = shown = ""
@@ -584,8 +725,14 @@ class Bot:
             try:
                 if token != cfg.telegram_token:
                     tg("deleteWebhook")  # webhook yang tertinggal membuat Telegram tidak pernah memberi perintah ke sini
-                    tg("setMyCommands", commands=[{"command": c, "description": d} for c, d in COMMANDS])
+                    tg("setMyCommands", commands=[{"command": c, "description": d} for c, d in COMMANDS if c in MAIN])
                     token, self.offset = cfg.telegram_token, 0
+                try:
+                    self.welcome()
+                except OSError as e:   # chat salah atau bot diblokir tidak boleh menghentikan penerimaan perintah
+                    log.warning("Salam versi baru belum terkirim: %s", mask(e)[:120])
+                    if getattr(e, "code", 0) in (400, 403):
+                        db.set_meta("bot_versi", VERSION)
                 b = live_button()
                 if b and b["web_app"]["url"] != shown:  # tombol Live di samping kolom ketik, mengikuti link yang berubah
                     shown = b["web_app"]["url"]
@@ -606,7 +753,7 @@ class Bot:
                     threading.Thread(target=self.handle, args=(u,), daemon=True).start()
                     time.sleep(0.1)
                 if late is not None and self.allowed(late):
-                    self.say(late, "Laptop baru tersambung lagi. Perintah yang dikirim saat itu mati tidak dijalankan, kirim lagi kalau masih perlu.", menu())
+                    self.say(late, "Laptop baru tersambung lagi. Perintah yang dikirim saat itu mati tidak dijalankan, kirim lagi kalau masih perlu.", home_keys())
             except Exception as e:
                 text = {"409": "Bot ini juga sedang dipakai program lain, jadi perintah bisa tidak terjawab", "401": "Token bot Telegram salah"}.get(str(getattr(e, "code", "")), mask(e)[:160])
                 if text != state["error"]:

@@ -65,7 +65,11 @@ def tg(method: str, timeout: float = 25, file: tuple | None = None, **params) ->
 
 
 def keyboard(rows: list | None) -> dict | None:
-    return {"inline_keyboard": [[{"text": t, ("url" if str(d).startswith("http") else "callback_data"): d} for t, d in row] for row in rows]} if rows else None
+    def key(t, d):
+        if d.startswith("app:"):   # membuka aplikasi di dalam Telegram
+            return {"text": t, "web_app": {"url": d[4:]}}
+        return {"text": t, "url" if d.startswith("http") else "callback_data": d}
+    return {"inline_keyboard": [[key(t, str(d)) for t, d in row] for row in rows]} if rows else None
 
 
 def _deliver(row: dict):

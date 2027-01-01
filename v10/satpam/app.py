@@ -83,6 +83,8 @@ def status() -> dict:
         problems.append("ID chat Telegram belum diisi, jadi bot tidak bisa mengirim")
     if cfg.telegram_token and bot_state["error"]:
         problems.append("Bot Telegram: " + bot_state["error"])
+    if updater.state["fails"] >= 3:
+        problems.append("Pembaruan tidak berjalan: " + updater.state["error"])
     for ch, s in alerts.status().items():
         if s["error"]:
             problems.append(f"Notifikasi {ch} bermasalah: {s['error']}")
