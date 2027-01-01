@@ -41,6 +41,7 @@ def status_text() -> str:
 class Bot:
     def __init__(self):
         self.offset = 0
+        self.told: dict = {}
 
     def allowed(self, chat) -> bool:
         return str(chat) in [c.strip() for c in cfg.telegram_chat.split(",") if c.strip()]
@@ -134,8 +135,11 @@ class Bot:
         user = (cb or msg).get("from") or {}
         who = f"telegram:{user.get('first_name', '?')}"[:60]
         if not self.allowed(chat):
-            if msg and msg.get("text", "").startswith("/start") and not cfg.telegram_chat:
-                self.say(chat, f"ID chat ini: {chat}\nIsi di Atur > Notifikasi > ID chat Telegram.")
+            # Dijawab paling sering sekali sejam per chat, supaya pemilik tahu sebabnya dan orang lain tidak bisa membanjiri.
+            if msg and (msg.get("text") or "").startswith("/") and time.time() - self.told.get(chat, 0) > 3600 and len(self.told) < 50:
+                self.told[chat] = time.time()
+                log.warning("Perintah Telegram dari chat %s ditolak karena bukan chat yang terdaftar", chat)
+                self.say(chat, f"Chat ini belum terdaftar, jadi perintahnya tidak dijalankan.\nID chat ini: {chat}\nKalau ini HP pemilik CCTV, isi di aplikasi: Atur > Notifikasi > ID chat Telegram.")
             return
         try:
             if cb:
@@ -181,21 +185,25 @@ class Bot:
                 continue
             try:
                 if token != cfg.telegram_token:
-                    token = cfg.telegram_token
-                    # Perintah yang menumpuk saat laptop mati tidak dijalankan belakangan.
-                    old = tg("getUpdates", offset=-1, timeout=0)["result"]
-                    self.offset = old[-1]["update_id"] + 1 if old else 0
+                    tg("deleteWebhook")  # webhook yang tertinggal membuat Telegram tidak pernah memberi perintah ke sini
                     tg("setMyCommands", commands=[{"command": c, "description": d} for c, d in (("menu", "Semua tombol"), ("foto", "Foto sekarang"), ("status", "Keadaan CCTV"), ("siaga", "Mode siaga"), ("normal", "Mode normal"), ("stop", "Matikan sirine"), ("link", "Buka aplikasi"))])
+                    token, self.offset = cfg.telegram_token, 0
                 body = {"offset": self.offset, "timeout": 30, "limit": 20, "allowed_updates": ["message", "callback_query"]}
-                r = json.loads(alerts.http(f"https://api.telegram.org/bot{token}/getUpdates", body, timeout=45))
+                r = json.loads(alerts.http(f"https://api.telegram.org/bot{cfg.telegram_token}/getUpdates", body, timeout=45))
                 state.update(ok=time.time(), error="")
                 for u in r["result"]:
                     self.offset = u["update_id"] + 1
+                    at = (u.get("message") or {}).get("date") or 0
+                    if at and time.time() - at > 300:
+                        continue  # perintah yang menumpuk saat laptop mati tidak dijalankan belakangan
                     threading.Thread(target=self.handle, args=(u,), daemon=True).start()
                     time.sleep(0.1)
             except Exception as e:
-                state["error"] = mask(e)[:160]
-                stop.wait(30 if "409" in str(e) or "401" in str(e) else 6)
+                text = {"409": "Bot ini juga sedang dipakai program lain, jadi perintah bisa tidak terjawab", "401": "Token bot Telegram salah"}.get(str(getattr(e, "code", "")), mask(e)[:160])
+                if text != state["error"]:
+                    log.warning("Bot Telegram: %s", text)
+                state["error"] = text
+                stop.wait(30 if "Token" in text else 6)
 
 
 bot = Bot()
