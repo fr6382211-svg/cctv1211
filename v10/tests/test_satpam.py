@@ -74,6 +74,30 @@ def uji_kode_sekali_pakai():
     assert c.post("/api/pair", json={"code": code}, headers=H).status_code >= 400
 
 
+def uji_email_admin_lama():
+    from v10.satpam.core import BY_KEY
+    assert BY_KEY["admin_emails"].default, "pemilik lama harus tetap bisa masuk walau .env tidak memuat ADMIN_EMAIL"
+    cfg.update({"supabase_url": "https://contoh.supabase.co", "supabase_key": "k"})
+    asli = alerts.http
+    alerts.http = lambda url, body, *a, **k: json.dumps({"access_token": "x", "user": {"email": body["email"]}}).encode()
+    try:
+        c = TestClient(server.build(), base_url="http://127.0.0.1:18000")
+        assert login(c, BY_KEY["admin_emails"].default, "x" * 9).json()["role"] == "admin"
+        assert login(c, "orang-lain@contoh.id", "x" * 9).status_code == 401
+    finally:
+        alerts.http = asli
+
+
+def uji_atur_laptop_sendiri():
+    from v10.satpam import selfset
+    assert (selfset.PS1 / "pasang.ps1").is_file() and (selfset.PS1 / "saat-login.ps1").is_file()
+    assert "RunAs" in selfset.setup_command(False)[-1]
+    a = selfset.setup_command(True, True)[-1]
+    assert "RunAs" not in a and a.endswith(" diam'")
+    assert app.post("/api/autostart", headers=H).status_code == 200
+    assert TestClient(server.build()).post("/api/autostart", headers=H).status_code == 401
+
+
 def uji_plat():
     assert find_plate(["B 1234 XYZ"]) == "B 1234 XYZ"
     assert find_plate(["HALO"]) == "" and not find_plate(["B1 2345"]).endswith("S")

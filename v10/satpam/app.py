@@ -55,7 +55,7 @@ def autostart_ready() -> bool | None:
 
 
 def status() -> dict:
-    from . import ai, alerts, backup, deps, tunnel, updater
+    from . import ai, alerts, backup, deps, selfset, tunnel, updater
     from .bot import state as bot_state
     from .camera import hub, keeper, reader
     from .detect import detector
@@ -82,7 +82,7 @@ def status() -> dict:
         if s["error"]:
             problems.append(f"Notifikasi {ch} bermasalah: {s['error']}")
     if autostart_ready() is False:
-        problems.append("Laptop belum diatur menyala sendiri sebelum login Windows")
+        problems.append("CCTV menyala saat login Windows, belum sebelum login" + (f" ({selfset.state['error']})" if selfset.state["error"] else ""))
     return {
         "version": VERSION, "release": (updater.current() or "")[:7], "uptime": int(time.time() - BOOT), "mode": cfg.mode, "problems": problems,
         "camera": {"name": cfg.camera_name, "online": reader.online(), "configured": bool(cfg.rtsp_url), "state": keeper.state, "detail": keeper.detail, **info},
@@ -125,7 +125,7 @@ def note_pids(ev: threading.Event):
 
 
 def start_services():
-    from . import alerts, auth, backup, deps, report, tunnel, updater
+    from . import alerts, auth, backup, deps, report, selfset, tunnel, updater
     from .bot import bot
     from .camera import hub, keeper, reader
     from .detect import detector
@@ -154,6 +154,11 @@ def start_services():
     service("jadwal", arm_clock, stop)
     service("patroli", patrol_loop, stop)
     service("pid", note_pids, stop)
+    service("laptop", selfset.loop, stop)
+    if not db.meta("salam"):
+        db.set_meta("salam", "1")
+        alerts.send("✅ Sistem CCTV baru sudah menyala. Tidak perlu mengetik apa pun di laptop server.\nTekan tombol di bawah untuk membuka aplikasi di HP ini tanpa password.",
+                    only="telegram", buttons=[[("🔗 Buka aplikasi", "link"), ("📷 Foto", "photo")], [("☰ Menu", "menu")]])
 
     def changed(keys):
         if "rtsp_url" in keys:
@@ -184,7 +189,7 @@ def patrol_loop(ev: threading.Event):
 def main():
     from . import server
     if "--periksa" in sys.argv:  # dipakai sebelum memasang versi baru
-        from . import ai, alerts, auth, backup, bot, camera, deps, detect, record, report, siren, tunnel, updater  # noqa: F401
+        from . import ai, alerts, auth, backup, bot, camera, deps, detect, record, report, selfset, siren, tunnel, updater  # noqa: F401
         server.build()
         status()
         print("OK", VERSION)

@@ -14,7 +14,8 @@ if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
 $user = if ($args.Count -gt 0) { $args[0] } else { [Security.Principal.WindowsIdentity]::GetCurrent().Name }
 
 Add-Type -AssemblyName System.Windows.Forms
-function Show-Info($text, $icon) { [void][Windows.Forms.MessageBox]::Show($text, 'CCTV Satpam', 'OK', $icon) }
+$quiet = $args.Count -gt 1 -and $args[1] -eq 'diam'
+function Show-Info($text, $icon) { if ($quiet) { return }; [void][Windows.Forms.MessageBox]::Show($text, 'CCTV Satpam', 'OK', $icon) }
 
 try {
   $py = Join-Path $root 'venv\Scripts\python.exe'
@@ -69,7 +70,7 @@ try {
   if (-not $ok) { throw 'Server belum menjawab setelah 3 menit.' }
   $mark = Join-Path $root 'data\satpam\autostart.ok'
   Set-Content -Path $mark -Value (Get-Date -Format s)
-  Start-Process "http://127.0.0.1:$($port + 10)/"
+  if (-not $quiet) { Start-Process "http://127.0.0.1:$($port + 10)/" }
   Show-Info "Selesai. CCTV sekarang menyala sendiri setiap laptop hidup, tanpa perlu login." 'Information'
 } catch {
   # Jangan pernah meninggalkan CCTV dalam keadaan mati.
