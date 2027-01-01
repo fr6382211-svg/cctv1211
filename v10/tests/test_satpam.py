@@ -1,0 +1,157 @@
+"""Uji sistem baru (v10/satpam). Jalankan: python -m v10.tests.test_satpam
+Memakai folder sementara; data dan pengaturan asli tidak disentuh."""
+import io
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import threading
+import time
+import zipfile
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="uji-satpam-"))
+os.environ.update(SATPAM_HOME=str(TMP), V10_DATA_DIR=str(TMP / "lama"), V10_ENV_FILE=str(TMP / ".env"), SATPAM_TANPA_PAKET="1")
+(TMP / "lama").mkdir()
+(TMP / ".env").write_text("RTSP_URL=rtsp://admin:KODE%401@127.0.0.1:18554/h264_stream\nWEB_USER=admin\nWEB_PASS=uji-coba-123\nV10_PORT=18000\n", encoding="utf-8")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from v10.satpam import alerts, auth, server, supervisor, updater  # noqa: E402
+from v10.satpam.core import cfg, mask  # noqa: E402
+from v10.satpam.plates import find_plate  # noqa: E402
+from v10.satpam.store import db  # noqa: E402
+
+H = {"x-satpam": "1"}
+app = TestClient(server.build(), base_url="http://127.0.0.1:18000")
+console = TestClient(server.build_console(), base_url="http://127.0.0.1:18010", client=("127.0.0.1", 50000))
+
+auth.first_admin()
+
+
+def login(c, name="admin", pw="uji-coba-123"):
+    return c.post("/api/login", json={"name": name, "password": pw}, headers=H)
+
+
+def uji_impor_env():
+    assert cfg.web_port == 18000 and "KODE" in cfg.rtsp_url
+    assert "KODE%401" not in mask("gagal " + cfg.rtsp_url)
+
+
+def uji_wajib_login():
+    c = TestClient(server.build(), base_url="http://127.0.0.1:18000")
+    for p in ("state", "events", "recordings", "settings", "live.jpg", "users"):
+        assert c.get("/api/" + p).status_code in (401, 405), p
+    assert login(c, pw="salah").status_code == 401
+
+
+def uji_admin_dan_penonton():
+    assert login(app).status_code == 200
+    assert app.post("/api/mode", json={"mode": "siaga"}).status_code == 403, "tanpa header harus ditolak"
+    assert app.post("/api/mode", json={"mode": "siaga"}, headers=H).json()["mode"] == "siaga"
+    app.post("/api/mode", json={"mode": "normal"}, headers=H)
+    assert "KODE" not in app.get("/api/settings").text
+    assert app.post("/api/settings", json={"confidence": 5}, headers=H).status_code == 400
+    assert app.post("/api/users", json={"name": "ibu", "password": "rahasia-ibu", "role": "penonton"}, headers=H).status_code == 200
+    c = TestClient(server.build(), base_url="http://127.0.0.1:18000")
+    assert login(c, "ibu", "rahasia-ibu").status_code == 200
+    assert c.get("/api/state").status_code == 200
+    assert c.get("/api/settings").status_code == 403
+    assert c.post("/api/siren", json={"on": True}, headers=H).status_code == 403
+
+
+def uji_layar_laptop():
+    assert console.get("/healthz").json()["ok"]
+    assert console.get("/healthz", headers={"Host": "jahat.example"}).status_code == 403
+    assert console.post("/api/qr").status_code == 403, "tanpa kunci halaman harus ditolak"
+
+
+def uji_kode_sekali_pakai():
+    code = auth.new_code("penonton")
+    c = TestClient(server.build(), base_url="http://127.0.0.1:18000")
+    assert c.post("/api/pair", json={"code": code}, headers=H).status_code == 200
+    assert c.get("/api/state").status_code == 200
+    assert c.post("/api/pair", json={"code": code}, headers=H).status_code >= 400
+
+
+def uji_plat():
+    assert find_plate(["B 1234 XYZ"]) == "B 1234 XYZ"
+    assert find_plate(["HALO"]) == "" and not find_plate(["B1 2345"]).endswith("S")
+
+
+def uji_antrean_notifikasi():
+    cfg.update({"telegram_token": "123456789:" + "a" * 35, "telegram_chat": "1"})
+    asli, sent, offline = alerts.http, [], [True]
+
+    def http(url, *a, **k):
+        if offline[0]:
+            raise OSError("internet mati")
+        sent.append(url)
+        return b'{"ok":true}'
+    alerts.http = http
+    stop = threading.Event()
+    try:
+        alerts.send("halo")
+        threading.Thread(target=alerts.worker, args=("telegram", stop), daemon=True).start()
+        time.sleep(1)
+        assert alerts.status()["telegram"]["waiting"] == 1, "pesan harus tetap di antrean"
+        offline[0] = False
+        db.x("UPDATE outbox SET next=0")
+        alerts._wake["telegram"].set()
+        time.sleep(1.5)
+        assert sent and alerts.status()["telegram"]["waiting"] == 0
+    finally:
+        stop.set()
+        alerts.http = asli
+
+
+def uji_pembaruan():
+    root = pathlib.Path(__file__).resolve().parents[1]
+
+    def pack(rusak):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            for p in [root / "__init__.py", *(root / "satpam").rglob("*")]:
+                if p.is_file() and "__pycache__" not in p.parts:
+                    z.writestr("r/v10/" + p.relative_to(root).as_posix(), b"def (" if rusak and p.name == "app.py" else p.read_bytes())
+            z.writestr("r/v10/../../jahat.txt", "x")
+        return b.getvalue()
+    asli = alerts.http
+    try:
+        alerts.http = lambda *a, **k: pack(True)
+        try:
+            updater.install("a" * 40)
+            raise AssertionError("versi rusak diterima")
+        except OSError:
+            pass
+        alerts.http = lambda *a, **k: pack(False)
+        updater.install("b" * 40)
+    finally:
+        alerts.http = asli
+    assert supervisor.choose()[0] == "b" * 40
+    assert not list(TMP.parent.glob("jahat.txt")) and not list(TMP.rglob("jahat.txt"))
+    supervisor.save_state(bad=["b" * 40])
+    assert supervisor.choose()[0] == ""
+
+
+def uji_satu_pengawas():
+    a = supervisor.single_instance()
+    assert a and supervisor.single_instance() is None
+    a.close()
+    b = supervisor.single_instance()
+    assert b
+    b.close()
+
+
+if __name__ == "__main__":
+    gagal = 0
+    for name, f in [(n, f) for n, f in globals().items() if n.startswith("uji_")]:
+        try:
+            f()
+            print("  OK  ", name[4:])
+        except Exception as e:
+            gagal += 1
+            import traceback
+            print("  GAGAL", name[4:], type(e).__name__, e, "baris", traceback.extract_tb(e.__traceback__)[-1].lineno)
+    print("SEMUA LOLOS" if not gagal else f"{gagal} GAGAL")
+    sys.exit(bool(gagal))

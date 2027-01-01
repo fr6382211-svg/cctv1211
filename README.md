@@ -1,5 +1,23 @@
 # CCTV Satpam (EZVIZ H8C + AI + Supabase + Vercel Cloud Tunnel + Flutter App)
 
+## Sistem baru (versi 21, folder `v10/satpam/`)
+
+Ditulis dari awal untuk laptop server yang keyboardnya rusak. Semua yang perlu diketik dilakukan di HP.
+
+1. Di laptop, klik dua kali **`PASANG_CCTV.bat`**, lalu klik **Ya** saat Windows meminta izin. Sesudah itu CCTV menyala sendiri setiap laptop hidup, sebelum login Windows. Tombol **Nyalakan CCTV tanpa login Windows** di layar laptop melakukan hal yang sama.
+2. Layar laptop terbuka di `http://127.0.0.1:8010` (hanya bisa dibuka dari laptop itu). Klik **Tampilkan kode untuk HP**, lalu arahkan kamera HP ke kodenya.
+3. Atur kamera, zona, Telegram, dan akun keluarga dari HP di menu **Atur**.
+
+Pengaturan dari `.env` dan riwayat lama dipindahkan otomatis. File lama tidak diubah.
+
+Kalau sistem baru gagal menyala tiga kali, sistem lama dijalankan sebagai cadangan. Untuk sengaja memakai sistem lama: `python -m v10.backend.main --lama`.
+
+Uji otomatis: `python -m v10.tests.test_satpam`
+
+---
+
+Bagian di bawah ini menjelaskan sistem lama.
+
 Sistem NVR & Keamanan AI lengkap: rekam 24 jam, deteksi multi-objek (Orang, Hewan, Kendaraan, Warna Pakaian/Kendaraan, Estimasi Tinggi, Aturan Mencurigakan, & **Gemini Vision**), sinkronisasi **Supabase**, jembatan **Cloudflare Tunnel** otomatis agar **Live Cepat & Rekaman 24 Jam** bisa diputar langsung di **Vercel**, **Bot Telegram 2 Arah**, **Analitik & Ekspor CSV**, **Sirene Web/PWA**, serta **Aplikasi Android Flutter (`mobile_app/`)**.
 
 ## Langkah Instalasi & Pemakaian (Tanpa Keyboard di Laptop Server)

@@ -9,10 +9,15 @@
   } from 'lucide-svelte';
   import {
     apiFetch, clearSession, getApiBase, getLanUrl, getRemoteUrl, getSession,
-    IS_STANDALONE, isUsingRemote, mediaUrl, saveDualUrls, saveSession, setActiveApiBase
+    NEEDS_SERVER_URL, isUsingRemote, mediaUrl, saveDualUrls, saveSession, setActiveApiBase
   } from './lib/api';
 
   type Tab = 'live' | 'events' | 'records' | 'plates' | 'settings';
+
+  /** Tanggal menurut jam perangkat (toISOString memakai UTC: di Indonesia sebelum jam 7 pagi hasilnya masih kemarin). */
+  function localDay(d = new Date()): string {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
 
   // --- Auth & Navigation ---
   let session = $state(getSession());
@@ -23,7 +28,6 @@
   let loginBusy = $state(false);
   let lanInput = $state(getLanUrl());
   let remoteInput = $state(getRemoteUrl());
-  let showServerBox = $state(false);
 
   // --- Toast ---
   let toast = $state<{ msg: string; kind: 'ok' | 'err' | 'info' } | null>(null);
@@ -39,11 +43,13 @@
   let streamMode = $state<'webrtc' | 'mjpeg' | 'connecting'>('connecting');
   let audioMuted = $state(false); // Default unmute sesuai permintaan user
   let pc: RTCPeerConnection | null = null;
+  let liveStream: MediaStream | null = null;
   let driftTimer: any = null;
   let mjpegKey = $state(Date.now());
   let talking = $state(false);
   let mediaRecorder: MediaRecorder | null = null;
   let talkChunks: Blob[] = [];
+  let mjpegAudioEl = $state<HTMLAudioElement | null>(null);
 
   // --- Core Data ---
   let status = $state<any>(null);
@@ -56,16 +62,18 @@
   let eventFilter = $state<'all' | 'sus' | 'person' | 'motion'>('all');
   let eventSearch = $state('');
   let plateSearch = $state('');
-  let reportDate = $state(new Date().toISOString().slice(0, 10));
+  let reportDate = $state(localDay());
   let previewPhoto = $state<string | null>(null);
   let busyAction = $state('');
 
   // --- Settings Form ---
   let dailyEnabled = $state(true);
   let dailyTime = $state('06:00');
-  let motionEnabled = $state(true);
-  let audioDenoise = $state('strong');
   let savingSettings = $state(false);
+  let settingsTouched = false;
+  let newPresetName = $state('');
+  let newPresetHome = $state(false);
+  let newFaceName = $state('');
 
   let pollTimer: any = null;
   const isAdmin = $derived(session?.role === 'admin');
@@ -97,13 +105,15 @@
     loginError = '';
     loginBusy = true;
     try {
-      saveDualUrls(lanInput, remoteInput);
+      if (NEEDS_SERVER_URL) saveDualUrls(lanInput, remoteInput);
       const r = await apiFetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: loginEmail.trim(), password: loginPassword }),
+        timeoutMs: 15000,
+        retryOnTimeout: true,
       });
-      const d = await r.json();
+      const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.access_token) {
         loginError = d.detail || 'Email atau password salah.';
         return;
@@ -134,6 +144,23 @@
       try { pc.close(); } catch {}
       pc = null;
     }
+    liveStream = null;
+  }
+
+  // Elemen <video> dibuat ulang setiap kali kembali ke tab Live: sambungkan lagi ke siaran yang masih berjalan
+  $effect(() => {
+    const el = videoEl;
+    if (!el || !liveStream || el.srcObject === liveStream) return;
+    el.srcObject = liveStream;
+    el.muted = audioMuted;
+    el.play().catch(() => {});
+  });
+
+  /** Lompat ke ujung siaran bila gambar/suara tertinggal lebih dari 0,6 detik. */
+  function catchUpLiveAudioDrift() {
+    if (!videoEl || videoEl.paused || !videoEl.buffered.length) return;
+    const end = videoEl.buffered.end(videoEl.buffered.length - 1);
+    if (end - videoEl.currentTime > 0.6) videoEl.currentTime = Math.max(0, end - 0.12);
   }
 
   async function startWebRTC() {
@@ -148,16 +175,20 @@
       peer.addTransceiver('audio', { direction: 'recvonly' });
 
       peer.ontrack = (ev) => {
+        if (pc !== peer) return;
+        liveStream = ev.streams[0] ?? null;
         if (videoEl && ev.streams[0]) {
-          videoEl.srcObject = ev.streams[0];
+          // ontrack terpanggil dua kali (video & audio) untuk siaran yang sama
+          if (videoEl.srcObject !== ev.streams[0]) videoEl.srcObject = ev.streams[0];
           videoEl.muted = audioMuted;
           try {
             const rec = ev.receiver as any;
             if (rec && 'playoutDelayHint' in rec) rec.playoutDelayHint = 0;
+            if (rec && 'jitterBufferTarget' in rec) rec.jitterBufferTarget = 0;
           } catch {}
-          videoEl.play().catch(() => {
-            // Browser autoplay policy fallback: mute dulu lalu play
-            if (videoEl) {
+          videoEl.play().catch((err) => {
+            // Hanya bila browser melarang suara otomatis: bisukan dulu lalu putar
+            if (videoEl && err?.name === 'NotAllowedError') {
               audioMuted = true;
               videoEl.muted = true;
               videoEl.play().catch(() => {});
@@ -168,7 +199,10 @@
       };
 
       peer.oniceconnectionstatechange = () => {
-        if (['failed', 'disconnected', 'closed'].includes(peer.iceConnectionState)) {
+        if (pc !== peer) return;
+        // 'disconnected' sering pulih sendiri dalam beberapa detik; hanya 'failed' yang benar-benar putus
+        if (peer.iceConnectionState === 'failed') {
+          stopWebRTC();
           streamMode = 'mjpeg';
           mjpegKey = Date.now();
         }
@@ -176,29 +210,30 @@
 
       const offer = await peer.createOffer();
       await peer.setLocalDescription(offer);
+      // go2rtc tidak menerima kandidat susulan, jadi tunggu sebentar sampai alamat jaringan terkumpul
+      await new Promise<void>((done) => {
+        if (peer.iceGatheringState === 'complete') return done();
+        const t = setTimeout(done, 1200);
+        peer.addEventListener('icegatheringstatechange', () => {
+          if (peer.iceGatheringState === 'complete') { clearTimeout(t); done(); }
+        });
+      });
+      if (pc !== peer) return;
 
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 5000);
       const r = await apiFetch('/api/webrtc/offer', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sdp: offer.sdp, type: offer.type }),
-        signal: ctrl.signal,
+        body: JSON.stringify({ sdp: peer.localDescription?.sdp || offer.sdp, mode: 'view' }),
+        timeoutMs: 9000,
       });
-      clearTimeout(t);
       if (!r.ok) throw new Error('WebRTC unavailable');
       const ans = await r.json();
       if (!ans?.sdp) throw new Error('Empty SDP');
+      if (pc !== peer) return;
       await peer.setRemoteDescription({ type: ans.type || 'answer', sdp: ans.sdp });
 
       // Live-edge drift guard (jaga anti-delay)
-      driftTimer = setInterval(() => {
-        if (!videoEl || videoEl.paused || !videoEl.buffered.length) return;
-        const end = videoEl.buffered.end(videoEl.buffered.length - 1);
-        if (end - videoEl.currentTime > 0.6) {
-          videoEl.currentTime = Math.max(0, end - 0.12);
-        }
-      }, 2500);
+      driftTimer = setInterval(catchUpLiveAudioDrift, 2500);
     } catch {
       stopWebRTC();
       streamMode = 'mjpeg';
@@ -208,6 +243,7 @@
 
   function toggleMute() {
     audioMuted = !audioMuted;
+    if (mjpegAudioEl && !audioMuted) mjpegAudioEl.play().catch(() => {});
     if (videoEl) {
       videoEl.muted = audioMuted;
       if (!audioMuted) videoEl.play().catch(() => {});
@@ -237,8 +273,11 @@
       const r = await apiFetch('/api/status');
       if (r.ok) {
         status = await r.json();
-        if (status?.notify?.daily_report_time) dailyTime = status.notify.daily_report_time;
-        if (status?.notify?.daily_report_enabled !== undefined) dailyEnabled = !!status.notify.daily_report_enabled;
+        // Jangan menimpa isian yang sedang diubah di tab Atur
+        if (!settingsTouched) {
+          if (status?.notify?.daily_report_time) dailyTime = status.notify.daily_report_time;
+          if (status?.notify?.daily_report_enabled !== undefined) dailyEnabled = !!status.notify.daily_report_enabled;
+        }
       }
     } catch {}
   }
@@ -246,8 +285,8 @@
   async function refreshLiveSide() {
     try {
       const [evR, plR, prR, psR] = await Promise.all([
-        apiFetch('/api/events?limit=40'),
-        apiFetch('/api/plates?limit=30'),
+        apiFetch('/api/events?limit=100'),
+        apiFetch('/api/plates?limit=300'),
         apiFetch('/api/person/latest'),
         apiFetch('/api/ptz/presets'),
       ]);
@@ -261,10 +300,10 @@
   async function refreshExtra() {
     try {
       const [recR, fcR] = await Promise.all([
-        apiFetch('/api/recordings?limit=30'),
+        apiFetch('/api/recordings/local?limit=60'),
         apiFetch('/api/faces'),
       ]);
-      if (recR.ok) recordings = (await recR.json()).recordings || [];
+      if (recR.ok) recordings = (await recR.json()).files || [];
       if (fcR.ok) faces = (await fcR.json()).faces || [];
     } catch {}
   }
@@ -282,11 +321,11 @@
   }
 
   // --- Quick Actions ---
-  async function postAction(path: string, body: any, okMsg: string, key = '') {
+  async function postAction(path: string, body: any, okMsg: string, key = '', method = 'POST'): Promise<boolean> {
     busyAction = key || path;
     try {
       const r = await apiFetch(path, {
-        method: 'POST',
+        method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
@@ -294,19 +333,58 @@
       if (r.ok && d.ok !== false) {
         notify(d.message || okMsg, 'ok');
         await refreshStatus();
-      } else {
-        notify(d.detail || d.message || 'Gagal menjalankan perintah', 'err');
+        return true;
       }
+      const why = typeof d.detail === 'string' ? d.detail : d.message || d.error;
+      notify(why || 'Gagal menjalankan perintah', 'err');
     } catch {
       notify('Koneksi ke server terputus', 'err');
     } finally {
       busyAction = '';
     }
+    return false;
+  }
+
+  async function savePreset() {
+    const name = newPresetName.trim();
+    if (!name) return notify('Isi nama posisi dulu', 'info');
+    if (await postAction('/api/ptz/presets/save', { name, is_home: newPresetHome }, `Posisi ${name} disimpan`, 'preset-save')) {
+      newPresetName = '';
+      newPresetHome = false;
+      refreshLiveSide();
+    }
+  }
+
+  async function registerFace() {
+    const name = newFaceName.trim();
+    if (!name) return notify('Isi nama anggota keluarga dulu', 'info');
+    if (await postAction('/api/faces/register', { name }, `Wajah ${name} didaftarkan`, 'face-add')) {
+      newFaceName = '';
+      refreshExtra();
+    }
+  }
+
+  async function deleteFace(f: any) {
+    if (await postAction(`/api/faces/${f.id}`, {}, `Wajah ${f.name} dihapus`, `face-${f.id}`, 'DELETE')) refreshExtra();
+  }
+
+  async function openTab(id: Tab) {
+    tab = id;
+    settingsTouched = false;
+    if (id === 'records' || id === 'plates') {
+      refreshExtra();
+      refreshLiveSide();
+    }
+  }
+
+  /** Foto kejadian; photo_path berisi "foto/<nama>.jpg". */
+  function eventPhoto(ev: any): string {
+    return mediaUrl(`/api/media/${ev.photo_path}`);
   }
 
   async function toggleSiaga() {
     const next = !status?.instant_alarm;
-    await postAction('/api/alarm/toggle', { enabled: next }, next ? 'Mode Siaga AKTIF' : 'Mode Siaga DIMATIKAN', 'siaga');
+    await postAction('/api/alarm', { enabled: next }, next ? 'Mode Siaga AKTIF' : 'Mode Siaga DIMATIKAN', 'siaga');
   }
 
   async function toggleSiren() {
@@ -326,7 +404,7 @@
 
   async function togglePrivacy() {
     const next = !status?.privacy_mode;
-    await postAction('/api/privacy/toggle', { enabled: next }, next ? 'Mode Privasi AKTIF' : 'Mode Privasi MATI', 'privacy');
+    await postAction('/api/privacy', { enabled: next }, next ? 'Mode Privasi AKTIF' : 'Mode Privasi MATI', 'privacy');
   }
 
   async function movePTZ(direction: string) {
@@ -361,12 +439,11 @@
       mr.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
         const blob = new Blob(talkChunks, { type: mr.mimeType || 'audio/webm' });
-        const fd = new FormData();
-        fd.append('audio', blob, 'talk.webm');
         try {
-          const r = await apiFetch('/api/audio/talk', { method: 'POST', body: fd });
-          if (r.ok) notify('Suara terkirim ke speaker CCTV', 'ok');
-          else notify('Gagal kirim suara ke kamera', 'err');
+          const r = await apiFetch('/api/audio/talk-clip', { method: 'POST', body: blob, headers: { 'Content-Type': blob.type } });
+          const d = await r.json().catch(() => ({}));
+          if (r.ok && d.ok !== false) notify(d.message || 'Suara terkirim ke speaker CCTV', 'ok');
+          else notify(d.detail || d.message || 'Gagal kirim suara ke kamera', 'err');
         } catch {
           notify('Gagal unggah audio', 'err');
         }
@@ -382,8 +459,8 @@
   async function saveSettings() {
     savingSettings = true;
     try {
-      saveDualUrls(lanInput, remoteInput);
-      const r = await apiFetch('/api/settings/notifications', {
+      if (NEEDS_SERVER_URL) saveDualUrls(lanInput, remoteInput);
+      const r = await apiFetch('/api/config/notify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -391,18 +468,30 @@
           daily_report_time: dailyTime || '06:00',
         }),
       });
-      if (r.ok) notify('Pengaturan disimpan!', 'ok');
-      else notify('Gagal menyimpan pengaturan', 'err');
+      if (r.ok) {
+        notify('Pengaturan disimpan!', 'ok');
+        settingsTouched = false;
+      } else notify('Gagal menyimpan pengaturan', 'err');
+    } catch {
+      notify('Koneksi ke server terputus', 'err');
     } finally {
       savingSettings = false;
     }
   }
 
+  function onSessionExpired() {
+    if (!session) return;
+    doLogout();
+    loginError = 'Sesi berakhir, silakan login ulang.';
+  }
+
   onMount(() => {
+    window.addEventListener('cctv-session-expired', onSessionExpired);
     if (session) bootDashboard();
   });
 
   onDestroy(() => {
+    window.removeEventListener('cctv-session-expired', onSessionExpired);
     stopWebRTC();
     clearInterval(pollTimer);
     clearTimeout(toastTimer);
@@ -465,14 +554,12 @@
         </div>
       </div>
 
-      {#if IS_STANDALONE || showServerBox}
+      {#if NEEDS_SERVER_URL}
         <div class="p-3 rounded-2xl bg-slate-950/60 border border-white/10 space-y-2">
           <div class="text-[11px] font-bold text-slate-400 flex items-center gap-1.5"><Server size={12} /> Alamat Server CCTV</div>
           <input bind:value={lanInput} placeholder="http://192.168.1.11:8000" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-white/10 text-xs text-slate-200" />
           <input bind:value={remoteInput} placeholder="URL Remote Tunnel (opsional)" class="w-full px-3 py-2 rounded-lg bg-slate-900 border border-white/10 text-xs text-slate-200" />
         </div>
-      {:else}
-        <button type="button" onclick={() => (showServerBox = true)} class="text-xs text-slate-400 hover:text-emerald-300 underline">Atur alamat server manual</button>
       {/if}
 
       <button type="submit" disabled={loginBusy} class="thumb-btn w-full rounded-2xl bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 font-black text-sm shadow-lg shadow-emerald-500/25 disabled:opacity-50">
@@ -499,7 +586,7 @@
         <nav class="space-y-1.5">
           {#each navItems as item}
             {@const Icon = item.icon}
-            <button onclick={() => (tab = item.id)}
+            <button onclick={() => openTab(item.id)}
               class="w-full flex items-center gap-3 px-3.5 py-3 rounded-2xl text-sm font-bold transition
               {tab === item.id ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/30 shadow-inner' : 'text-slate-400 hover:bg-white/5 hover:text-slate-100'}">
               <Icon size={18} />
@@ -539,7 +626,7 @@
           </div>
           <div class="min-w-0">
             <div class="flex items-center gap-2">
-              <span class="text-sm font-black text-white truncate">{status?.camera_id || 'TERAS RUMAH DEPAN'}</span>
+              <span class="text-sm font-black text-white truncate">{status?.camera_id || 'Kamera CCTV'}</span>
               <span class="px-2 py-0.5 rounded-full text-[10px] font-black tracking-wide
                 {status?.camera_online ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30' : 'bg-rose-500/20 text-rose-300 border border-rose-400/30'}">
                 {status?.camera_online ? '● ONLINE' : '● OFFLINE'}
@@ -575,6 +662,9 @@
             <div class="relative aspect-video bg-black w-full overflow-hidden">
               {#if streamMode === 'mjpeg'}
                 <img src={mediaUrl(`/api/live.mjpeg?k=${mjpegKey}`)} alt="Live CCTV" class="w-full h-full object-contain bg-black" />
+                {#if !audioMuted}
+                  <audio bind:this={mjpegAudioEl} src={mediaUrl(`/api/audio/live.mp3?k=${mjpegKey}`)} autoplay></audio>
+                {/if}
               {:else}
                 <video bind:this={videoEl} autoplay playsinline muted={audioMuted} class="w-full h-full object-contain bg-black"></video>
               {/if}
@@ -695,6 +785,13 @@
                   </div>
                 </div>
               {/if}
+              {#if isAdmin}
+                <div class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/10">
+                  <input bind:value={newPresetName} placeholder="Nama posisi sekarang" maxlength="40" class="flex-1 min-w-[130px] px-3 py-2 rounded-xl bg-slate-950/70 border border-white/10 text-xs text-white" />
+                  <label class="flex items-center gap-1 text-[11px] text-slate-300"><input type="checkbox" bind:checked={newPresetHome} class="accent-emerald-500" /> Home</label>
+                  <button onclick={savePreset} disabled={busyAction === 'preset-save'} class="px-3 py-2 rounded-xl text-xs font-bold bg-white/10 hover:bg-white/15 text-white">Simpan</button>
+                </div>
+              {/if}
             </section>
 
             <!-- KANAN: ANALISA AI LIVE + KESEHATAN & PDF 06:00 -->
@@ -703,7 +800,7 @@
               <div class="glass-card rounded-3xl p-4 space-y-3">
                 <div class="flex items-center justify-between">
                   <h2 class="text-sm font-black text-white flex items-center gap-2"><Sparkles size={16} class="text-emerald-400" /> Analisa AI Live</h2>
-                  <button onclick={() => (tab = 'events')} class="text-xs font-bold text-emerald-400 hover:underline">Lihat Semua →</button>
+                  <button onclick={() => openTab('events')} class="text-xs font-bold text-emerald-400 hover:underline">Lihat Semua →</button>
                 </div>
 
                 {#if latestPerson?.profile && Object.keys(latestPerson.profile).length > 0}
@@ -720,7 +817,7 @@
                       <div class="h-full {score >= 60 ? 'bg-rose-500' : score >= 30 ? 'bg-amber-400' : 'bg-emerald-400'}" style="width: {Math.min(100, score)}%"></div>
                     </div>
                     <div class="text-xs text-slate-300 leading-relaxed">
-                      <b>Pakaian:</b> {prof.clothing_summary || prof.pakaian || '-'} · <b>Aktivitas:</b> {prof.posture || prof.aktivitas || '-'}
+                      <b>Pakaian:</b> {prof.clothing || '-'} · <b>Aktivitas:</b> {prof.activity || prof.posture || '-'}
                     </div>
                   </div>
                 {/if}
@@ -730,8 +827,8 @@
                   {#each events.slice(0, 3) as ev}
                     <div class="p-2.5 rounded-2xl bg-white/[0.03] border border-white/10 flex items-center gap-3">
                       {#if ev.photo_path}
-                        <button onclick={() => (previewPhoto = mediaUrl(`/api/media/event/${ev.uid}.jpg`))} class="shrink-0">
-                          <img src={mediaUrl(`/api/media/event/${ev.uid}.jpg`)} alt={ev.label} class="w-14 h-10 rounded-xl object-cover border border-white/10" />
+                        <button onclick={() => (previewPhoto = eventPhoto(ev))} class="shrink-0">
+                          <img src={eventPhoto(ev)} alt={ev.label} class="w-14 h-10 rounded-xl object-cover border border-white/10" />
                         </button>
                       {/if}
                       <div class="min-w-0 flex-1">
@@ -819,8 +916,8 @@
             {#each filteredEvents as ev}
               <div class="glass-card rounded-2xl p-3 flex gap-3 border {ev.suspicious ? 'border-rose-500/40' : 'border-white/10'}">
                 {#if ev.photo_path}
-                  <button onclick={() => (previewPhoto = mediaUrl(`/api/media/event/${ev.uid}.jpg`))} class="shrink-0">
-                    <img src={mediaUrl(`/api/media/event/${ev.uid}.jpg`)} alt={ev.label} class="w-24 h-20 rounded-xl object-cover border border-white/10" />
+                  <button onclick={() => (previewPhoto = eventPhoto(ev))} class="shrink-0">
+                    <img src={eventPhoto(ev)} alt={ev.label} class="w-24 h-20 rounded-xl object-cover border border-white/10" />
                   </button>
                 {/if}
                 <div class="min-w-0 flex-1 space-y-1">
@@ -832,6 +929,8 @@
                     <span class="inline-block px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 text-[10px] font-black">MENCURIGAKAN {ev.threat_score ? `(${ev.threat_score}/100)` : ''}</span>
                   {/if}
                   <p class="text-[11px] text-slate-300 line-clamp-2">{ev.ai_summary || (ev.reasons || []).join(', ') || '-'}</p>
+                  {#if ev.plate_number}<span class="text-[10px] font-black text-cyan-300">Plat {ev.plate_number}</span>{/if}
+                  {#if ev.clip_path}<a href={mediaUrl(`/api/media/${ev.clip_path}`)} target="_blank" rel="noopener" class="ml-2 text-[10px] font-bold text-emerald-300">▶ Klip</a>{/if}
                 </div>
               </div>
             {:else}
@@ -911,14 +1010,25 @@
             <h2 class="text-sm font-black text-white flex items-center gap-2"><Users size={16} class="text-emerald-400" /> Wajah Keluarga Terdaftar ({faces.length})</h2>
             <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               {#each faces as f}
-                <div class="p-3 rounded-2xl bg-slate-950/60 border border-white/10">
-                  <div class="text-xs font-black text-white">{f.name}</div>
-                  <div class="text-[11px] text-emerald-400">{f.role || 'Keluarga'}</div>
+                <div class="p-3 rounded-2xl bg-slate-950/60 border border-white/10 flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="text-xs font-black text-white truncate">{f.name}</div>
+                    <div class="text-[11px] {f.needs_reregister ? 'text-amber-300' : 'text-emerald-400'}">{f.needs_reregister ? 'Perlu didaftarkan ulang' : f.role || 'Keluarga'}</div>
+                  </div>
+                  {#if isAdmin}
+                    <button onclick={() => deleteFace(f)} class="p-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-slate-400" title="Hapus wajah"><X size={13} /></button>
+                  {/if}
                 </div>
               {:else}
-                <p class="text-xs text-slate-400 col-span-full py-3">Belum ada wajah keluarga. Daftar lewat Telegram: <code>/keluarga daftar Nama</code>.</p>
+                <p class="text-xs text-slate-400 col-span-full py-3">Belum ada wajah keluarga terdaftar.</p>
               {/each}
             </div>
+            {#if isAdmin}
+              <div class="flex gap-2">
+                <input bind:value={newFaceName} placeholder="Nama (menghadap kamera sekarang)" maxlength="40" class="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-950/70 border border-white/10 text-xs text-white" />
+                <button onclick={registerFace} disabled={busyAction === 'face-add'} class="px-3 py-2 rounded-xl text-xs font-bold bg-emerald-500/20 text-emerald-200">Daftarkan</button>
+              </div>
+            {/if}
           </div>
         </main>
 
@@ -928,6 +1038,7 @@
           <div class="glass-card rounded-3xl p-5 space-y-4">
             <h2 class="text-base font-black text-white flex items-center gap-2"><Settings size={18} class="text-emerald-400" /> Pengaturan Sistem &amp; Server</h2>
 
+            {#if NEEDS_SERVER_URL}
             <div class="space-y-3">
               <div>
                 <label class="text-[11px] font-bold text-slate-400">URL Server LAN (Wi-Fi Rumah)</label>
@@ -938,16 +1049,17 @@
                 <input bind:value={remoteInput} placeholder="https://..." class="mt-1 w-full px-3.5 py-2.5 rounded-xl bg-slate-950/80 border border-white/10 text-xs text-white" />
               </div>
             </div>
+            {/if}
 
             {#if isAdmin}
               <div class="pt-3 border-t border-white/10 space-y-3">
                 <div class="text-xs font-black text-emerald-300">Jadwal Laporan PDF Otomatis</div>
                 <div class="flex items-center justify-between gap-3">
                   <label class="flex items-center gap-2 text-xs text-slate-200">
-                    <input type="checkbox" bind:checked={dailyEnabled} class="w-4 h-4 accent-emerald-500" />
+                    <input type="checkbox" bind:checked={dailyEnabled} onchange={() => (settingsTouched = true)} class="w-4 h-4 accent-emerald-500" />
                     Kirim PDF Harian Otomatis
                   </label>
-                  <input type="time" bind:value={dailyTime} class="px-3 py-1.5 rounded-xl bg-slate-950 border border-white/15 text-xs text-white" />
+                  <input type="time" bind:value={dailyTime} oninput={() => (settingsTouched = true)} class="px-3 py-1.5 rounded-xl bg-slate-950 border border-white/15 text-xs text-white" />
                 </div>
               </div>
 
@@ -956,9 +1068,9 @@
                   class="thumb-btn rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs">
                   {savingSettings ? 'Menyimpan...' : 'Simpan Pengaturan'}
                 </button>
-                <button onclick={() => postAction('/api/update/run', {}, 'Mengecek & memasang update terbaru...', 'upd')}
+                <button onclick={() => postAction('/api/system/update-now', {}, 'Mengecek & memasang update terbaru...', 'upd')}
                   class="thumb-btn rounded-2xl bg-cyan-500/20 border border-cyan-400/35 text-cyan-200 font-bold text-xs">
-                  🔄 Cek Auto-Update Server
+                  🔄 Cek &amp; Pasang Update
                 </button>
               </div>
             {:else}
@@ -976,7 +1088,7 @@
       <div class="grid grid-cols-5 gap-1 max-w-md mx-auto">
         {#each navItems as item}
           {@const Icon = item.icon}
-          <button onclick={() => (tab = item.id)}
+          <button onclick={() => openTab(item.id)}
             class="flex flex-col items-center justify-center py-1.5 rounded-2xl transition
             {tab === item.id ? 'text-emerald-400 bg-emerald-500/12' : 'text-slate-400'}">
             <Icon size={20} />

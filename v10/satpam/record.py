@@ -1,0 +1,231 @@
+"""Rekaman 24 jam tanpa mengubah video, dan pemotongan klip kejadian dari rekaman itu.
+File ditulis per potongan kecil, jadi listrik mati paling banyak menghilangkan beberapa detik."""
+from __future__ import annotations
+
+import json
+import pathlib
+import re
+import shutil
+import subprocess
+import threading
+import time
+
+from . import alerts
+from .camera import hub, reader
+from .core import MEDIA, NO_WINDOW, OLD_DATA, RECORDINGS, TMP, cfg, find_tool, log, mask, run
+from .store import db
+
+NAME = re.compile(r"^\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.mp4$")
+
+
+def started(p: pathlib.Path) -> float:
+    return time.mktime(time.strptime(p.stem, "%Y-%m-%d_%H-%M-%S"))
+
+
+def duration(p: pathlib.Path) -> float:
+    """Panjang video, dibaca dari ffmpeg (ffprobe belum tentu terpasang)."""
+    r = run([find_tool("ffmpeg"), "-hide_banner", "-i", p, "-map", "0:v:0", "-c", "copy", "-f", "null", "-"], timeout=120)
+    times = re.findall(r"time=(\d+):(\d+):([\d.]+)", r.stderr.decode(errors="ignore"))
+    return int(times[-1][0]) * 3600 + int(times[-1][1]) * 60 + float(times[-1][2]) if times else 0.0
+
+
+class Recorder:
+    def __init__(self):
+        self.proc: subprocess.Popen | None = None
+        self.running = False
+        self.error = ""
+        self._audio_off_until = 0.0
+        self._warned_disk = 0.0
+
+    def wanted(self) -> bool:
+        return bool(cfg.record and cfg.mode != "privasi" and cfg.rtsp_url)
+
+    def _command(self, ff: str) -> list[str]:
+        cmd = [ff, "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", hub.rtsp, "-map", "0:v:0", "-c:v", "copy"]
+        if hub.info()["video"] == "h265":
+            cmd += ["-tag:v", "hvc1"]
+        if cfg.record_audio and time.time() > self._audio_off_until:
+            cmd += ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "64k", "-ac", "1", "-ar", "16000"]
+        return cmd + ["-f", "segment", "-segment_time", str(cfg.segment_seconds), "-segment_atclocktime", "1", "-reset_timestamps", "1", "-strftime", "1",
+                      "-segment_format", "mp4", "-segment_format_options", "movflags=+frag_keyframe+empty_moov+default_base_moof:flush_packets=1",
+                      str(RECORDINGS / "%Y-%m-%d_%H-%M-%S.mp4")]
+
+    def _newest(self) -> tuple:
+        p = max(RECORDINGS.glob("*.mp4"), key=lambda x: x.name, default=None)
+        try:
+            return (p.name, p.stat().st_size) if p else ("", 0)
+        except OSError:
+            return ("", 0)
+
+    def stop(self):
+        p = self.proc
+        if p and p.poll() is None:
+            try:
+                p.communicate(b"q", timeout=6)
+            except (subprocess.TimeoutExpired, OSError, ValueError):
+                p.kill()
+                p.wait(5)
+        self.running = False
+
+    def loop(self, stop: threading.Event):
+        pause = 2.0
+        while not stop.is_set():
+            ff = find_tool("ffmpeg")
+            if not (self.wanted() and ff and hub.up()):
+                self.error = "" if not self.wanted() else "Menunggu mesin video"
+                stop.wait(2)
+                continue
+            self.proc = p = subprocess.Popen(self._command(ff), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+            tail: list[str] = []
+            threading.Thread(target=lambda: [tail.append(mask(x.decode(errors="ignore").strip())) or tail.__delitem__(slice(0, -3)) for x in p.stderr], daemon=True).start()
+            began = grew = time.time()
+            size, wrote, sig = self._newest(), False, (cfg.record_audio, cfg.segment_seconds)
+            while p.poll() is None and not stop.wait(1):
+                now = self._newest()
+                if now != size:
+                    size, grew, wrote = now, time.time(), True
+                    self.running, self.error = True, ""
+                if not self.wanted() or sig != (cfg.record_audio, cfg.segment_seconds):
+                    self.stop()
+                elif time.time() - grew > 40:
+                    self.error = "Rekaman macet, dimulai ulang"
+                    log.warning(self.error)
+                    p.kill()
+            if p.poll() is None:
+                self.stop()
+            p.wait()
+            self.running = False
+            if not stop.is_set() and self.wanted():
+                self.error = self.error or (tail[-1] if tail else "Perekam berhenti")
+                if not wrote and time.time() - began < 15 and any(w in " ".join(tail).lower() for w in ("audio", "aac", "sample")):
+                    self._audio_off_until = time.time() + 1800
+                pause = 2.0 if wrote else min(30, pause * 1.7)
+                stop.wait(pause)
+
+    # --- merapikan & merawat disk
+    def finish_segments(self, everything: bool = False):
+        """Segmen yang sudah selesai ditulis ulang agar bisa langsung digeser maju mundur, lalu dicatat."""
+        files = sorted(p for p in RECORDINGS.glob("*.mp4") if NAME.match(p.name))
+        known = {r["name"] for r in db.q("SELECT name FROM recordings")}
+        busy = files[-1:] if self.proc and self.proc.poll() is None and not everything else []
+        for p in files:
+            if p.name in known or p in busy:
+                continue
+            tmp = TMP / f"rapi-{p.name}"
+            try:
+                if p.stat().st_size < 2000:
+                    p.unlink()
+                    continue
+                r = run([find_tool("ffmpeg"), "-y", "-loglevel", "error", "-i", p, "-map", "0", "-c", "copy", "-movflags", "+faststart", tmp], timeout=240)
+                if r.returncode == 0 and tmp.stat().st_size > p.stat().st_size * 0.8:
+                    tmp.replace(p)
+                sec = duration(p)
+                db.x("INSERT OR REPLACE INTO recordings(name,start,seconds,bytes) VALUES(?,?,?,?)", p.name, started(p), sec, p.stat().st_size)
+            except Exception as e:
+                log.warning("Segmen %s belum bisa dirapikan: %s", p.name, e)
+            finally:
+                tmp.unlink(missing_ok=True)
+        have = {p.name for p in files}
+        for n in known - have:
+            db.x("DELETE FROM recordings WHERE name=?", n)
+
+    def clean_disk(self):
+        """Hapus hanya bila perlu: lewat batas hari yang kamu pilih, atau disk hampir penuh (yang sudah ada di Drive didahulukan)."""
+        if cfg.keep_days:
+            for r in db.q("SELECT name FROM recordings WHERE start<?", time.time() - cfg.keep_days * 86400):
+                self._delete(r["name"])
+        free = lambda: shutil.disk_usage(RECORDINGS).free / 1024 ** 3
+        if free() < cfg.min_free_gb:
+            for r in db.q("SELECT name FROM recordings ORDER BY drive DESC, start")[:-2]:
+                self._delete(r["name"])
+                if free() > cfg.min_free_gb + 1:
+                    break
+            else:
+                if time.time() - self._warned_disk > 86400:
+                    self._warned_disk = time.time()
+                    alerts.send(f"⚠️ Disk laptop hampir penuh ({free():.1f} GB) dan tidak ada lagi rekaman baru yang bisa dihapus. Hapus file lain di laptop.", level="waspada")
+        for e in db.q("SELECT id,photo,clip FROM events WHERE start<? AND starred=0 AND id NOT LIKE 'lama-%'", time.time() - cfg.keep_event_days * 86400):
+            remove_event(e)
+        for p in TMP.iterdir():
+            if p.is_file() and time.time() - p.stat().st_mtime > 6 * 3600:
+                p.unlink(missing_ok=True)
+
+    @staticmethod
+    def _delete(name: str):
+        try:
+            (RECORDINGS / name).unlink(missing_ok=True)
+            db.x("DELETE FROM recordings WHERE name=?", name)
+        except OSError:
+            pass  # sedang diputar: dicoba lagi nanti
+
+    def care(self, stop: threading.Event):
+        stop.wait(8)
+        while not stop.is_set():
+            try:
+                self.finish_segments()
+                self.clean_disk()
+            except Exception:
+                log.exception("Perawatan rekaman gagal")
+            stop.wait(30)
+
+    # --- klip
+    def clip(self, start: float, end: float, out: pathlib.Path) -> bool:
+        """Potong klip dari rekaman 24 jam, termasuk segmen yang masih ditulis."""
+        parts, files = [], sorted(p for p in RECORDINGS.glob("*.mp4") if NAME.match(p.name))
+        for i, p in enumerate(files):
+            s = started(p)
+            e = started(files[i + 1]) if i + 1 < len(files) else time.time()
+            if s < end and e > start and e - s < 7200:
+                parts.append((p, max(0.0, start - s), min(end, e) - max(start, s)))
+        ff = find_tool("ffmpeg")
+        if not parts or not ff:
+            return False
+        encode = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "26", "-pix_fmt", "yuv420p", "-vf", "scale='min(1280,iw)':-2", "-c:a", "aac", "-ac", "1", "-b:a", "64k"]
+        tmps: list[pathlib.Path] = []
+        try:
+            for n, (p, ss, t) in enumerate(parts):
+                if t < 0.4:
+                    continue
+                tmp = TMP / f"{out.stem}-{n}.ts"
+                r = run([ff, "-y", "-loglevel", "error", "-ss", f"{ss:.2f}", "-i", p, "-t", f"{t:.2f}", "-map", "0:v:0", "-map", "0:a:0?", *encode, "-f", "mpegts", tmp], timeout=180)
+                if r.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 2000:
+                    tmps.append(tmp)
+            if not tmps:
+                return False
+            out.parent.mkdir(parents=True, exist_ok=True)
+            part = out.with_suffix(".part.mp4")
+            r = run([ff, "-y", "-loglevel", "error", "-i", "concat:" + "|".join(str(x) for x in tmps), "-c", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", part], timeout=90)
+            if r.returncode:
+                r = run([ff, "-y", "-loglevel", "error", "-i", "concat:" + "|".join(str(x) for x in tmps), "-c", "copy", "-an", "-movflags", "+faststart", part], timeout=90)
+            if r.returncode == 0:
+                part.replace(out)
+                return True
+            part.unlink(missing_ok=True)
+            return False
+        finally:
+            for x in tmps:
+                x.unlink(missing_ok=True)
+
+
+def media_path(rel: str) -> pathlib.Path | None:
+    """Ubah nama media di database menjadi file, dan tolak apa pun di luar folder media."""
+    rel = (rel or "").replace("\\", "/")
+    base, name = (OLD_DATA, rel[5:]) if rel.startswith("lama/") else (MEDIA, rel)
+    if rel.startswith("lama/") and not re.fullmatch(r"(foto|klip)/[^/]+", name):
+        return None
+    p = (base / name).resolve()
+    return p if name and p.is_relative_to(base.resolve()) and p.is_file() else None
+
+
+def remove_event(e: dict):
+    for rel in (e.get("photo"), e.get("clip")):
+        p = media_path(rel)
+        if p and not str(rel).startswith("lama/"):
+            try:
+                p.unlink()
+            except OSError:
+                pass
+    db.x("DELETE FROM events WHERE id=?", e["id"])
+
+
+recorder = Recorder()

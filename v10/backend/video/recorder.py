@@ -3,6 +3,7 @@ Tidak pernah membuka koneksi RTSP langsung ke kamera fisik jika go2rtc aktif,
 sehingga kamera EZVIZ hanya melayani 1 sesi saja dan tidak putus-sambung."""
 from __future__ import annotations
 
+import functools
 import pathlib
 import shutil
 import socket
@@ -14,6 +15,19 @@ from ..settings import cfg, find_ffmpeg
 from .hub import hub
 
 
+STALL_SEC = 45.0  # ffmpeg hidup tetapi tidak menulis apa pun selama ini -> mulai ulang
+
+
+@functools.lru_cache(maxsize=4)
+def _supports_hybrid_mp4(ffmpeg_exe: str) -> bool:
+    """FFmpeg >= 7.1: segmen tetap bisa diputar walau laptop mati mendadak, lalu dirapikan saat segmen ditutup."""
+    try:
+        r = subprocess.run([ffmpeg_exe, "-hide_banner", "-h", "muxer=mp4"], capture_output=True, text=True, errors="ignore", timeout=10)
+        return "hybrid_fragmented" in r.stdout
+    except Exception:
+        return False
+
+
 class Recorder24h:
     def __init__(self, source_fn=None):
         self._source_fn = source_fn or (lambda: hub.local_rtsp_url() if hub.is_api_up(0.6) else cfg.RTSP_URL)
@@ -23,7 +37,9 @@ class Recorder24h:
         self.running = False
         self.last_error = ""
         self._audio_copy_fallback_until = 0.0
+        self._drop_audio_until = 0.0
         self.audio_denoised = False
+        self._last_stderr = ""
 
     def _out_dir(self) -> pathlib.Path:
         d = cfg.DATA_DIR / "rekaman"
@@ -35,9 +51,18 @@ class Recorder24h:
             out_dir = self._out_dir()
             du = shutil.disk_usage(str(out_dir))
             free_gb = du.free / (1024 ** 3)
-            if free_gb >= cfg.MIN_FREE_GB:
+            if free_gb >= cfg.MIN_FREE_GB and not cfg.RECORDING_RETENTION_ENABLED:
                 return
             files = sorted(out_dir.glob("*.mp4"), key=lambda p: p.stat().st_mtime)
+            if free_gb >= cfg.MIN_FREE_GB:
+                cutoff = time.time() - cfg.RETENTION_DAYS * 86400
+                for fp in files[:-2]:
+                    try:
+                        if fp.stat().st_mtime < cutoff:
+                            fp.unlink()
+                    except OSError:  # sedang diputar/diunggah: lewati, coba lagi nanti
+                        pass
+                return
             # Sisakan minimal 2 file terbaru
             for fp in files[:-2]:
                 try:
@@ -74,6 +99,10 @@ class Recorder24h:
         else:
             self.audio_denoised = False
             cmd.extend(["-c", "copy"])
+            # Audio kamera (G.711) tidak bisa disalin mentah ke MP4: ubah ke AAC, atau buang bila itu pun gagal.
+            cmd.extend(["-an"] if time.time() < self._drop_audio_until else ["-c:a", "aac", "-b:a", "64k", "-ac", "1"])
+        if _supports_hybrid_mp4(cmd[0]):
+            cmd.extend(["-segment_format_options", "movflags=+hybrid_fragmented"])
         cmd.extend([
             "-f", "segment",
             "-segment_time", str(cfg.SEGMENT_SECONDS),
@@ -92,13 +121,38 @@ class Recorder24h:
 
     def stop(self):
         self._stop.set()
-        if self._proc and self._proc.poll() is None:
-            self._proc.terminate()
-            try:
-                self._proc.wait(timeout=4)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
+        self._end_proc()
         self.running = False
+
+    def _end_proc(self):
+        """Tutup ffmpeg lewat 'q' agar segmen MP4 terakhir ditutup rapi (terminate di Windows = kill, file rusak)."""
+        proc = self._proc
+        if not proc or proc.poll() is not None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.write("q")
+                proc.stdin.flush()
+            proc.wait(timeout=5)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            proc.kill()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
+
+    def _drain_stderr(self, proc: subprocess.Popen):
+        # Wajib dibaca terus: bila pipa penuh, ffmpeg berhenti merekam tanpa mati.
+        for line in proc.stderr or ():
+            if line.strip():
+                self._last_stderr = line.strip()[:200]
+
+    def _written_bytes(self) -> tuple[str, int]:
+        newest = max(self._out_dir().glob("*.mp4"), key=lambda p: p.name, default=None)
+        try:
+            return (newest.name, newest.stat().st_size) if newest else ("", 0)
+        except OSError:
+            return "", 0
 
     def _loop(self):
         backoff = 3.0
@@ -130,21 +184,38 @@ class Recorder24h:
                         continue
             try:
                 cmd = self.build_cmd(src, ffmpeg_exe)
-                self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="ignore")
+                self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="ignore")
+                self._last_stderr = ""
+                threading.Thread(target=self._drain_stderr, args=(self._proc,), daemon=True, name="v10-recorder-log").start()
                 self.running = True
                 self.last_error = ""
-                t_start = time.time()
+                t_start = last_growth = time.time()
+                last_size = self._written_bytes()
+                wrote = stalled = False
                 while not self._stop.is_set():
                     if self._proc.poll() is not None:
                         break
                     self._enforce_min_free()
+                    cur = self._written_bytes()
+                    if cur != last_size:
+                        last_size, last_growth, wrote = cur, time.time(), True
+                    elif time.time() - last_growth > STALL_SEC:
+                        stalled = True
+                        self._end_proc()
+                        break
                     self._stop.wait(5.0)
                 self.running = False
                 ran = time.time() - t_start
-                if self.audio_denoised and ran < 8.0:
-                    # Kamera mungkin tanpa track audio / gagal filter -> fallback aman ke -c copy 10 menit
-                    self._audio_copy_fallback_until = time.time() + 600.0
-                    self.last_error = "Beralih sementara ke mode rekaman asli (-c copy)"
+                if stalled:
+                    self.last_error = "Rekaman macet (tidak ada data baru), perekam dimulai ulang"
+                elif not self._stop.is_set():
+                    self.last_error = self._last_stderr or "FFmpeg berhenti"
+                if not wrote and ran < 15.0 and not self._stop.is_set():
+                    # Langsung gagal: kemungkinan besar audionya. Turunkan bertahap: filter -> AAC polos -> tanpa audio.
+                    if self.audio_denoised:
+                        self._audio_copy_fallback_until = time.time() + 600.0
+                    else:
+                        self._drop_audio_until = time.time() + 600.0
                 backoff = 3.0 if ran > 30.0 else min(30.0, backoff * 1.8)
             except Exception as e:
                 self.running = False

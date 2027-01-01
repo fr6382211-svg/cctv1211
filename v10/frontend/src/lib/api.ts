@@ -35,6 +35,11 @@ export const IS_STANDALONE =
   typeof window !== 'undefined' &&
   (location.hostname === 'app.cctvsatpam.local' || !!window.AndroidBridge);
 
+/** Alamat server perlu diisi hanya bila halaman ini bukan disajikan oleh server CCTV-nya sendiri (APK, Vercel, mode dev). */
+export const NEEDS_SERVER_URL =
+  IS_STANDALONE ||
+  (typeof window !== 'undefined' && (location.hostname.endsWith('.vercel.app') || location.port === '5173'));
+
 export const DEFAULT_LAN_URL = 'http://192.168.1.11:8000';
 
 export function getLanUrl(): string {
@@ -68,13 +73,15 @@ export function saveDualUrls(lanUrl: string, remoteUrl: string) {
 }
 
 export function getApiBase(): string {
+  // Dibuka lewat Wi-Fi rumah atau link tunnel: server-nya adalah alamat yang sedang dibuka
+  if (!NEEDS_SERVER_URL) return '';
   try {
     const b = window.AndroidBridge?.getApiBase?.();
     if (b) return b.replace(/\/+$/, '');
   } catch {}
   const saved = localStorage.getItem('cctv_v10_api_base') || '';
   if (saved) return saved.replace(/\/+$/, '');
-  return IS_STANDALONE ? getLanUrl() : '';
+  return getLanUrl();
 }
 
 export function setActiveApiBase(url: string) {
@@ -91,6 +98,7 @@ export function setActiveApiBase(url: string) {
 }
 
 export function isUsingRemote(): boolean {
+  if (!NEEDS_SERVER_URL) return location.protocol === 'https:';
   const rem = getRemoteUrl();
   return Boolean(rem && getApiBase() === rem);
 }
@@ -156,24 +164,37 @@ async function _fetchWithTimeout(url: string, init: RequestInit, ms = 6000): Pro
   }
 }
 
+export interface ApiInit extends RequestInit {
+  /** Batas waktu tunggu. Bawaan: GET singkat, perintah (POST/DELETE) 60 detik. */
+  timeoutMs?: number;
+  /** Izinkan perintah diulang ke alamat lain saat waktu habis (hanya untuk perintah yang aman diulang, mis. login). */
+  retryOnTimeout?: boolean;
+}
+
 /** Smart Dual-Link Fetch: coba server aktif (LAN); jika gagal & ada Direct Remote (Tunnel/Tailscale), otomatis failover! */
-export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+export async function apiFetch(path: string, init: ApiInit = {}): Promise<Response> {
+  const { timeoutMs, retryOnTimeout, ...rest } = init;
   let base = getApiBase();
   const tok = getToken();
-  const headers = new Headers(init.headers || {});
+  const headers = new Headers(rest.headers || {});
   if (tok && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${tok}`);
   }
-  const opts: RequestInit = { ...init, headers, credentials: IS_STANDALONE ? 'omit' : 'include' };
+  const opts: RequestInit = { ...rest, headers, credentials: IS_STANDALONE ? 'omit' : 'include' };
+  const isRead = !rest.method || rest.method === 'GET';
 
   let res: Response;
   const hasAlt = Boolean(IS_STANDALONE && getRemoteUrl());
+  const readMs = hasAlt ? 3200 : IS_STANDALONE ? 4500 : 10000;
+  const ms = timeoutMs ?? (isRead ? readMs : 60000);
   try {
-    res = await _fetchWithTimeout(`${base}${path}`, opts, hasAlt ? 3200 : (IS_STANDALONE ? 4500 : 10000));
-  } catch (err) {
+    res = await _fetchWithTimeout(`${base}${path}`, opts, ms);
+  } catch (err: any) {
     const alt = base === getLanUrl() ? getRemoteUrl() : getLanUrl();
-    if (IS_STANDALONE && alt && alt !== base) {
-      res = await _fetchWithTimeout(`${alt}${path}`, opts, 8000);
+    // Perintah yang kehabisan waktu mungkin sudah dijalankan server: jangan dikirim dua kali (sirine, PTZ, suara).
+    const safeToRepeat = isRead || retryOnTimeout || err?.name !== 'AbortError';
+    if (IS_STANDALONE && alt && alt !== base && safeToRepeat) {
+      res = await _fetchWithTimeout(`${alt}${path}`, opts, isRead ? 8000 : Math.max(ms, 15000));
       setActiveApiBase(alt);
       base = alt;
     } else {
@@ -181,13 +202,31 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
     }
   }
 
-  if (res.status === 401 && getRefreshToken()) {
-    const rr = await _fetchWithTimeout(`${base}/api/auth/refresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refresh_token: getRefreshToken() }),
-    }, 6000);
-    if (rr.ok) {
+  if (res.status === 401 && path !== '/api/auth/login') {
+    const fresh = getRefreshToken() ? await refreshAccessToken(base) : '';
+    if (fresh) {
+      headers.set('Authorization', `Bearer ${fresh}`);
+      res = await _fetchWithTimeout(`${base}${path}`, { ...opts, headers }, Math.max(ms, 8000));
+    }
+    if (res.status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('cctv-session-expired'));
+    }
+  }
+  return res;
+}
+
+let refreshing: Promise<string> | null = null;
+
+/** Satu permintaan refresh untuk semua panggilan paralel: refresh token Supabase hanya berlaku sekali pakai. */
+function refreshAccessToken(base: string): Promise<string> {
+  refreshing ??= (async () => {
+    try {
+      const rr = await _fetchWithTimeout(`${base}/api/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: getRefreshToken() }),
+      }, 15000);
+      if (!rr.ok) return '';
       const d = await rr.json();
       saveSession({
         access_token: d.access_token,
@@ -195,9 +234,12 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
         email: d.email || localStorage.getItem('cctv_v10_email') || '',
         role: d.role === 'admin' ? 'admin' : 'viewer',
       });
-      headers.set('Authorization', `Bearer ${d.access_token}`);
-      res = await _fetchWithTimeout(`${base}${path}`, { ...opts, headers }, 8000);
+      return d.access_token as string;
+    } catch {
+      return '';
+    } finally {
+      refreshing = null;
     }
-  }
-  return res;
+  })();
+  return refreshing;
 }

@@ -84,6 +84,14 @@ class TunnelService:
             self._proc.terminate()
         self.running = False
 
+    def _forget_url(self):
+        """Link trycloudflare berubah setiap kali tunnel menyala; link lama jangan ditawarkan lagi."""
+        self.public_url = ""
+        try:
+            (cfg.DATA_DIR / "v10_tunnel_url.txt").unlink(missing_ok=True)
+        except OSError:
+            pass
+
     def _loop(self):
         while not self._stop.is_set():
             if not cfg.ENABLE_TUNNEL:
@@ -100,6 +108,7 @@ class TunnelService:
             else:
                 cmd = [exe, "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{cfg.V10_PORT}"]
             try:
+                self._forget_url()
                 self._proc = subprocess.Popen(
                     cmd,
                     stdout=subprocess.PIPE,
@@ -136,6 +145,7 @@ class TunnelService:
             except Exception as e:
                 self.last_error = str(e)
             self.running = False
+            self._forget_url()
             self._stop.wait(8.0)
 
 

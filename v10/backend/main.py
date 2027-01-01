@@ -17,7 +17,7 @@ from . import db
 from .ai.worker import ai_worker
 from .api.app import app
 from .services import ezviz_cloud as ezviz_svc
-from .services import notifier, perf_guard, ptz, siren, storage, sweep180, tg_bot, timelapse, tunnel, updater
+from .services import deps, notifier, perf_guard, ptz, siren, storage, sweep180, tg_bot, timelapse, tunnel, updater
 from .settings import IS_VERCEL, apply_optimal_v19_defaults, cfg
 from .video.detector import detector
 from .video.hub import hub
@@ -50,6 +50,7 @@ def boot_services():
     perf_guard.perf_guard.start()
     sweep180.sweep180.start()
     updater.updater.start()
+    deps.start()
     # Pre-build WAV sirine 8kHz di background agar pemicu sirine pertama langsung instan (<50ms)
     if not IS_VERCEL:
         threading.Thread(target=siren.ensure_loud_wav, daemon=True, name="v19-siren-prewarm").start()
@@ -64,4 +65,11 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+
+    if "--lama" in sys.argv or os.getenv("SATPAM_SISTEM") == "lama":
+        main()
+    else:
+        # Sistem baru (v10/satpam). Bila tidak bisa menyala, pengawasnya sendiri yang menjalankan sistem lama ini.
+        from v10.satpam.supervisor import main as run_new
+        run_new()

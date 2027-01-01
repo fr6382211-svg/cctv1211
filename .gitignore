@@ -13,7 +13,7 @@ cloudflared.exe
 *.pt
 
 # Data rekaman, foto, klip, log, & database lokal
-data/
+/data/
 *.db
 *.db-shm
 *.db-wal

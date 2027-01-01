@@ -4,15 +4,17 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import json
 import secrets
+import os
 import threading
 import time
 import urllib.error
 import urllib.request
-from ..settings import cfg
+from ..settings import IS_VERCEL, atomic_write, cfg
 
 _cache_lock = threading.Lock()
 _token_cache: dict[str, tuple[float, dict]] = {}
@@ -28,23 +30,56 @@ def role_for_email(email: str) -> str:
     return "viewer"
 
 
+_secret_lock = threading.Lock()
+_secret_cache: dict[str, bytes] = {}
+
+# Nilai bawaan .env.example; jangan pernah diterima dari internet.
+PLACEHOLDER_WEB_PASS = "ganti-password-web-ini"
+
+
+def _server_secret() -> bytes:
+    """Kunci acak per server untuk menandatangani token (tidak pernah memakai nilai tetap di kode)."""
+    if IS_VERCEL:
+        seed = cfg.SUPABASE_SECRET_KEY or cfg.WEB_PASS or cfg.TELEGRAM_TOKEN
+        if seed:
+            return hashlib.sha256(b"cctv-v10-token|" + seed.encode("utf-8")).digest()
+    path = cfg.DATA_DIR / "auth_secret.key"
+    with _secret_lock:
+        cached = _secret_cache.get(str(path))
+        if cached:
+            return cached
+        key = b""
+        try:
+            key = binascii.unhexlify(path.read_bytes().strip())
+        except (OSError, binascii.Error):
+            pass
+        if len(key) < 32:
+            key = secrets.token_bytes(32)
+            try:
+                atomic_write(path, binascii.hexlify(key))
+                os.chmod(path, 0o600)
+            except OSError:
+                pass  # tetap aman: kunci acak hanya berlaku selama proses ini hidup
+        _secret_cache[str(path)] = key
+        return key
+
+
+def _sign(purpose: str, raw: str) -> str:
+    # WEB_PASS ikut dicampur agar mengganti password langsung membatalkan token lama.
+    msg = f"{purpose}|{hashlib.sha256(cfg.WEB_PASS.encode('utf-8')).hexdigest()}|{raw}"
+    return hmac.new(_server_secret(), msg.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 def _local_token(email: str) -> str:
-    day = int(time.time() // 86400)
-    raw = f"{email}|{day}"
-    sig = hmac.new((cfg.WEB_PASS or "v10-dev").encode(), raw.encode(), hashlib.sha256).hexdigest()[:32]
-    return base64.urlsafe_b64encode(f"{raw}|{sig}".encode()).decode()
+    raw = f"{email}|{int(time.time() // 86400)}"
+    return base64.urlsafe_b64encode(f"{raw}|{_sign('local', raw)}".encode()).decode()
 
 
 def _verify_local_token(tok: str) -> dict | None:
     try:
-        dec = base64.urlsafe_b64decode(tok.encode()).decode()
-        email, day_s, sig = dec.split("|", 2)
-        day = int(day_s)
-        now_day = int(time.time() // 86400)
-        if abs(now_day - day) > 2:
-            return None
-        expected = hmac.new((cfg.WEB_PASS or "v10-dev").encode(), f"{email}|{day}".encode(), hashlib.sha256).hexdigest()[:32]
-        if hmac.compare_digest(sig, expected):
+        email, day_s, sig = base64.urlsafe_b64decode(tok.encode()).decode().rsplit("|", 2)
+        age = int(time.time() // 86400) - int(day_s)
+        if 0 <= age <= 2 and hmac.compare_digest(sig, _sign("local", f"{email}|{day_s}")):
             return {"email": email, "role": "admin"}
     except Exception:
         pass
@@ -53,28 +88,51 @@ def _verify_local_token(tok: str) -> dict | None:
 
 def create_tg_webapp_token(ttl_sec: int = 86400) -> str:
     """Buat token bertanda tangan HMAC (berlaku 24 jam) untuk Telegram Mini App Live Video tanpa login ulang."""
-    secret = (cfg.TELEGRAM_TOKEN or cfg.WEB_PASS or "v16-tg-live").encode("utf-8")
-    exp = int(time.time()) + max(300, int(ttl_sec))
-    raw = f"tg|{exp}"
-    sig = hmac.new(secret, raw.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
-    return base64.urlsafe_b64encode(f"{raw}|{sig}".encode("utf-8")).decode("ascii")
+    raw = f"tg|{int(time.time()) + max(300, int(ttl_sec))}"
+    return base64.urlsafe_b64encode(f"{raw}|{_sign('tg', raw)}".encode("utf-8")).decode("ascii")
 
 
 def verify_tg_webapp_token(tok: str) -> dict | None:
     try:
-        dec = base64.urlsafe_b64decode(tok.encode("ascii")).decode("utf-8")
-        prefix, exp_s, sig = dec.split("|", 2)
-        if prefix != "tg":
+        prefix, exp_s, sig = base64.urlsafe_b64decode(tok.encode("ascii")).decode("utf-8").split("|", 2)
+        if prefix != "tg" or int(exp_s) < int(time.time()):
             return None
-        if int(exp_s) < int(time.time()):
-            return None
-        secret = (cfg.TELEGRAM_TOKEN or cfg.WEB_PASS or "v16-tg-live").encode("utf-8")
-        expected = hmac.new(secret, f"tg|{exp_s}".encode("utf-8"), hashlib.sha256).hexdigest()[:32]
-        if hmac.compare_digest(sig, expected):
-            return {"email": cfg.ADMIN_EMAIL or "admin@local", "role": "admin", "via": "telegram_webapp"}
+        if hmac.compare_digest(sig, _sign("tg", f"tg|{exp_s}")):
+            return {"email": cfg.ADMIN_EMAIL.split(",")[0].strip() or "admin@local", "role": "admin", "via": "telegram_webapp"}
     except Exception:
         pass
     return None
+
+
+# --- Pembatas percobaan login (per alamat IP) ---
+LOGIN_MAX_FAILS = 8
+LOGIN_WINDOW_SEC = 600.0
+_fail_lock = threading.Lock()
+_login_fails: dict[str, list[float]] = {}
+
+
+def login_retry_after(ip: str) -> int:
+    """Sisa detik sebelum IP ini boleh mencoba login lagi (0 = boleh)."""
+    now = time.time()
+    with _fail_lock:
+        fails = [t for t in _login_fails.get(ip, []) if now - t < LOGIN_WINDOW_SEC]
+        if fails:
+            _login_fails[ip] = fails
+        else:
+            _login_fails.pop(ip, None)
+        if len(fails) < LOGIN_MAX_FAILS:
+            return 0
+        return max(1, int(LOGIN_WINDOW_SEC - (now - fails[0])))
+
+
+def record_login_result(ip: str, ok: bool):
+    with _fail_lock:
+        if ok:
+            _login_fails.pop(ip, None)
+            return
+        if len(_login_fails) >= 2048 and ip not in _login_fails:
+            _login_fails.pop(next(iter(_login_fails)), None)
+        _login_fails.setdefault(ip, []).append(time.time())
 
 
 def sign_in(email: str, password: str) -> dict:
@@ -102,8 +160,14 @@ def sign_in(email: str, password: str) -> dict:
                 "email": em,
                 "role": role_for_email(em),
             }
-        except urllib.error.HTTPError:
+        except urllib.error.HTTPError as e:
+            if e.code == 429 or e.code >= 500:
+                raise ConnectionError(f"Server login Supabase sedang sibuk (HTTP {e.code}). Coba lagi sebentar.")
             raise PermissionError("Email atau password salah.")
+        except OSError:
+            # Internet rumah putus: akun lokal (WEB_USER/WEB_PASS) tetap bisa dipakai lewat Wi-Fi.
+            if not (cfg.WEB_PASS and em == cfg.WEB_USER.lower()):
+                raise ConnectionError("Tidak bisa menghubungi server login. Periksa internet, atau masuk dengan akun lokal.")
     ok = (
         secrets.compare_digest(em.encode(), cfg.WEB_USER.lower().encode())
         and cfg.WEB_PASS
@@ -147,8 +211,8 @@ def verify_token(token: str) -> dict | None:
     now = time.time()
     with _cache_lock:
         cached = _token_cache.get(token)
-        if cached and cached[0] > now:
-            return dict(cached[1])
+    if cached and cached[0] > now:
+        return dict(cached[1])
     if not (cfg.SUPABASE_URL and cfg.SUPABASE_PUBLISHABLE_KEY):
         return None
     req = urllib.request.Request(
@@ -163,15 +227,28 @@ def verify_token(token: str) -> dict | None:
             info = {"email": em, "role": role_for_email(em)}
             with _cache_lock:
                 if len(_token_cache) >= 256:
-                    for k in [k for k, v in _token_cache.items() if v[0] <= now]:
+                    for k in [k for k, v in _token_cache.items() if v[0] <= now - 3600]:
                         _token_cache.pop(k, None)
                     if len(_token_cache) >= 256:
                         _token_cache.pop(next(iter(_token_cache)), None)
                 _token_cache[token] = (now + 300.0, info)
             return info
+    except urllib.error.HTTPError:
+        with _cache_lock:
+            _token_cache.pop(token, None)
     except Exception:
-        pass
+        # Supabase tak terjangkau (internet putus): token yang sudah pernah sah tetap diterima sampai masa berlakunya habis.
+        if cached and _jwt_exp(token) > now:
+            return dict(cached[1])
     return None
+
+
+def _jwt_exp(token: str) -> float:
+    try:
+        seg = token.split(".")[1]
+        return float(json.loads(base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4))).get("exp") or 0)
+    except Exception:
+        return 0.0
 
 
 def list_roles() -> dict:
@@ -186,7 +263,7 @@ def create_viewer_account(email: str, password: str) -> tuple[bool, str]:
     em = (email or "").strip().lower()
     if "@" not in em or len(password or "") < 6:
         return False, "Gunakan email valid & password minimal 6 karakter."
-    if em == cfg.ADMIN_EMAIL:
+    if role_for_email(em) == "admin":
         return False, "Email ini sudah menjadi Admin."
     if cfg.SUPABASE_URL and cfg.SUPABASE_SECRET_KEY:
         try:

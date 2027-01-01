@@ -48,7 +48,9 @@ class DetectorEngine:
         self.night_active = False
         self.online = False
         self.last_error = ""
-        self._pre_frames: collections.deque = collections.deque(maxlen=60)
+        # (waktu, JPEG) ~10 fps selama ~10 detik; JPEG agar RAM tetap belasan MB, bukan ratusan MB
+        self._pre_frames: collections.deque = collections.deque(maxlen=100)
+        self._clip_slots = threading.BoundedSemaphore(2)
         self.latest_person_profile: dict = {}
         self.latest_person_profile_ts: float = 0.0
         self.latest_detections: list[dict] = []
@@ -57,7 +59,11 @@ class DetectorEngine:
         self.last_motion_pct: float = 0.0
         self._motion_bg = None
         self._model = None
+        self._model_thread: threading.Thread | None = None
+        self._model_retry_at = 0.0
+        self._predict_lock = threading.Lock()
         self._last_frame = None
+        self._static_objs: list[dict] = []
 
     def detect_pixel_motion(self, frame) -> tuple[bool, float, list[tuple[int, int, int, int]]]:
         """Sensor gerakan pixel real-time (<2ms CPU) untuk menangkap SEMUA pergerakan (terlihat jelas maupun samar) di detik itu juga."""
@@ -100,6 +106,64 @@ class DetectorEngine:
             return True, pct, boxes
         except Exception:
             return False, 0.0, []
+
+    def _ensure_model(self):
+        """Muat YOLO di background & coba lagi tiap menit (mis. internet mati saat pertama kali mengunduh model)."""
+        if self._model is not None or time.time() < self._model_retry_at:
+            return
+        if self._model_thread and self._model_thread.is_alive():
+            return
+        self._model_retry_at = time.time() + 60.0
+
+        def _load():
+            try:
+                from ultralytics import YOLO
+                self._model = YOLO("yolov8n.pt")
+                self.last_error = ""
+            except Exception as e:
+                self.last_error = f"Model deteksi orang belum siap, dicoba lagi otomatis: {str(e)[:160]}"
+        self._model_thread = threading.Thread(target=_load, daemon=True, name="v10-yolo-load")
+        self._model_thread.start()
+
+    def _predict(self, frame) -> list:
+        if self._model is None:
+            return []
+        with self._predict_lock:  # dipakai bersama oleh loop deteksi dan /analisa
+            return self._model.predict(frame, imgsz=cfg.YOLO_IMGSZ, conf=cfg.CONF, verbose=False)
+
+    def _note_person_seen(self, now_ts: float):
+        """Hitung lama orang berada di depan kamera; jeda > 6 detik dianggap kedatangan baru."""
+        if (now_ts - self.last_person_ts) > 6.0 or self._person_streak_start <= 0.0:
+            self._person_streak_start = now_ts
+        self.last_person_ts = now_ts
+
+    def _track_static(self, label: str, box: tuple[int, int, int, int], now_ts: float) -> tuple[dict, bool]:
+        """Kenali objek yang diam di tempat (mobil parkir) agar tidak dicatat sebagai kejadian baru tiap beberapa detik."""
+        self._static_objs = [o for o in self._static_objs if now_ts - o["seen"] < 600.0]
+        x1, y1, x2, y2 = box
+        for o in self._static_objs:
+            ax1, ay1, ax2, ay2 = o["box"]
+            inter = max(0, min(x2, ax2) - max(x1, ax1)) * max(0, min(y2, ay2) - max(y1, ay1))
+            union = (x2 - x1) * (y2 - y1) + (ax2 - ax1) * (ay2 - ay1) - inter
+            if o["label"] == label and union > 0 and inter / union >= 0.6:
+                o["seen"], o["box"] = now_ts, box
+                return o, True
+        o = {"label": label, "box": box, "seen": now_ts, "uid": "", "plate": "", "ocr_tries": 0, "ocr_ts": 0.0}
+        self._static_objs.append(o)
+        return o, False
+
+    def _retry_plate(self, obj: dict, crop, now_ts: float):
+        """Plat sering belum terbaca saat kendaraan masih bergerak: coba lagi beberapa kali setelah berhenti."""
+        if not cfg.PLATE_OCR_ENABLED or obj["plate"] or obj["ocr_tries"] >= 5 or now_ts - obj["ocr_ts"] < 10.0:
+            return
+        obj["ocr_tries"] += 1
+        obj["ocr_ts"] = now_ts
+        plate = plate_ocr.extract_plate_from_image(crop)
+        if plate:
+            obj["plate"] = plate
+            db.upsert_plate(plate, vehicle_type=obj["label"])
+            if obj["uid"]:
+                db.set_event_plate(obj["uid"], plate)
 
     def is_stream_online(self) -> bool:
         return self.online and (time.time() - self.last_frame_ts) < 15.0
@@ -155,39 +219,62 @@ class DetectorEngine:
         x1, y1, x2, y2 = roi
         return (x1 <= cx_norm <= x2) and (y1 <= cy_norm <= y2)
 
-    def _save_clip_async(self, uid: str, frames: list):
-        if not frames:
-            return
+    def _save_clip_async(self, uid: str, post_sec: float = 4.0):
         def _run():
-            try:
-                import cv2
-                klip_dir = cfg.DATA_DIR / "klip"
-                klip_dir.mkdir(parents=True, exist_ok=True)
-                raw_p = klip_dir / f"{uid}_raw.mp4"
-                out_p = klip_dir / f"{uid}.mp4"
-                h, w = frames[0].shape[:2]
-                vw = cv2.VideoWriter(str(raw_p), cv2.VideoWriter_fourcc(*"mp4v"), 12.0, (w, h))
-                if vw.isOpened():
-                    for fr in frames:
-                        if fr.shape[1] == w and fr.shape[0] == h:
-                            vw.write(fr)
-                    vw.release()
-                else:
-                    vw.release()
-                    return
-                ff = find_ffmpeg()
-                if ff:
-                    subprocess.run(
-                        [ff, "-y", "-loglevel", "error", "-i", str(raw_p), "-c:v", "libx264", "-preset", "ultrafast", "-movflags", "+faststart", str(out_p)],
-                        timeout=30, capture_output=True,
-                    )
-                    if out_p.is_file() and out_p.stat().st_size > 0:
-                        raw_p.unlink(missing_ok=True)
-                        return
-                raw_p.rename(out_p)
-            except Exception:
-                pass
+            self._stop.wait(post_sec)  # ikut rekam beberapa detik sesudah kejadian
+            frames = []
+            for _ in range(5):
+                try:
+                    frames = list(self._pre_frames)
+                    break
+                except RuntimeError:  # deque sedang ditulis thread detektor
+                    continue
+            if len(frames) < 2:
+                return
+            with self._clip_slots:
+                self._write_clip(uid, frames)
         threading.Thread(target=_run, daemon=True, name=f"v10-clip-{uid[:8]}").start()
+
+    def _write_clip(self, uid: str, frames: list[tuple[float, bytes]]):
+        klip_dir = cfg.DATA_DIR / "klip"
+        raw_p, out_p = klip_dir / f"{uid}_raw.mp4", klip_dir / f"{uid}.mp4"
+        try:
+            import cv2
+            import numpy as np
+            klip_dir.mkdir(parents=True, exist_ok=True)
+            span = frames[-1][0] - frames[0][0]
+            fps = max(1.0, min(30.0, (len(frames) - 1) / span)) if span > 0 else 10.0
+            vw = None
+            size = (0, 0)
+            for _, enc in frames:
+                fr = cv2.imdecode(np.frombuffer(enc, np.uint8), cv2.IMREAD_COLOR)
+                if fr is None:
+                    continue
+                if vw is None:
+                    size = (fr.shape[1], fr.shape[0])
+                    vw = cv2.VideoWriter(str(raw_p), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
+                    if not vw.isOpened():
+                        return
+                if (fr.shape[1], fr.shape[0]) == size:
+                    vw.write(fr)
+            if vw is None:
+                return
+            vw.release()
+            ff = find_ffmpeg()
+            if ff:
+                tmp_p = klip_dir / f"{uid}_enc_raw.mp4"
+                r = subprocess.run(
+                    [ff, "-y", "-loglevel", "error", "-i", str(raw_p), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(tmp_p)],
+                    timeout=60, capture_output=True,
+                )
+                if r.returncode == 0 and tmp_p.is_file() and tmp_p.stat().st_size > 0:
+                    tmp_p.replace(out_p)
+                    raw_p.unlink(missing_ok=True)
+                    return
+                tmp_p.unlink(missing_ok=True)
+            raw_p.replace(out_p)
+        except Exception as e:
+            self.last_error = f"Gagal menyimpan klip: {str(e)[:120]}"
 
     def handle_detection(
         self,
@@ -212,9 +299,7 @@ class DetectorEngine:
         threat_score = 0
 
         if category == "person":
-            if (now_ts - self.last_person_ts) > 6.0 or self._person_streak_start <= 0.0:
-                self._person_streak_start = now_ts
-            self.last_person_ts = now_ts
+            self._note_person_seen(now_ts)
             in_danger = bool(box_center_norm and self.point_in_danger_zone(box_center_norm[0], box_center_norm[1]))
             loiter_hit = (now_ts - self._person_streak_start) >= cfg.LOITER_SECONDS
             if cfg.INSTANT_ALARM:
@@ -276,9 +361,8 @@ class DetectorEngine:
 
         clip_rel = ""
         if save_clip and len(self._pre_frames) >= 4:
-            clip_frames = list(self._pre_frames)
             clip_rel = f"klip/{uid}.mp4"
-            self._save_clip_async(uid, clip_frames)
+            self._save_clip_async(uid)
 
         ev = db.insert_event(
             uid=uid,
@@ -357,7 +441,7 @@ class DetectorEngine:
                 if self.latest_person_profile:
                     return {"ok": True, "found": True, "cached": True, "profile": dict(self.latest_person_profile), "summary": ""}, jpg
                 return {"ok": True, "found": False, "message": "Model YOLO sedang memuat, belum ada orang terdeteksi."}, jpg
-            results = self._model.predict(frame, imgsz=cfg.YOLO_IMGSZ, conf=cfg.CONF, verbose=False)
+            results = self._predict(frame)
             person_boxes = []
             companion_items: list[str] = []
             det_objs: list[dict] = []
@@ -469,17 +553,16 @@ class DetectorEngine:
             import socket
             import urllib.parse
             import cv2
+            from ..services import ptz as ptz_svc
             try:
                 cv2.setLogLevel(0)
             except Exception:
                 pass
-            from ultralytics import YOLO
         except Exception as e:
             self.last_error = f"Dependensi detektor lokal belum terpasang: {e}"
             return
 
-        model = YOLO("yolov8n.pt")
-        self._model = model
+        last_pre = 0.0
         os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;5000000|rw_timeout;8000000"
         last_det = 0.0
         last_event_ts = 0.0
@@ -487,6 +570,7 @@ class DetectorEngine:
         retry_delay = 1.2
 
         while not self._stop.is_set():
+            self._ensure_model()
             src = self._source_fn()
             if not src:
                 self.online = False
@@ -523,7 +607,8 @@ class DetectorEngine:
 
             retry_delay = 1.2
             self.online = True
-            self.last_error = ""
+            if self._model is not None:
+                self.last_error = ""
             try:
                 db.record_camera_health("online", camera_ip=u.hostname or "", fps=self.fps, message="Stream RTSP tersambung stabil")
             except Exception:
@@ -545,7 +630,12 @@ class DetectorEngine:
                 now = time.time()
                 self.last_frame_ts = now
                 self._last_frame = frame
-                self._pre_frames.append(frame)
+                if now - last_pre >= 0.095:
+                    last_pre = now
+                    ok_pre, enc_pre = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                    if ok_pre:
+                        self._pre_frames.append((now, enc_pre.tobytes()))
+                self._ensure_model()
                 jpg_interval = 0.06 if self.mjpeg_clients > 0 else 0.50
                 if now - self.latest_jpg_ts >= jpg_interval:
                     try:
@@ -575,7 +665,12 @@ class DetectorEngine:
                 prev_t = now
 
                 if cfg.PRIVACY_MODE:
+                    self._pre_frames.clear()  # jangan sampai klip berikutnya memuat gambar saat privasi aktif
                     continue
+                if ptz_svc.is_moving():
+                    # Kamera sendiri yang berputar: seluruh gambar berubah, bukan gerakan di halaman
+                    self._motion_bg = None
+                    self._static_objs.clear()
                 has_motion, motion_pct, motion_boxes = self.detect_pixel_motion(frame)
                 if has_motion:
                     self.last_motion_ts = now
@@ -587,7 +682,7 @@ class DetectorEngine:
                 event_gap = float(cfg.MOTION_COOLDOWN_SEC if has_motion else 8.0)
                 try:
                     fh, fw = frame.shape[:2]
-                    results = model.predict(frame, imgsz=cfg.YOLO_IMGSZ, conf=cfg.CONF, verbose=False)
+                    results = self._predict(frame)
                     person_boxes = []
                     other_hits = []
                     companion_items: list[str] = []
@@ -613,6 +708,7 @@ class DetectorEngine:
                         hud_boxes.append({"box": (ox1, oy1, ox2, oy2), "label": lbl_o, "category": cat_o, "title": lbl_o})
 
                     if person_boxes:
+                        self._note_person_seen(now)
                         person_boxes.sort(key=lambda b: b[4], reverse=True)
                         px1, py1, px2, py2, _ = person_boxes[0]
                         cx_n = ((px1 + px2) / 2.0) / max(1, fw)
@@ -628,6 +724,7 @@ class DetectorEngine:
                             person_count=len(person_boxes),
                             is_night=self._is_night_hours() or self.is_night_vision_active(),
                             in_danger_zone=self.point_in_danger_zone(cx_n, cy_n),
+                            loiter_triggered=(now - self._person_streak_start) >= cfg.LOITER_SECONDS,
                             instant_alarm=cfg.INSTANT_ALARM,
                         )
                         live_p["ts"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -677,9 +774,17 @@ class DetectorEngine:
                                 })
                         self.latest_detections = hud_boxes
                         self.latest_detections_ts = now
-                        if other_hits and (now - last_event_ts >= event_gap):
+                        fresh = None
+                        for hit in other_hits:
+                            obj, is_static = self._track_static(hit[0], hit[2:], now)
+                            if is_static and obj["uid"]:
+                                if hit[1] == "vehicle":
+                                    self._retry_plate(obj, frame[hit[3]:hit[5], hit[2]:hit[4]], now)
+                            elif fresh is None:
+                                fresh = (hit, obj)
+                        if fresh and (now - last_event_ts >= event_gap):
                             last_event_ts = now
-                            lbl, cat, x1, y1, x2, y2 = other_hits[0]
+                            (lbl, cat, x1, y1, x2, y2), obj = fresh
                             ann_ev = hud_overlay.draw_detection_hud(
                                 self._enhance_night_frame(frame), hud_boxes,
                                 fps=self.fps, danger_roi_str=cfg.DANGER_ROI,
@@ -690,10 +795,11 @@ class DetectorEngine:
                             cx_n = ((x1 + x2) / 2.0) / max(1, fw)
                             cy_n = ((y1 + y2) / 2.0) / max(1, fh)
                             crop = frame[y1:y2, x1:x2] if cat == "vehicle" else None
-                            self.handle_detection(
+                            ev_o = self.handle_detection(
                                 lbl, cat, enc.tobytes() if ok_jpg else None,
                                 crop_img=crop, box_center_norm=(cx_n, cy_n),
                             )
+                            obj["uid"], obj["plate"] = ev_o.get("uid") or "-", ev_o.get("plate_number") or ""
                         elif has_motion and motion_boxes and (now - last_event_ts >= event_gap):
                             last_event_ts = now
                             mx1, my1, mx2, my2 = motion_boxes[0]

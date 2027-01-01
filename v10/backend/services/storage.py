@@ -9,16 +9,20 @@ import hashlib
 import hmac
 import json
 import pathlib
+import re
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from .. import db
 from ..settings import IS_VERCEL, atomic_write, cfg
 
 _oauth = {"token": "", "exp": 0.0}
 _folder_cache: dict[tuple[str, str], str] = {}
+_sync_lock = threading.Lock()
+_manifest_lock = threading.Lock()
 _sync_stats = {"last_sync": "", "uploaded": 0, "deleted_local": 0, "freed_mb": 0.0, "last_error": "", "running": False}
 
 
@@ -55,7 +59,7 @@ def _get_token() -> tuple[str, str]:
 
 
 def _ensure_folder(tok: str, name: str, parent_id: str = "") -> str:
-    clean = (name or "").strip().replace("'", "")
+    clean = (name or "").strip().replace("'", "").replace("\\", "")
     if not clean:
         return parent_id
     key = (parent_id, clean)
@@ -87,14 +91,16 @@ def _ensure_folder(tok: str, name: str, parent_id: str = "") -> str:
         if fid:
             _folder_cache[key] = fid
             return fid
-    except Exception:
-        pass
-    return parent_id
+    except Exception as e:
+        _sync_stats["last_error"] = f"Folder Drive '{clean}': {str(e)[:140]}"
+    return ""
 
 
 def _target_folder(tok: str, subfolder: str) -> str:
+    """ID folder tujuan, atau "" bila gagal. Jangan pernah mengembalikan folder lain sebagai pengganti:
+    hasilnya dipakai juga untuk menghapus file saat pembersihan kuota."""
     root = cfg.GDRIVE_FOLDER_ID or _ensure_folder(tok, cfg.GDRIVE_FOLDER_NAME or "CCTV-Satpam", "")
-    return _ensure_folder(tok, subfolder, root) if subfolder else root
+    return _ensure_folder(tok, subfolder, root) if (subfolder and root) else root
 
 
 def get_quota() -> dict:
@@ -131,6 +137,8 @@ def list_drive_files(subfolder: str = "rekaman", limit: int = 50) -> dict:
     if not tok:
         return {"ok": False, "files": [], "error": err}
     fid = _target_folder(tok, subfolder)
+    if not fid:
+        return {"ok": False, "files": [], "error": _sync_stats["last_error"] or "Folder Google Drive tidak bisa dibuka."}
     q = urllib.parse.quote(f"'{fid}' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'")
     fields = urllib.parse.quote("files(id,name,mimeType,size,createdTime,webViewLink)")
     try:
@@ -177,9 +185,11 @@ def upload_file_to_drive(local_path: pathlib.Path, subfolder: str, content_type:
     if total <= 0:
         return False, "File kosong"
     parent_id = _target_folder(tok, subfolder)
-    meta = {"name": local_path.name, "parents": [parent_id]} if parent_id else {"name": local_path.name}
+    if not parent_id:
+        return False, _sync_stats["last_error"] or "Folder Google Drive tidak bisa dibuka."
+    meta = {"name": local_path.name, "parents": [parent_id]}
     init_req = urllib.request.Request(
-        "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,webViewLink",
+        "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,size",
         data=json.dumps(meta).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {tok}",
@@ -195,80 +205,175 @@ def upload_file_to_drive(local_path: pathlib.Path, subfolder: str, content_type:
         if not up_url:
             return False, "No resumable URL"
         chunk_sz = 4 * 1024 * 1024
-        off = 0
+        off = stalled = 0
         with local_path.open("rb") as fh:
             while off < total:
-                chunk = fh.read(chunk_sz)
+                fh.seek(off)
+                chunk = fh.read(min(chunk_sz, total - off))
                 if not chunk:
-                    break
-                end = off + len(chunk) - 1
+                    return False, "File berubah saat diunggah"
                 put = urllib.request.Request(
                     up_url, data=chunk, method="PUT",
-                    headers={"Content-Type": content_type, "Content-Length": str(len(chunk)), "Content-Range": f"bytes {off}-{end}/{total}"},
+                    headers={"Content-Type": content_type, "Content-Length": str(len(chunk)), "Content-Range": f"bytes {off}-{off + len(chunk) - 1}/{total}"},
                 )
                 try:
                     with urllib.request.urlopen(put, timeout=90.0) as resp:
-                        if resp.status in (200, 201):
-                            return True, local_path.name
+                        if resp.status not in (200, 201):
+                            return False, f"HTTP {resp.status}"
+                        # Hanya dianggap aman bila Drive mengonfirmasi file utuh (file lokal dihapus setelah ini).
+                        info = json.loads(resp.read().decode("utf-8", "ignore") or "{}")
+                        if not info.get("id") or int(info.get("size") or total) != total:
+                            return False, "Ukuran file di Drive tidak cocok"
+                        return True, local_path.name
                 except urllib.error.HTTPError as e:
-                    if e.code == 308:
-                        off = end + 1
-                        continue
-                    return False, f"HTTP {e.code}"
-                off = end + 1
-        return True, local_path.name
+                    if e.code != 308:
+                        return False, f"HTTP {e.code}"
+                    # Lanjut dari byte yang benar-benar sudah diterima Google.
+                    m = re.search(r"bytes=0-(\d+)", e.headers.get("Range") or "")
+                    new_off = int(m.group(1)) + 1 if m else 0
+                    stalled = 0 if new_off > off else stalled + 1
+                    if stalled >= 3:
+                        return False, "Upload tidak maju"
+                    off = new_off
+        return False, "Drive tidak mengonfirmasi upload selesai"
     except Exception as e:
         return False, str(e)
+
+
+def _manifest_path(target: str) -> pathlib.Path:
+    return cfg.DATA_DIR / f"uploaded_{target}.json"
+
+
+def _load_manifest(target: str) -> dict:
+    """Catatan file yang sudah aman di cloud, supaya file yang tetap disimpan lokal tidak diunggah berulang."""
+    try:
+        d = json.loads(_manifest_path(target).read_text(encoding="utf-8"))
+        if isinstance(d, dict) and isinstance(d.get("files"), dict):
+            return d
+    except (OSError, ValueError):
+        pass
+    return {"files": {}, "total_bytes": 0}
+
+
+def _save_manifest(target: str, man: dict):
+    with _manifest_lock:
+        atomic_write(_manifest_path(target), json.dumps(man).encode("utf-8"))
+
+
+def _pending_files(target: str, mode: str, man: dict) -> list[tuple[pathlib.Path, str, str]]:
+    """Daftar (file, subfolder, mime) yang perlu dicadangkan sesuai mode: suspicious | all_clips | all_with_24h."""
+    now = time.time()
+    wanted = db.suspicious_uids() if mode == "suspicious" else None
+    out: list[tuple[pathlib.Path, str, str]] = []
+    seen: set[str] = set()
+    for local_dir, sub, mime in (
+        (cfg.DATA_DIR / "klip", "clips", "video/mp4"),
+        (cfg.DATA_DIR / "foto", "photos", "image/jpeg"),
+        (cfg.DATA_DIR / "rekaman", "rekaman", "video/mp4"),
+    ):
+        if not local_dir.is_dir() or (sub == "rekaman" and mode != "all_with_24h"):
+            continue
+        rows = []
+        for p in local_dir.iterdir():
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            if p.is_file() and not p.stem.endswith("_raw"):
+                rows.append((st.st_mtime, st.st_size, p))
+        rows.sort(key=lambda r: r[0])
+        for mtime, size, p in (rows[:-1] if sub == "rekaman" else rows):  # segmen terakhir masih ditulis
+            key = f"{sub}/{p.name}"
+            seen.add(key)
+            if size <= 0 or now - mtime < 25.0 or man["files"].get(key) == size:
+                continue
+            if wanted is not None and p.stem not in wanted:
+                continue
+            out.append((p, sub, mime))
+    for key in [k for k in man["files"] if k not in seen and k.split("/")[0] in ("clips", "photos", "rekaman")]:
+        man["files"].pop(key, None)
+    return out
 
 
 def sync_local_to_drive(delete_local: bool | None = None) -> dict:
     if IS_VERCEL or not gdrive_configured():
         return {"ok": False, "uploaded": 0, "deleted": 0, "error": "Google Drive belum siap."}
-    if _sync_stats["running"]:
+    if not _sync_lock.acquire(blocking=False):
         return {"ok": True, "uploaded": 0, "deleted": 0, "message": "Sync sedang berjalan."}
     _sync_stats["running"] = True
     do_del = cfg.GDRIVE_DELETE_LOCAL_AFTER_UPLOAD if delete_local is None else bool(delete_local)
-    now = time.time()
-    uploaded = deleted = 0
-    freed_b = 0
+    uploaded = deleted = freed_b = 0
+    err = ""
+    man = _load_manifest("gdrive")
+    per_sub: dict[str, int] = {}
     try:
-        for local_dir, sub, mime, keep_last in (
-            (cfg.DATA_DIR / "rekaman", "rekaman", "video/mp4", True),
-            (cfg.DATA_DIR / "klip", "clips", "video/mp4", False),
-            (cfg.DATA_DIR / "foto", "photos", "image/jpeg", False),
-        ):
-            if not local_dir.is_dir():
+        for fp, sub, mime in _pending_files("gdrive", cfg.GDRIVE_BACKUP_MODE, man):
+            if per_sub.get(sub, 0) >= 10:
                 continue
-            files = sorted([p for p in local_dir.iterdir() if p.is_file()], key=lambda p: p.stat().st_mtime)
-            if keep_last:
-                files = files[:-1]
-            for fp in files:
-                st = fp.stat()
-                if st.st_size <= 0 or (now - st.st_mtime) < 25.0:
-                    continue
-                ok, _ = upload_file_to_drive(fp, sub, mime)
-                if ok:
-                    uploaded += 1
-                    if do_del:
-                        try:
-                            fp.unlink()
-                            deleted += 1
-                            freed_b += st.st_size
-                        except OSError:
-                            pass
-                if uploaded >= 10:
-                    break
+            per_sub[sub] = per_sub.get(sub, 0) + 1
+            try:
+                size = fp.stat().st_size
+            except OSError:
+                continue
+            ok, msg = upload_file_to_drive(fp, sub, mime)
+            if not ok:
+                err = msg
+                continue
+            uploaded += 1
+            man["files"][f"{sub}/{fp.name}"] = size
+            # Foto & klip tetap di laptop (dipakai daftar kejadian dan laporan PDF); dibersihkan perf_guard setelah beberapa hari.
+            if do_del and sub == "rekaman":
+                try:
+                    fp.unlink()
+                    deleted += 1
+                    freed_b += size
+                except OSError:
+                    pass
         _sync_stats["last_sync"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         _sync_stats["uploaded"] += uploaded
         _sync_stats["deleted_local"] += deleted
         _sync_stats["freed_mb"] = round(_sync_stats["freed_mb"] + freed_b / (1024 * 1024), 2)
-        return {"ok": True, "uploaded": uploaded, "deleted": deleted, "freed_mb": round(freed_b / (1024 * 1024), 2)}
+        _sync_stats["last_error"] = err
+        res = {"ok": not (err and not uploaded), "uploaded": uploaded, "deleted": deleted, "freed_mb": round(freed_b / (1024 * 1024), 2)}
+        if err:
+            res["error"] = err
+        return res
     finally:
+        _save_manifest("gdrive", man)
         _sync_stats["running"] = False
+        _sync_lock.release()
 
 
-def r2_upload_bytes(data: bytes, key: str, content_type: str = "application/octet-stream") -> tuple[bool, str]:
-    if not (r2_configured() and data):
+def sync_local_to_r2(limit: int = 20) -> dict:
+    """Cadangkan klip & foto kejadian ke Cloudflare R2 sesuai R2_BACKUP_MODE, berhenti sebelum melewati kuota gratis."""
+    if IS_VERCEL or not r2_configured():
+        return {"ok": False, "uploaded": 0, "error": "R2 belum siap."}
+    man = _load_manifest("r2")
+    quota_b = int(cfg.R2_QUOTA_GB * (1024 ** 3) * 0.95)
+    uploaded, err = 0, ""
+    try:
+        for fp, sub, mime in _pending_files("r2", cfg.R2_BACKUP_MODE, man)[:limit]:
+            try:
+                data = fp.read_bytes()
+            except OSError:
+                continue
+            if man["total_bytes"] + len(data) > quota_b:
+                err = f"Kuota R2 {cfg.R2_QUOTA_GB:g} GB hampir penuh, upload dihentikan."
+                break
+            ok, msg = r2_upload_bytes(data, f"{sub}/{fp.name}", mime)
+            if not ok:
+                err = msg
+                break
+            uploaded += 1
+            man["files"][f"{sub}/{fp.name}"] = len(data)
+            man["total_bytes"] += len(data)
+        return {"ok": not err, "uploaded": uploaded, "error": err}
+    finally:
+        _save_manifest("r2", man)
+
+
+def r2_upload_bytes(data: bytes, key: str, content_type: str = "application/octet-stream", *, ignore_mode: bool = False) -> tuple[bool, str]:
+    if not ((ignore_mode or r2_configured()) and data):
         return False, "R2 belum aktif"
     ep = cfg.R2_ENDPOINT.rstrip("/")
     parsed = urllib.parse.urlsplit(ep)
@@ -311,13 +416,8 @@ def r2_test_connection() -> tuple[bool, str]:
     if not (cfg.R2_ENDPOINT and cfg.R2_BUCKET and cfg.R2_ACCESS_KEY_ID and cfg.R2_SECRET_ACCESS_KEY):
         return False, "Lengkapi Endpoint, Bucket, Access Key, & Secret Key R2 terlebih dahulu."
     sample = f"CCTV Satpam v11 R2 OK ({datetime.datetime.now().isoformat()})\n".encode("utf-8")
-    old_mode = cfg.R2_BACKUP_MODE
-    cfg.R2_BACKUP_MODE = "suspicious"
-    try:
-        ok, msg = r2_upload_bytes(sample, "_healthcheck/v11.txt", "text/plain")
-        return (True, f"Koneksi Cloudflare R2 bucket '{cfg.R2_BUCKET}' berhasil!") if ok else (False, msg)
-    finally:
-        cfg.R2_BACKUP_MODE = old_mode
+    ok, msg = r2_upload_bytes(sample, "_healthcheck/v11.txt", "text/plain", ignore_mode=True)
+    return (True, f"Koneksi Cloudflare R2 bucket '{cfg.R2_BUCKET}' berhasil!") if ok else (False, msg)
 
 
 def cleanup_drive_quota(force: bool = False) -> dict:
@@ -369,6 +469,7 @@ def list_local_recordings(limit: int = 60) -> list[dict]:
             "name": p.name,
             "size_mb": round(st.st_size / (1024 * 1024), 2),
             "mtime": datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+            "url": f"/api/media/rekaman/{p.name}",
         })
     return out
 
@@ -376,11 +477,20 @@ def list_local_recordings(limit: int = 60) -> list[dict]:
 def start_sync_thread():
     def _loop():
         time.sleep(25)
+        last_cleanup = 0.0
         while True:
             try:
-                if gdrive_configured() and cfg.GDRIVE_BACKUP_MODE == "all_with_24h":
+                if gdrive_configured():
                     sync_local_to_drive()
-            except Exception:
-                pass
+                    if cfg.GDRIVE_AUTO_CLEANUP and time.time() - last_cleanup >= 3600:
+                        last_cleanup = time.time()
+                        cleanup_drive_quota()
+            except Exception as e:
+                _sync_stats["last_error"] = str(e)[:180]
+            try:
+                if r2_configured():
+                    sync_local_to_r2()
+            except Exception as e:
+                _sync_stats["last_error"] = str(e)[:180]
             time.sleep(90)
     threading.Thread(target=_loop, daemon=True, name="v10-gdrive-sync").start()

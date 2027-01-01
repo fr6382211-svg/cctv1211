@@ -1,0 +1,178 @@
+"""Masuk dan izin. Sesi acak yang bisa dicabut, kode QR sekali pakai untuk HP baru, dan pembatas tebakan password."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import secrets
+import threading
+import time
+import urllib.error
+
+from .core import OLD_DATA, cfg, log, read_env_file
+from .store import db
+
+DAYS = 90
+WEAK = {"", "admin", "password", "12345678", "123456", "ganti-password-web-ini"}
+_fails: dict[str, list[float]] = {}
+_codes: dict[str, tuple[float, str]] = {}
+_lock = threading.Lock()
+
+
+def _hash(password: str, salt: bytes | None = None) -> str:
+    salt = salt or secrets.token_bytes(16)
+    h = hashlib.scrypt(password.encode(), salt=salt, n=2 ** 14, r=8, p=1, maxmem=64 * 1024 * 1024)
+    return f"{salt.hex()}${h.hex()}"
+
+
+_DUMMY = _hash("x")
+
+
+def _check(password: str, stored: str) -> bool:
+    return hmac.compare_digest(_hash(password, bytes.fromhex(stored.split("$")[0])), stored)
+
+
+def first_admin():
+    """Akun pertama diambil dari .env lama. Bila belum ada, HP pertama dipasangkan lewat kode QR di laptop."""
+    if db.one("SELECT 1 FROM users") or db.meta("users_imported"):
+        return
+    env = read_env_file()
+    pw = env.get("WEB_PASS", "")
+    if pw.lower() not in WEAK:
+        db.x("INSERT INTO users VALUES(?,?,?,?)", (env.get("WEB_USER") or "admin").lower(), _hash(pw), "admin", time.time())
+    db.set_meta("users_imported", "1")
+
+
+def set_user(name: str, password: str, role: str):
+    name = name.strip().lower()
+    if not 2 <= len(name) <= 80 or any(c.isspace() for c in name):
+        raise ValueError("Nama pengguna 2 sampai 80 huruf, tanpa spasi")
+    if role not in ("admin", "penonton"):
+        raise ValueError("Peran tidak dikenal")
+    if len(password) < 8 or password.lower() in WEAK or password.lower() == name:
+        raise ValueError("Password minimal 8 huruf dan tidak mudah ditebak")
+    old = db.one("SELECT role FROM users WHERE name=?", name)
+    if old and old["role"] == "admin" and role != "admin" and _admins() <= 1:
+        raise ValueError("Harus ada minimal satu admin")
+    db.x("INSERT INTO users VALUES(?,?,?,?) ON CONFLICT(name) DO UPDATE SET pass=excluded.pass, role=excluded.role", name, _hash(password), role, time.time())
+    db.x("DELETE FROM sessions WHERE name=?", name)  # password berganti: semua HP akun ini masuk ulang
+
+
+def _admins() -> int:
+    return db.one("SELECT count(*) n FROM users WHERE role='admin'")["n"]
+
+
+def drop_user(name: str):
+    u = db.one("SELECT role FROM users WHERE name=?", name)
+    if u and u["role"] == "admin" and _admins() <= 1:
+        raise ValueError("Harus ada minimal satu admin")
+    db.x("DELETE FROM users WHERE name=?", name)
+    db.x("DELETE FROM sessions WHERE name=?", name)
+
+
+# --- pembatas tebakan
+def blocked(ip: str) -> int:
+    now = time.time()
+    with _lock:
+        mine = _fails[ip] = [t for t in _fails.get(ip, []) if now - t < 900]
+        total = sum(len(v) for v in _fails.values())
+        if not mine:
+            _fails.pop(ip)
+        if len(mine) >= 6 or total >= 60:  # juga menahan tebakan dari banyak alamat sekaligus
+            return int(900 - (now - mine[0])) if mine else 60
+    return 0
+
+
+def failed(ip: str):
+    with _lock:
+        _fails.setdefault(ip, []).append(time.time())
+        n = len(_fails[ip])
+    if n == 6:
+        from . import alerts
+        alerts.send(f"🔒 Ada yang 6 kali salah password dari alamat {ip}. Ditahan 15 menit.", level="waspada")
+
+
+# --- sesi
+def new_session(name: str, role: str, device: str = "", days: float = DAYS) -> str:
+    tok = secrets.token_urlsafe(32)
+    now = time.time()
+    db.x("DELETE FROM sessions WHERE expires<?", now)
+    db.x("INSERT INTO sessions VALUES(?,?,?,?,?,?,?)", _tok(tok), name, role, device[:120], now, now, now + days * 86400)
+    return tok
+
+
+def _tok(t: str) -> str:
+    return hashlib.sha256(t.encode()).hexdigest()
+
+
+def session(token: str) -> dict | None:
+    if not token or len(token) > 200:
+        return None
+    s = db.one("SELECT * FROM sessions WHERE hash=? AND expires>?", _tok(token), time.time())
+    if s and time.time() - s["seen"] > 300:
+        db.x("UPDATE sessions SET seen=?, expires=max(expires, ?) WHERE hash=?", time.time(), time.time() + (DAYS * 86400 if s["expires"] - s["created"] > 86400 * 2 else 0), s["hash"])
+    return s
+
+
+def login(name: str, password: str, ip: str, device: str = "") -> tuple[str, dict]:
+    wait = blocked(ip)
+    if wait:
+        raise PermissionError(f"Terlalu banyak percobaan. Coba lagi {max(1, wait // 60)} menit lagi.")
+    name = name.strip().lower()
+    u = db.one("SELECT * FROM users WHERE name=?", name)
+    ok = _check(password[:500], u["pass"] if u else _DUMMY) and bool(u)
+    role = u["role"] if ok else _supabase(name, password)
+    if not role:
+        failed(ip)
+        raise PermissionError("Nama atau password salah")
+    with _lock:
+        _fails.pop(ip, None)
+    db.audit(name, "masuk", device, ip)
+    return new_session(name, role, device), {"name": name, "role": role}
+
+
+def _supabase(email: str, password: str) -> str:
+    """Akun Supabase lama tetap bisa masuk, tetapi hanya email yang terdaftar di pengaturan."""
+    if not (cfg.supabase_url and cfg.supabase_key and "@" in email):
+        return ""
+    listed = lambda s: {e.strip().lower() for e in s.split(",") if e.strip()}
+    role = "admin" if email in listed(cfg.admin_emails) else "penonton" if email in listed(cfg.viewer_emails) else ""
+    if not role:
+        return ""
+    from .alerts import http
+    try:
+        d = json.loads(http(f"{cfg.supabase_url.rstrip('/')}/auth/v1/token?grant_type=password", {"email": email, "password": password}, {"apikey": cfg.supabase_key}, timeout=12))
+        return role if d.get("access_token") and str((d.get("user") or {}).get("email", email)).lower() == email else ""
+    except urllib.error.HTTPError:
+        return ""
+    except Exception as e:
+        log.warning("Supabase tidak terjangkau: %s", e)
+        raise PermissionError("Server login Supabase tidak terjangkau. Pakai kode QR dari laptop atau tautan dari Telegram.") from None
+
+
+# --- kode QR / tautan sekali pakai
+def new_code(role: str = "admin", minutes: float = 10) -> str:
+    now = time.time()
+    with _lock:
+        for k in [k for k, v in _codes.items() if v[0] < now]:
+            del _codes[k]
+        while len(_codes) > 20:
+            _codes.pop(next(iter(_codes)))
+        code = secrets.token_urlsafe(18)
+        _codes[code] = (now + minutes * 60, role)
+    return code
+
+
+def use_code(code: str, ip: str, device: str) -> tuple[str, dict]:
+    if blocked(ip):
+        raise PermissionError("Terlalu banyak percobaan. Coba lagi nanti.")
+    with _lock:
+        exp, role = _codes.pop(code, (0, ""))
+    if exp < time.time():
+        failed(ip)
+        raise PermissionError("Kode sudah dipakai atau kedaluwarsa. Buat kode baru.")
+    name = f"hp-{secrets.token_hex(2)}"
+    db.audit(name, "HP baru dipasangkan", device, ip)
+    from . import alerts
+    alerts.send(f"📱 HP baru terhubung ke CCTV ({device[:60] or 'tidak dikenal'}). Kalau bukan kamu, cabut di Atur > Perangkat.", level="waspada")
+    return new_session(name, role, device), {"name": name, "role": role}

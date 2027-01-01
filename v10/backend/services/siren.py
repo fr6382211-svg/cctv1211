@@ -190,12 +190,16 @@ def apply_camera_night_vision(mode: str, rtsp_url: str = "") -> tuple[bool, str]
     return False, "Mode malam diterapkan di filter aplikasi & server (ISAPI kamera tidak aktif)."
 
 
+AUTO_SNOOZE_SEC = 120.0  # setelah dimatikan orang, sirine otomatis tidak langsung berbunyi lagi (notifikasi tetap jalan)
+
+
 class SirenService:
     def __init__(self):
         self._lock = threading.Lock()
         self._stop_evt = threading.Event()
         self._loop_thread: threading.Thread | None = None
-        self._cam_proc: subprocess.Popen | None = None
+        self._light_lock = threading.Lock()
+        self._snooze_until = 0.0
         self._state = {
             "active": False,
             "mode": "idle",  # idle | auto | manual
@@ -272,6 +276,8 @@ class SirenService:
         want_light = cfg.SIREN_LIGHT_AUTO if turn_on_light is None else bool(turn_on_light)
         now_s = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         now_ts = time.time()
+        if mode == "auto" and now_ts < self._snooze_until:
+            return {"ok": True, "snoozed": True, "already_active": False, "siren": self.status()}
         with self._lock:
             already = self._state["active"]
             self._state["active"] = True
@@ -282,16 +288,15 @@ class SirenService:
                 self._state["started_at"] = now_s
                 self._state["started_ts"] = now_ts
                 self._state["repeat_count"] = 0
-            self._stop_evt.clear()
+                self._stop_evt = threading.Event()  # milik alarm ini saja; loop alarm lama memegang event-nya sendiri
+            stop_evt = self._stop_evt
 
-        light_msg = ""
-        if want_light and not IS_VERCEL:
-            fn = hardware_light_fn or set_camera_light
-            ok_l, light_msg = fn(True)
-            with self._lock:
-                self._state["light_active"] = bool(ok_l)
-                self._state["light_auto_turned_on"] = bool(ok_l)
-                self._state["light_last_msg"] = light_msg
+        if want_light and not IS_VERCEL and not already:
+            if hardware_light_fn:
+                self._auto_light(True, hardware_light_fn, stop_evt)
+            else:
+                # Perintah lampu bisa menunggu jaringan belasan detik: jangan menahan detektor
+                threading.Thread(target=self._auto_light, args=(True, set_camera_light, stop_evt), daemon=True, name="v14-siren-light").start()
 
         try:
             db.record_audit(by, "system" if mode == "auto" else "admin", "siren_on", f"[{mode}] {reason}")
@@ -304,11 +309,21 @@ class SirenService:
             else:
                 self._notify_alarm_async(is_repeat=False)
 
-        if start_loop and not IS_VERCEL and not (self._loop_thread and self._loop_thread.is_alive()):
-            self._loop_thread = threading.Thread(target=self._alarm_loop, daemon=True, name="v14-siren-loop")
+        if start_loop and not IS_VERCEL and not (already and self._loop_thread and self._loop_thread.is_alive()):
+            self._loop_thread = threading.Thread(target=self._alarm_loop, args=(stop_evt,), daemon=True, name="v14-siren-loop")
             self._loop_thread.start()
 
         return {"ok": True, "already_active": already, "siren": self.status()}
+
+    def _auto_light(self, on: bool, fn, stop_evt: threading.Event | None = None):
+        with self._light_lock:
+            if on and stop_evt is not None and stop_evt.is_set():
+                return  # alarm sudah dimatikan sebelum lampu sempat menyala
+            ok, msg = fn(on)
+            with self._lock:
+                self._state["light_active"] = bool(on and ok)
+                self._state["light_auto_turned_on"] = bool(on and ok)
+                self._state["light_last_msg"] = msg
 
     def stop_alarm(
         self,
@@ -324,6 +339,8 @@ class SirenService:
         with self._lock:
             was_active = self._state["active"]
             was_auto_light = self._state["light_auto_turned_on"]
+            if was_active:
+                self._snooze_until = time.time() + AUTO_SNOOZE_SEC
             self._state["active"] = False
             self._state["mode"] = "idle"
             self._state["stopped_by"] = by[:60]
@@ -332,13 +349,17 @@ class SirenService:
             self._state["server_siren_active"] = False
             self._state["server_siren_msg"] = "Dimatikan"
 
-        if turn_off_auto_light and was_auto_light and cfg.CAMERA_LIGHT_MODE != "on" and not IS_VERCEL:
-            fn = hardware_light_fn or set_camera_light
-            _, lmsg = fn(False)
-            with self._lock:
-                self._state["light_active"] = False
-                self._state["light_auto_turned_on"] = False
-                self._state["light_last_msg"] = lmsg
+        if turn_off_auto_light and cfg.CAMERA_LIGHT_MODE != "on" and not IS_VERCEL:
+            if hardware_light_fn:
+                if was_auto_light:
+                    self._auto_light(False, hardware_light_fn)
+            elif was_active:
+                def _off():
+                    with self._light_lock:  # tunggu perintah "nyala" yang mungkin masih berjalan
+                        lit = self._state["light_auto_turned_on"] and not self._state["active"]
+                    if lit:
+                        self._auto_light(False, set_camera_light)
+                threading.Thread(target=_off, daemon=True, name="v14-siren-light-off").start()
 
         try:
             from .ezviz_cloud import ezviz_cloud
@@ -370,17 +391,6 @@ class SirenService:
             hub.stop_audio_to_camera()
         except Exception:
             pass
-        proc = self._cam_proc
-        self._cam_proc = None
-        if proc and proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=2)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
 
     def _push_camera_siren_once(self) -> tuple[bool, str]:
         """Kirim audio sirine khusus ke speaker fisik kamera via go2rtc backchannel (PCMU/8000 atau AAC).
@@ -459,7 +469,7 @@ class SirenService:
                 pass
         threading.Thread(target=_send, daemon=True, name="v14-siren-stop-notify").start()
 
-    def _alarm_loop(self):
+    def _alarm_loop(self, stop_evt: threading.Event):
         last_notify = time.time()
         last_cam_push = 0.0
         last_ezviz_push = 0.0
@@ -469,7 +479,7 @@ class SirenService:
         with self._lock:
             self._state["server_siren_active"] = bool(ok_srv)
             self._state["server_siren_msg"] = msg_srv
-        while not self._stop_evt.is_set():
+        while not stop_evt.is_set():
             with self._lock:
                 if not self._state["active"]:
                     break
@@ -487,8 +497,9 @@ class SirenService:
                 with self._lock:
                     self._state["repeat_count"] += 1
                 self._notify_alarm_async(is_repeat=True)
-            self._stop_evt.wait(1.0)
-        self._kill_cam_siren()
+            stop_evt.wait(1.0)
+        if self._stop_evt is stop_evt:  # jangan membungkam alarm baru yang sudah menggantikan alarm ini
+            self._kill_cam_siren()
 
 
 siren = SirenService()

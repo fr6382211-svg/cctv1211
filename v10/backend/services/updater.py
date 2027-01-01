@@ -8,6 +8,7 @@ import datetime
 import json
 import os
 import pathlib
+import re
 import subprocess
 import tempfile
 import threading
@@ -110,7 +111,8 @@ class AutoUpdaterService:
         tg_tok = (cfg.TELEGRAM_TOKEN or "").replace("'", "''")
         tg_cid = (cfg.TELEGRAM_CHAT_ID or "").replace("'", "''")
         short_sha = new_sha[:7]
-        safe_msg = (commit_msg or "Update terbaru").replace("'", "").replace('"', "")[:110]
+        # Pesan commit berasal dari luar: sisakan karakter biasa saja, lalu dipakai di string PowerShell berkutip tunggal.
+        safe_msg = re.sub(r"[^A-Za-z0-9 .,:;()/+_-]+", " ", commit_msg or "Update terbaru").strip()[:110]
 
         ps = f"""$ErrorActionPreference = 'Stop'
 $proj = '{proj}'
@@ -173,7 +175,7 @@ for ($i = 0; $i -lt 30; $i++) {{
 }}
 
 if ($ok) {{
-  Send-Tg ("✅ Auto-Update Otomatis BERHASIL!`n• Versi: v" + $newVer + " (commit {short_sha})`n• Perubahan: {safe_msg}`nServer aktif & sehat kembali tanpa perlu klik apa pun.")
+  Send-Tg ("✅ Auto-Update Otomatis BERHASIL!`n• Versi: v" + $newVer + " (commit {short_sha})`n• Perubahan: " + '{safe_msg}' + "`nServer aktif dan sehat kembali tanpa perlu klik apa pun.")
   exit 0
 }}
 
@@ -188,12 +190,13 @@ if (Test-Path $bakV10) {{
 Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', (Join-Path $proj 'v10\\scripts\\run_v10.bat') -WorkingDirectory $proj -WindowStyle Minimized
 Send-Tg '⚠️ Auto-Update gagal verifikasi 90 detik -> AUTO-ROLLBACK ke versi sebelumnya berhasil dijalankan!'
 """
-        script_p.write_text(ps, encoding="utf-8")
+        # Windows PowerShell 5.1 hanya membaca UTF-8 dengan benar bila file diawali BOM.
+        script_p.write_text(ps, encoding="utf-8-sig")
         return script_p
 
     def download_and_stage(self, new_sha: str, commit_msg: str) -> tuple[bool, pathlib.Path | None, str]:
         """Unduh ZIP branch terbaru dari GitHub dan verifikasi struktur folder v10."""
-        zip_url = f"https://github.com/{cfg.AUTO_UPDATE_REPO}/archive/refs/heads/{cfg.AUTO_UPDATE_BRANCH}.zip"
+        zip_url = f"https://github.com/{cfg.AUTO_UPDATE_REPO}/archive/{new_sha}.zip"
         tmp = pathlib.Path(tempfile.gettempdir())
         zip_p = tmp / "cctv_v18_auto.zip"
         ext_p = tmp / "cctv_v18_auto_ext"
@@ -212,11 +215,41 @@ Send-Tg '⚠️ Auto-Update gagal verifikasi 90 detik -> AUTO-ROLLBACK ke versi 
             v10_src = roots[0] / "v10"
             if not (v10_src / "backend" / "main.py").is_file():
                 return False, None, "Folder v10/backend/main.py tidak ditemukan di ZIP."
+            bad = self._first_broken_file(v10_src / "backend")
+            if bad:
+                return False, None, f"Update dibatalkan, kode rusak: {bad}"
             return True, v10_src, "OK"
         except Exception as e:
             return False, None, str(e)[:180]
         finally:
             zip_p.unlink(missing_ok=True)
+
+    @staticmethod
+    def _first_broken_file(folder: pathlib.Path) -> str:
+        """Pastikan semua file Python bisa dibaca oleh versi Python laptop ini sebelum server dimatikan."""
+        for p in sorted(folder.rglob("*.py")):
+            try:
+                compile(p.read_bytes(), p.name, "exec")
+            except (SyntaxError, ValueError) as e:
+                return f"{p.name}: {str(e)[:100]}"
+        return ""
+
+    @staticmethod
+    def _stop_children():
+        """Tutup ffmpeg/go2rtc/cloudflared milik server ini; os._exit() tidak ikut mematikannya."""
+        from ..video.hub import hub
+        from ..video.recorder import recorder
+        from .tunnel import tunnel
+        for svc in (recorder, tunnel, hub):
+            try:
+                svc.stop()
+            except Exception:
+                pass
+
+    def _exit_for_update(self):
+        threading.Timer(12.0, lambda: os._exit(0)).start()  # batas aman bila ada proses anak yang macet
+        self._stop_children()
+        os._exit(0)
 
     def check_and_apply(self, *, force: bool = False, dry_run: bool = False, http_get_fn=None) -> dict:
         if IS_VERCEL:
@@ -271,25 +304,33 @@ Send-Tg '⚠️ Auto-Update gagal verifikasi 90 detik -> AUTO-ROLLBACK ke versi 
                     self.state["last_error"] = dl_err
                 return {"ok": False, "updated": False, "message": f"Gagal mengunduh update: {dl_err}"}
 
+            db.record_audit("system", "system", "auto_update_start", f"sha={sha[:7]} msg={msg[:80]}")
+            script_p = self._build_swapper_script(v10_src, sha, msg)
+            flags = 0
+            if os.name == "nt":
+                flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            try:
+                subprocess.Popen(
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script_p)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=flags,
+                )
+            except OSError as e:
+                with self._lock:
+                    self.state["status"] = "error"
+                    self.state["last_error"] = str(e)[:180]
+                return {"ok": False, "updated": False, "message": f"Gagal menjalankan pemasang update: {e}"}
+
+            # Dicatat setelah pemasang berjalan, supaya kegagalan di atas dicoba lagi pada pengecekan berikutnya.
             with self._lock:
                 self.state["installed_sha"] = sha
                 self.state["last_update"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 self.state["updates_applied"] = int(self.state.get("updates_applied") or 0) + 1
                 self._save_state()
 
-            db.record_audit("system", "system", "auto_update_start", f"sha={sha[:7]} msg={msg[:80]}")
-            script_p = self._build_swapper_script(v10_src, sha, msg)
-            flags = 0
-            if os.name == "nt":
-                flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            subprocess.Popen(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script_p)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=flags,
-            )
-            # Keluar bersih setelah 1.5 detik agar port 8000 langsung bebas untuk versi baru
-            threading.Timer(1.5, lambda: os._exit(0)).start()
+            # Beri waktu 1,5 detik agar jawaban API terkirim, lalu tutup semuanya agar port bebas untuk versi baru
+            threading.Timer(1.5, self._exit_for_update).start()
             return {
                 "ok": True,
                 "updated": True,

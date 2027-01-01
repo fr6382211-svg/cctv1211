@@ -80,7 +80,8 @@ class Sweep180Service:
         r = ptz.onvif_move(cfg.RTSP_URL, direction, speed=0.75, duration=duration)
         return bool(r.get("ok")), str(r.get("message") or r.get("error") or "")
 
-    def _return_home(self, moved_right_sec: float, half_sec: float, anchor_token: str = "") -> tuple[bool, str]:
+    def _return_home(self, net_right_sec: float, anchor_token: str = "") -> tuple[bool, str]:
+        """net_right_sec: selisih gerak kanan - kiri; positif = kamera berakhir di kanan posisi semula."""
         if callable(self._home_fn):
             r = self._home_fn()
             return bool(r.get("ok")), str(r.get("message") or r.get("error") or "Home")
@@ -94,25 +95,29 @@ class Sweep180Service:
             r_anc = ptz.onvif_goto_preset(cfg.RTSP_URL, anchor_token)
             if r_anc.get("ok"):
                 return True, "Kembali presisi ke posisi semula (ONVIF Anchor)"
-        # 3) Fallback kalibrasi tepat: balik setengah dari durasi gerak kanan aktual
-        back_dur = round(moved_right_sec / 2.0, 2) if moved_right_sec > 0.3 else half_sec
-        if back_dur > 0:
-            rem = back_dur
-            ok, msg = False, ""
-            while rem > 0.15:
-                step = min(3.0, rem)
-                ok, msg = self._do_move("left", step)
-                if not ok:
-                    break
-                rem -= step
-            return ok, f"Kembali ke posisi semula ({back_dur:.1f} dtk)" if ok else msg
-        return False, "Tidak dapat mengembalikan posisi"
+        # 3) Cadangan: balik arah sebanyak selisih gerakan yang benar-benar terjadi
+        rem = abs(net_right_sec)
+        if rem <= 0.15:
+            return True, "Kamera tetap di posisi semula"
+        back = "left" if net_right_sec > 0 else "right"
+        ok, msg = False, ""
+        total = rem
+        while rem > 0.15:
+            step = min(3.0, rem)
+            ok, msg = self._do_move(back, step)
+            if not ok:
+                break
+            rem -= step
+        return ok, f"Kembali ke posisi semula ({total:.1f} dtk)" if ok else msg
 
     def run_sweep_once(self, *, record_video: bool = True, dry_run: bool = False) -> dict:
         if IS_VERCEL:
             return {"ok": False, "message": "Sweep 180° berjalan di laptop server rumah."}
         if not self._lock.acquire(blocking=False):
-            return {"ok": False, "message": "Sweep 180° sedang berlangsung, tunggu selesai."}
+            return {"ok": False, "busy": True, "message": "Sweep 180° sedang berlangsung, tunggu selesai."}
+        if not ptz.sequence_lock.acquire(blocking=False):
+            self._lock.release()
+            return {"ok": False, "busy": True, "message": "Kamera sedang berpatroli, tunggu sebentar."}
 
         half = max(1.0, min(6.0, float(cfg.SWEEP_180_HALF_SEC or 2.8)))
         total_rec_sec = int(min(30, max(12, round(half * 4.0 + 6.0))))
@@ -120,7 +125,7 @@ class Sweep180Service:
         out_path = self.out_dir() / f"sweep180_{stamp}.mp4"
         ff_proc: subprocess.Popen | None = None
         moved_left_ok = False
-        moved_right_sec = 0.0
+        moved_left_sec = moved_right_sec = 0.0
         returned_ok = False
         return_msg = ""
         ptz_note = ""
@@ -164,8 +169,10 @@ class Sweep180Service:
                 seg_l = min(3.0, half)
                 ok_l, msg_l = self._do_move("left", seg_l)
                 moved_left_ok = ok_l
+                moved_left_sec = seg_l if ok_l else 0.0
                 if ok_l and half > 3.0:
-                    self._do_move("left", min(3.0, half - 3.0))
+                    seg_l2 = min(3.0, half - 3.0)
+                    moved_left_sec += seg_l2 if self._do_move("left", seg_l2)[0] else 0.0
                 if not dry_run:
                     time.sleep(0.7)
                 if ok_l:
@@ -186,9 +193,13 @@ class Sweep180Service:
                     ptz_note = f"PTZ gagal mulai: {msg_l}"
             finally:
                 # 3) WAJIB kembali ke posisi semula/Home apa pun yang terjadi!
-                returned_ok, return_msg = self._return_home(moved_right_sec if moved_left_ok else 0.0, half, anchor_token=anchor_tok)
+                returned_ok, return_msg = self._return_home(moved_right_sec - moved_left_sec, anchor_token=anchor_tok)
                 if not dry_run:
                     time.sleep(1.0)
+
+            if anchor_tok and returned_ok:
+                time.sleep(4.0)  # kamera perlu sampai dulu sebelum jangkar sementara dihapus dari memorinya
+                ptz.onvif_remove_preset(cfg.RTSP_URL, anchor_tok)
 
             # 4) Tunggu perekaman FFmpeg selesai rapi (hentikan lembut dengan 'q' agar atom MP4 selalu utuh)
             if ff_proc is not None:
@@ -258,6 +269,7 @@ class Sweep180Service:
             }
         finally:
             self.state["running"] = False
+            ptz.sequence_lock.release()
             self._lock.release()
 
     def start(self):
@@ -282,8 +294,8 @@ class Sweep180Service:
                         if busy:
                             self.state["last_msg"] = "Sweep 180° ditunda sebentar (ada orang/sirine aktif)"
                         else:
-                            self.run_sweep_once()
-                            last_run = time.time()
+                            if not self.run_sweep_once().get("busy"):
+                                last_run = time.time()
             except Exception:
                 pass
             self._stop.wait(25.0)

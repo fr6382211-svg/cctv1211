@@ -1,0 +1,458 @@
+"""Folder kerja, catatan log, dan pengaturan. Semua pengaturan dijelaskan di satu daftar (FIELDS),
+dan halaman Atur di aplikasi dibuat otomatis dari daftar itu."""
+from __future__ import annotations
+
+import json
+import logging
+import logging.handlers
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any
+
+HOME = pathlib.Path(os.getenv("SATPAM_HOME") or pathlib.Path(__file__).resolve().parents[2])
+ENV_FILE = pathlib.Path(os.getenv("V10_ENV_FILE") or HOME / ".env")
+WINDOWS = os.name == "nt"
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+log = logging.getLogger("satpam")
+
+
+def read_env_file(path: pathlib.Path = ENV_FILE) -> dict[str, str]:
+    out: dict[str, str] = {}
+    try:
+        lines = path.read_text(encoding="utf-8-sig", errors="ignore").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        key, sep, val = line.strip().partition("=")
+        if sep and key and not key.startswith("#"):
+            out[key.strip()] = val.strip().strip("\"'")
+    return out
+
+
+def _data_dir() -> pathlib.Path:
+    old = read_env_file()
+    raw = os.getenv("V10_DATA_DIR") or old.get("V10_DATA_DIR") or os.getenv("DATA_DIR") or old.get("DATA_DIR") or "data"
+    p = pathlib.Path(raw)
+    return p if p.is_absolute() else (HOME / p).resolve()
+
+
+OLD_DATA = _data_dir()          # data sistem lama: hanya dibaca
+DATA = OLD_DATA / "satpam"      # data sistem baru
+MEDIA = DATA / "media"          # foto & klip kejadian
+RECORDINGS = DATA / "rekaman"
+TMP = DATA / "tmp"
+
+
+def setup_dirs():
+    for d in (DATA, MEDIA, RECORDINGS, TMP):
+        d.mkdir(parents=True, exist_ok=True)
+
+
+def setup_logging(name: str):
+    setup_dirs()
+    h = logging.handlers.RotatingFileHandler(DATA / f"{name}.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")
+    h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    h.addFilter(_MaskSecrets())
+    log.addHandler(h)
+    if sys.stderr:
+        s = logging.StreamHandler()
+        s.addFilter(_MaskSecrets())
+        log.addHandler(s)
+    log.setLevel(logging.INFO)
+
+
+_SECRET_RE = [
+    (re.compile(r"(rtsp://[^:/@\s]+:)[^@\s]+@"), r"\1***@"),
+    (re.compile(r"(api\.telegram\.org/(?:file/)?bot)[^/\s]+"), r"\1***"),
+    (re.compile(r"(discord(?:app)?\.com/api/webhooks/\d+/)[\w-]+"), r"\1***"),
+]
+
+
+def mask(text: Any) -> str:
+    """Buang password & token dari teks sebelum masuk log atau layar."""
+    s = str(text)
+    for rx, rep in _SECRET_RE:
+        s = rx.sub(rep, s)
+    return s
+
+
+class _MaskSecrets(logging.Filter):
+    def filter(self, record):
+        record.msg, record.args = mask(record.getMessage()), ()
+        return True
+
+
+def atomic_write(path: pathlib.Path, data: bytes):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp_")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        for attempt in range(5):  # antivirus Windows kadang menahan file sebentar
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.1)
+    finally:
+        pathlib.Path(tmp).unlink(missing_ok=True)
+
+
+def find_tool(name: str) -> str:
+    """Cari program bantu (ffmpeg, go2rtc, cloudflared) di folder proyek, PATH, lalu lokasi umum Windows."""
+    exe = f"{name}.exe" if WINDOWS else name
+    override = os.getenv(f"SATPAM_{name.upper()}")
+    spots = [override and pathlib.Path(override), HOME / exe, DATA / exe, HOME / "ffmpeg" / "bin" / exe, HOME / "ffmpeg" / exe]
+    for p in spots:
+        if p and p.is_file():
+            return str(p)
+    found = shutil.which(name)
+    if found:
+        return found
+    if WINDOWS:
+        local = pathlib.Path(os.getenv("LOCALAPPDATA") or pathlib.Path.home() / "AppData" / "Local")
+        for p in (pathlib.Path(rf"C:\{name}\bin\{exe}"), pathlib.Path(rf"C:\Program Files\{name}\bin\{exe}"),
+                  local / "Microsoft" / "WinGet" / "Links" / exe):
+            if p.is_file():
+                return str(p)
+        pk = local / "Microsoft" / "WinGet" / "Packages"
+        if name == "ffmpeg" and pk.is_dir():
+            for p in pk.glob("Gyan.FFmpeg*/**/ffmpeg.exe"):
+                return str(p)
+    if name == "ffmpeg":
+        try:
+            import imageio_ffmpeg
+            return imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            pass
+    return ""
+
+
+def run(cmd: list, timeout: float = 60, **kw) -> subprocess.CompletedProcess:
+    return subprocess.run([str(c) for c in cmd], capture_output=True, stdin=subprocess.DEVNULL,
+                          timeout=timeout, creationflags=NO_WINDOW, **kw)
+
+
+def hhmm(raw: Any, default: str = "") -> str:
+    m = re.fullmatch(r"\s*(\d{1,2})[:.](\d{1,2})\s*", str(raw or ""))
+    if not m:
+        return default
+    h, mi = int(m[1]), int(m[2])
+    return f"{h:02d}:{mi:02d}" if h < 24 and mi < 60 else ("23:59" if h == 24 else default)
+
+
+def in_window(start: str, end: str, now: str | None = None) -> bool:
+    if not start or not end or start == end:
+        return False
+    cur = now or time.strftime("%H:%M")
+    return start <= cur < end if start < end else (cur >= start or cur < end)
+
+
+# --------------------------------------------------------------------------- pengaturan
+@dataclass(frozen=True)
+class Field:
+    key: str
+    kind: str            # text | secret | bool | int | float | time | choice | json
+    default: Any
+    group: str
+    label: str
+    help: str = ""
+    env: str = ""        # nama lama di .env untuk pemindahan otomatis
+    lo: float | None = None
+    hi: float | None = None
+    choices: tuple = ()
+    restart: bool = False
+
+
+F = Field
+FIELDS: tuple[Field, ...] = (
+    F("rtsp_url", "secret", "", "Kamera", "Alamat kamera (RTSP)", "Bisa diisi otomatis lewat tombol Cari kamera.", "RTSP_URL"),
+    F("camera_name", "text", "Kamera utama", "Kamera", "Nama kamera", "", "CAMERA_ID"),
+    F("web_port", "int", 8000, "Kamera", "Port aplikasi", "", "V10_PORT", 1024, 65000, restart=True),
+
+    F("detect_person", "bool", True, "Deteksi", "Deteksi orang"),
+    F("detect_vehicle", "bool", True, "Deteksi", "Deteksi kendaraan"),
+    F("detect_animal", "bool", True, "Deteksi", "Deteksi hewan"),
+    F("notify_motion", "bool", True, "Deteksi", "Catat gerakan lain", "Gerakan yang bukan orang, kendaraan, atau hewan.", "MOTION_NOTIFY_ALL"),
+    F("confidence", "float", 0.5, "Deteksi", "Tingkat yakin minimum", "Lebih tinggi berarti lebih sedikit salah lapor.", "CONF", 0.25, 0.9),
+    F("motion_area", "float", 0.35, "Deteksi", "Gerakan terkecil (% gambar)", "", "MOTION_MIN_AREA_PCT", 0.05, 15),
+    F("loiter_seconds", "int", 20, "Deteksi", "Batas mondar-mandir (detik)", "", "LOITER_SECONDS", 5, 600),
+    F("night_start", "time", "22:00", "Deteksi", "Jam rawan mulai", "Orang yang muncul di jam rawan ditandai waspada.", "SUSPICIOUS_START"),
+    F("night_end", "time", "05:00", "Deteksi", "Jam rawan selesai", "", "SUSPICIOUS_END"),
+    F("read_plates", "bool", True, "Deteksi", "Baca plat nomor", "", "PLATE_OCR_ENABLED"),
+    F("zones", "json", [], "", "Zona"),
+
+    F("arm_schedule", "bool", False, "Siaga", "Siaga otomatis sesuai jam"),
+    F("arm_start", "time", "22:00", "Siaga", "Siaga mulai"),
+    F("arm_end", "time", "05:00", "Siaga", "Siaga selesai"),
+    F("siren_auto", "bool", True, "Siaga", "Sirine otomatis saat siaga", "Berbunyi bila ada orang yang tidak dikenal.", "SIREN_AUTO_ENABLED"),
+    F("siren_camera", "bool", True, "Siaga", "Bunyikan speaker kamera", "", "SIREN_PUSH_CAMERA"),
+    F("siren_laptop", "bool", True, "Siaga", "Bunyikan speaker laptop", "", "SIREN_PLAY_SERVER"),
+    F("siren_light", "bool", True, "Siaga", "Nyalakan lampu kamera saat sirine", "", "SIREN_LIGHT_AUTO"),
+    F("siren_seconds", "int", 60, "Siaga", "Lama sirine (detik)", "Setelah itu berhenti sendiri.", "", 10, 600),
+
+    F("telegram_token", "secret", "", "Notifikasi", "Token bot Telegram", "", "TELEGRAM_TOKEN"),
+    F("telegram_chat", "text", "", "Notifikasi", "ID chat Telegram", "Hanya chat ini yang boleh memberi perintah.", "TELEGRAM_CHAT_ID"),
+    F("discord_webhook", "secret", "", "Notifikasi", "Webhook Discord", "", "DISCORD_WEBHOOK_URL"),
+    F("fonnte_token", "secret", "", "Notifikasi", "Token Fonnte (WhatsApp)", "", "FONNTE_TOKEN"),
+    F("wa_target", "text", "", "Notifikasi", "Nomor WhatsApp tujuan", "", "WA_TARGET"),
+    F("notify_cooldown", "int", 60, "Notifikasi", "Jeda notifikasi sejenis (detik)", "Kejadian waspada dan bahaya selalu dikirim.", "NOTIFY_COOLDOWN", 0, 3600),
+    F("quiet_start", "time", "", "Notifikasi", "Jam tenang mulai", "Hanya kejadian waspada dan bahaya yang dikirim.", "QUIET_START"),
+    F("quiet_end", "time", "", "Notifikasi", "Jam tenang selesai", "", "QUIET_END"),
+    F("daily_report", "bool", True, "Notifikasi", "Laporan harian PDF", "", "DAILY_REPORT_ENABLED"),
+    F("report_time", "time", "06:00", "Notifikasi", "Jam laporan", "", "DAILY_REPORT_TIME"),
+
+    F("record", "bool", True, "Rekaman", "Rekam 24 jam"),
+    F("record_audio", "bool", True, "Rekaman", "Rekam suara"),
+    F("segment_seconds", "int", 300, "Rekaman", "Panjang tiap file (detik)", "", "SEGMENT_SECONDS", 60, 1800),
+    F("keep_days", "int", 0, "Rekaman", "Simpan rekaman (hari)", "0 berarti disimpan sampai disk hampir penuh.", "", 0, 365),
+    F("keep_event_days", "int", 90, "Rekaman", "Simpan foto & klip kejadian (hari)", "", "", 7, 3650),
+    F("min_free_gb", "float", 5.0, "Rekaman", "Sisa disk minimum (GB)", "Rekaman terlama dihapus bila sisa disk di bawah ini.", "MIN_FREE_GB", 1, 500),
+
+    F("gdrive_mode", "choice", "semua", "Cadangan", "Cadangkan ke Google Drive", "", "", choices=(("mati", "Mati"), ("waspada", "Kejadian waspada"), ("kejadian", "Semua kejadian"), ("semua", "Kejadian dan rekaman 24 jam"))),
+    F("gdrive_client_id", "text", "", "Cadangan", "Google Client ID", "", "GDRIVE_CLIENT_ID"),
+    F("gdrive_client_secret", "secret", "", "Cadangan", "Google Client Secret", "", "GDRIVE_CLIENT_SECRET"),
+    F("gdrive_refresh_token", "secret", "", "Cadangan", "Google Refresh Token", "", "GDRIVE_REFRESH_TOKEN"),
+    F("gdrive_folder", "text", "CCTV-Satpam", "Cadangan", "Nama folder Drive", "", "GDRIVE_FOLDER_NAME"),
+    F("gdrive_folder_id", "text", "", "Cadangan", "ID folder Drive (opsional)", "", "GDRIVE_FOLDER_ID"),
+    F("delete_after_upload", "bool", False, "Cadangan", "Hapus rekaman di laptop setelah aman di Drive", "", "GDRIVE_DELETE_LOCAL_AFTER_UPLOAD"),
+    F("r2_endpoint", "text", "", "Cadangan", "Cloudflare R2 endpoint", "", "R2_ENDPOINT"),
+    F("r2_bucket", "text", "", "Cadangan", "R2 bucket", "", "R2_BUCKET"),
+    F("r2_key_id", "secret", "", "Cadangan", "R2 access key", "", "R2_ACCESS_KEY_ID"),
+    F("r2_secret", "secret", "", "Cadangan", "R2 secret key", "", "R2_SECRET_ACCESS_KEY"),
+    F("r2_quota_gb", "float", 10.0, "Cadangan", "Batas isi R2 (GB)", "", "R2_QUOTA_GB", 1, 10000),
+
+    F("patrol", "bool", False, "Gerak kamera", "Patroli otomatis", "Kamera menengok kiri dan kanan, lalu mengirim foto.", "SWEEP_180_ENABLED"),
+    F("patrol_minutes", "int", 45, "Gerak kamera", "Jeda patroli (menit)", "", "SWEEP_180_INTERVAL_MIN", 5, 720),
+    F("patrol_turn", "float", 2.6, "Gerak kamera", "Lama menengok (detik)", "", "SWEEP_180_HALF_SEC", 0.3, 8),
+    F("ptz_speed", "float", 0.45, "Gerak kamera", "Kecepatan gerak", "", "PTZ_SPEED", 0.1, 1),
+    F("ptz_step", "float", 0.35, "Gerak kamera", "Lama sekali geser (detik)", "", "PTZ_STEP_SEC", 0.15, 2.5),
+    F("ezviz_account", "text", "", "Gerak kamera", "Akun EZVIZ (untuk lampu kamera)", "", "EZVIZ_ACCOUNT"),
+    F("ezviz_password", "secret", "", "Gerak kamera", "Password EZVIZ", "", "EZVIZ_PASSWORD"),
+    F("ezviz_region", "text", "apiisgp.ezvizlife.com", "Gerak kamera", "Server EZVIZ", "", "EZVIZ_REGION"),
+    F("ezviz_serial", "text", "", "Gerak kamera", "Nomor seri kamera", "", "EZVIZ_SERIAL"),
+
+    F("tunnel", "bool", True, "Akses luar rumah", "Link dari luar rumah", "", "ENABLE_TUNNEL", restart=True),
+    F("tunnel_token", "secret", "", "Akses luar rumah", "Token Cloudflare Tunnel", "Kosong berarti link berubah tiap kali menyala.", "CLOUDFLARE_TUNNEL_TOKEN", restart=True),
+    F("public_url", "text", "", "Akses luar rumah", "Alamat tetap", "Contoh: https://cctv.contoh.id", "PUBLIC_TUNNEL_URL"),
+    F("supabase_url", "text", "", "Akses luar rumah", "Supabase URL (login lama)", "", "SUPABASE_URL"),
+    F("supabase_key", "text", "", "Akses luar rumah", "Supabase publishable key", "", "SUPABASE_PUBLISHABLE_KEY"),
+    F("admin_emails", "text", "", "Akses luar rumah", "Email admin Supabase", "", "ADMIN_EMAIL"),
+    F("viewer_emails", "text", "", "Akses luar rumah", "Email penonton Supabase", "Email lain ditolak.", "VIEWER_EMAILS"),
+
+    F("ai_keys", "secret", "", "Asisten AI", "API key (pisahkan dengan koma)"),
+    F("ai_url", "text", "https://tokenai.lingkarmaya.id/v1", "Asisten AI", "Alamat layanan AI", "", "DEEPSEEK_BASE_URL"),
+    F("ai_model", "text", "deepseek-hemat:v4-flash", "Asisten AI", "Model", "", "DEEPSEEK_MODEL"),
+
+    F("update_mode", "choice", "otomatis", "Pembaruan", "Pembaruan sistem", "", choices=(("otomatis", "Pasang otomatis"), ("tanya", "Tanya dulu lewat Telegram"), ("mati", "Mati"))),
+    F("update_repo", "text", "fr6382211-svg/cctv1211", "Pembaruan", "Repo GitHub", "", "AUTO_UPDATE_REPO"),
+    F("update_branch", "text", "v10", "Pembaruan", "Branch", "", "AUTO_UPDATE_BRANCH"),
+    F("auto_install", "bool", True, "Pembaruan", "Pasang paket tambahan otomatis", "", "AUTO_INSTALL_DEPS"),
+)
+BY_KEY = {f.key: f for f in FIELDS}
+MODES = ("normal", "siaga", "privasi")
+
+
+def coerce(f: Field, v: Any) -> Any:
+    """Ubah & periksa satu nilai. Melempar ValueError dengan pesan yang bisa dibaca orang."""
+    if f.kind == "bool":
+        return v if isinstance(v, bool) else str(v).strip().lower() in ("1", "true", "yes", "on", "ya")
+    if f.kind in ("int", "float"):
+        try:
+            n = float(str(v).replace(",", "."))
+            n = int(n) if f.kind == "int" else n
+        except (ValueError, OverflowError):
+            raise ValueError(f"{f.label}: harus berupa angka") from None
+        if (f.lo is not None and not n >= f.lo) or (f.hi is not None and not n <= f.hi):
+            raise ValueError(f"{f.label}: harus antara {f.lo:g} dan {f.hi:g}")
+        return n
+    if f.kind == "time":
+        if not str(v or "").strip():
+            return ""
+        t = hhmm(v)
+        if not t:
+            raise ValueError(f"{f.label}: tulis jam seperti 22:00")
+        return t
+    if f.kind == "choice":
+        if v not in [c[0] for c in f.choices]:
+            raise ValueError(f"{f.label}: pilihan tidak dikenal")
+        return v
+    if f.kind == "json":
+        return v
+    s = "".join(ch for ch in str(v if v is not None else "") if ch >= " " and ch != "\x7f").strip()
+    if len(s) > 4000:
+        raise ValueError(f"{f.label}: terlalu panjang")
+    if f.key == "rtsp_url" and s and not re.match(r"rtsps?://[^\s/]+", s):
+        raise ValueError("Alamat kamera harus diawali rtsp://")
+    if f.key == "update_repo" and not re.fullmatch(r"[\w.-]+/[\w.-]+", s):
+        raise ValueError("Repo GitHub: tulis seperti nama/repo")
+    return s
+
+
+def clean_zones(raw: Any) -> list[dict]:
+    """Zona = poligon 0..1. Jenis: bahaya (langsung bahaya) atau abaikan (tidak dilihat)."""
+    out = []
+    for z in raw if isinstance(raw, list) else []:
+        try:
+            pts = [[min(1.0, max(0.0, float(x))), min(1.0, max(0.0, float(y)))] for x, y in z["points"]][:24]
+        except (KeyError, TypeError, ValueError):
+            continue
+        if len(pts) >= 3 and z.get("type") in ("bahaya", "abaikan"):
+            out.append({"type": z["type"], "name": str(z.get("name") or "")[:40], "points": pts})
+    return out[:20]
+
+
+class Config:
+    def __init__(self, path: pathlib.Path | None = None):
+        self.path = path or DATA / "config.json"
+        self._lock = threading.RLock()
+        self._v: dict[str, Any] = {}
+        self._listeners: list = []
+        self.load()
+
+    def __getattr__(self, key: str):
+        if key.startswith("_") or key not in BY_KEY:
+            raise AttributeError(key)
+        return self._v.get(key, BY_KEY[key].default)
+
+    @property
+    def mode(self) -> str:
+        m = self._v.get("mode")
+        return m if m in MODES else "normal"
+
+    def load(self):
+        for p in (self.path, self.path.with_suffix(".bak")):
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    self._v = self._clean(raw)
+                    return
+            except (OSError, ValueError):
+                continue
+        self._v = self._import_old()
+        self._save()
+
+    def _clean(self, raw: dict) -> dict:
+        out = {"mode": raw["mode"]} if raw.get("mode") in MODES else {}
+        for k, v in raw.items():
+            if k == "zones":
+                out[k] = clean_zones(v)
+            elif k in BY_KEY:
+                try:
+                    out[k] = coerce(BY_KEY[k], v)
+                except ValueError as e:
+                    log.warning("Pengaturan %s memakai nilai bawaan: %s", k, e)
+        return out
+
+    def _import_old(self) -> dict:
+        """Pindahkan pengaturan dari .env sistem lama. File .env sendiri tidak diubah."""
+        env = {**read_env_file(), **{k: v for k, v in os.environ.items() if k in {f.env for f in FIELDS}}}
+        out: dict[str, Any] = {}
+        for f in FIELDS:
+            raw = env.get(f.env, "") if f.env else ""
+            if raw == "":
+                continue
+            try:
+                out[f.key] = coerce(f, raw)
+            except ValueError as e:
+                if f.kind in ("int", "float") and f.lo is not None and f.hi is not None:
+                    try:
+                        out[f.key] = coerce(f, min(f.hi, max(f.lo, float(raw))))
+                        continue
+                    except ValueError:
+                        pass
+                log.warning("Nilai lama %s dilewati: %s", f.env, e)
+        keys = ",".join(x.strip() for x in (env.get("DEEPSEEK_API_KEY", ""), env.get("DEEPSEEK_API_KEY_2", ""), env.get("DEEPSEEK_API_KEYS", "")) if x.strip())
+        if keys:
+            out["ai_keys"] = keys
+        out["gdrive_mode"] = {"off": "mati", "suspicious": "waspada", "all_clips": "kejadian"}.get(env.get("GDRIVE_BACKUP_MODE", ""), "semua")
+        if env.get("AUTO_UPDATE_ENABLED", "1").lower() in ("0", "false", "no", "off"):
+            out["update_mode"] = "mati"
+        if env.get("RECORDING_RETENTION_ENABLED", "0").lower() in ("1", "true", "yes", "on"):
+            out["keep_days"] = int(float(env.get("RETENTION_DAYS", "7") or 7))
+        if env.get("PRIVACY_MODE", "0").lower() in ("1", "true", "yes", "on"):
+            out["mode"] = "privasi"
+        elif env.get("INSTANT_ALARM", "0").lower() in ("1", "true", "yes", "on"):
+            out["mode"] = "siaga"
+        box = [p for p in env.get("DANGER_ROI", "").split(",") if p.strip()]
+        if len(box) == 4:
+            try:
+                x1, y1, x2, y2 = map(float, box)
+                out["zones"] = clean_zones([{"type": "bahaya", "name": "Zona lama", "points": [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]}])
+            except ValueError:
+                pass
+        return out
+
+    def _save(self):
+        data = json.dumps(self._v, ensure_ascii=False, indent=1).encode()
+        for p in (self.path, self.path.with_suffix(".bak")):
+            atomic_write(p, data)
+            if not WINDOWS:
+                os.chmod(p, 0o600)
+
+    def update(self, changes: dict[str, Any]) -> list[str]:
+        """Simpan perubahan. Semua diperiksa dulu, jadi tidak ada perubahan yang tersimpan setengah."""
+        clean: dict[str, Any] = {}
+        for k, v in changes.items():
+            if k == "mode":
+                if v not in MODES:
+                    raise ValueError("Mode tidak dikenal")
+                clean[k] = v
+            elif k == "zones":
+                clean[k] = clean_zones(v)
+            elif k in BY_KEY:
+                clean[k] = coerce(BY_KEY[k], v)
+            else:
+                raise ValueError(f"Pengaturan tidak dikenal: {k}")
+        with self._lock:
+            changed = [k for k, v in clean.items() if self._v.get(k, BY_KEY[k].default if k in BY_KEY else None) != v]
+            if changed:
+                self._v.update(clean)
+                self._save()
+        for fn in self._listeners if changed else ():
+            try:
+                fn(changed)
+            except Exception:
+                log.exception("Gagal menerapkan pengaturan")
+        return changed
+
+    def on_change(self, fn):
+        self._listeners.append(fn)
+
+    def public(self) -> list[dict]:
+        """Daftar pengaturan untuk halaman Atur. Isi rahasia tidak pernah dikirim keluar."""
+        out = []
+        for f in FIELDS:
+            if not f.group:
+                continue
+            v = getattr(self, f.key)
+            d = {"key": f.key, "kind": f.kind, "group": f.group, "label": f.label, "help": f.help, "restart": f.restart}
+            if f.kind == "secret":
+                d["is_set"] = bool(v)
+                if f.key == "rtsp_url" and v:
+                    d["hint"] = mask(v)
+            else:
+                d["value"] = v
+            if f.lo is not None:
+                d["min"], d["max"] = f.lo, f.hi
+            if f.choices:
+                d["choices"] = f.choices
+            out.append(d)
+        return out
+
+
+setup_dirs()
+cfg = Config()

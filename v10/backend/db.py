@@ -14,6 +14,7 @@ import json
 import pathlib
 import sqlite3
 import threading
+import time
 from .settings import IS_VERCEL, cfg
 
 _lock = threading.Lock()
@@ -114,23 +115,65 @@ CREATE TABLE IF NOT EXISTS known_faces (
 """
 
 
-def _heal_sqlite_files(p: pathlib.Path, hard_reset: bool = False):
-    """Pulihkan otomatis error 'disk I/O error' SQLite Windows akibat file -wal/-shm nyangkut atau korup."""
+_CORRUPT_MSGS = ("database disk image is malformed", "file is not a database", "database corrupt")
+_SALVAGE_TABLES = ("ptz_presets", "known_faces", "plates", "events", "audit_logs")
+_salvage_from: dict[str, pathlib.Path] = {}
+
+
+def _is_corrupt(p: pathlib.Path) -> bool:
+    """Pastikan file benar-benar rusak (bukan sekadar terkunci/sibuk) sebelum disingkirkan."""
+    try:
+        con = sqlite3.connect(str(p), timeout=5.0)
+        try:
+            return str(con.execute("PRAGMA quick_check(1)").fetchone()[0]).lower() != "ok"
+        finally:
+            con.close()
+    except sqlite3.OperationalError:
+        return False
+    except sqlite3.DatabaseError:
+        return True
+
+
+def _quarantine_corrupt_db(p: pathlib.Path):
+    """Singkirkan database rusak beserta file pendampingnya (diganti nama, tidak pernah dihapus)."""
     global _initialized_path
+    tag = f".corrupt_{int(datetime.datetime.now().timestamp())}"
+    bak = pathlib.Path(f"{p}{tag}")
+    try:
+        p.rename(bak)
+    except OSError:
+        return
     for suf in ("-wal", "-shm", "-journal"):
-        side = pathlib.Path(str(p) + suf)
+        side = pathlib.Path(f"{p}{suf}")
         try:
             if side.is_file():
-                side.unlink()
+                side.rename(pathlib.Path(f"{bak}{suf}"))
         except OSError:
             pass
-    if hard_reset and p.is_file():
-        try:
-            bak = pathlib.Path(f"{p}.corrupt_{int(datetime.datetime.now().timestamp())}")
-            p.rename(bak)
-        except OSError:
-            pass
+    _salvage_from[str(p)] = bak
     _initialized_path = None
+
+
+def _salvage(con: sqlite3.Connection, bak: pathlib.Path):
+    """Selamatkan baris yang masih terbaca (preset, wajah keluarga, plat, kejadian) dari database rusak."""
+    try:
+        old = sqlite3.connect(str(bak), timeout=5.0)
+    except sqlite3.Error:
+        return
+    try:
+        for tbl in _SALVAGE_TABLES:
+            try:
+                new_cols = {r[1] for r in con.execute(f"PRAGMA table_info({tbl})")}
+                cur = old.execute(f"SELECT * FROM {tbl}")
+                cols = [c[0] for c in cur.description]
+                keep = [i for i, c in enumerate(cols) if c in new_cols]
+                sql = f"INSERT OR IGNORE INTO {tbl} ({','.join(cols[i] for i in keep)}) VALUES ({','.join('?' * len(keep))})"
+                for row in cur:
+                    con.execute(sql, [row[i] for i in keep])
+            except sqlite3.DatabaseError:
+                continue
+    finally:
+        old.close()
 
 
 @contextlib.contextmanager
@@ -143,17 +186,16 @@ def _connect(db_path: pathlib.Path | None = None):
         con.execute("PRAGMA busy_timeout=10000")
         yield con
         con.commit()
-    except sqlite3.OperationalError as e:
+    except sqlite3.DatabaseError as e:
         try:
             con.rollback()
         except Exception:
             pass
-        em = str(e).lower()
-        if any(k in em for k in ("disk i/o", "malformed", "corrupt", "not a database")):
-            con.close()
-            _heal_sqlite_files(p, hard_reset=("malformed" in em or "corrupt" in em))
+        con.close()
+        if any(k in str(e).lower() for k in _CORRUPT_MSGS) and p.is_file() and _is_corrupt(p):
+            _quarantine_corrupt_db(p)
         raise
-    except Exception:
+    except BaseException:
         try:
             con.rollback()
         except Exception:
@@ -174,7 +216,7 @@ def init_db(db_path: pathlib.Path | None = None):
     with _lock:
         if _initialized_path == p and p.is_file():
             return
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 with _connect(p) as con:
                     con.executescript(SCHEMA_SQL)
@@ -183,12 +225,16 @@ def init_db(db_path: pathlib.Path | None = None):
                         con.execute("ALTER TABLE events ADD COLUMN person_profile TEXT NOT NULL DEFAULT '{}'")
                     if "threat_score" not in cols:
                         con.execute("ALTER TABLE events ADD COLUMN threat_score INTEGER NOT NULL DEFAULT 0")
+                    bak = _salvage_from.pop(str(p), None)
+                    if bak is not None:
+                        _salvage(con, bak)
                 _initialized_path = p
                 return
-            except sqlite3.OperationalError:
-                _heal_sqlite_files(p, hard_reset=(attempt == 1))
-                if attempt == 1:
+            except sqlite3.DatabaseError:
+                # File rusak sudah disingkirkan oleh _connect(); selain itu (terkunci/sibuk) cukup coba lagi.
+                if attempt == 2:
                     raise
+                time.sleep(0.3)
 
 
 def list_ptz_presets(db_path: pathlib.Path | None = None) -> list[dict]:
@@ -373,22 +419,53 @@ def update_event_ai(
                 )
 
 
-def list_events(limit: int = 50, suspicious_only: bool = False, q: str = "", db_path: pathlib.Path | None = None) -> list[dict]:
+def list_events(
+    limit: int = 50,
+    suspicious_only: bool = False,
+    q: str = "",
+    db_path: pathlib.Path | None = None,
+    *,
+    offset: int = 0,
+    category: str = "",
+    since: str = "",
+    until: str = "",
+    max_limit: int = 300,
+) -> list[dict]:
+    return query_events(
+        limit=limit, suspicious_only=suspicious_only, q=q, db_path=db_path, offset=offset,
+        category=category, since=since, until=until, max_limit=max_limit,
+    )[0]
+
+
+def query_events(
+    limit: int = 50, suspicious_only: bool = False, q: str = "", db_path: pathlib.Path | None = None,
+    offset: int = 0, category: str = "", since: str = "", until: str = "", max_limit: int = 300,
+) -> tuple[list[dict], int]:
+    """Ambil kejadian terbaru + jumlah total yang cocok. since/until: 'YYYY-MM-DD HH:MM:SS' (until eksklusif)."""
     init_db(db_path)
-    lim = max(1, min(300, int(limit or 50)))
+    lim = max(1, min(max_limit, int(limit or 50)))
     clauses = []
     params: list = []
     if suspicious_only:
         clauses.append("suspicious=1")
+    if category:
+        clauses.append("category=?")
+        params.append(category)
+    if since:
+        clauses.append("ts >= ?")
+        params.append(since)
+    if until:
+        clauses.append("ts < ?")
+        params.append(until)
     if q.strip():
         like = f"%{q.strip()}%"
         clauses.append("(label LIKE ? OR ai_summary LIKE ? OR plate_number LIKE ? OR reasons LIKE ? OR person_profile LIKE ?)")
         params.extend([like, like, like, like, like])
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-    params.append(lim)
     with _lock:
         with _connect(db_path) as con:
-            rows = con.execute(f"SELECT * FROM events {where} ORDER BY id DESC LIMIT ?", params).fetchall()
+            total = int(con.execute(f"SELECT COUNT(*) FROM events {where}", params).fetchone()[0])
+            rows = con.execute(f"SELECT * FROM events {where} ORDER BY id DESC LIMIT ? OFFSET ?", [*params, lim, max(0, int(offset))]).fetchall()
     out = []
     for r in rows:
         d = dict(r)
@@ -404,7 +481,14 @@ def list_events(limit: int = 50, suspicious_only: bool = False, q: str = "", db_
         d["threat_score"] = int(d.get("threat_score") or d["person_profile"].get("threat_score") or 0)
         d["suspicious"] = bool(d.get("suspicious"))
         out.append(d)
-    return out
+    return out, total
+
+
+def set_event_plate(uid: str, plate: str, db_path: pathlib.Path | None = None):
+    init_db(db_path)
+    with _lock:
+        with _connect(db_path) as con:
+            con.execute("UPDATE events SET plate_number=? WHERE uid=?", (plate, uid))
 
 
 def upsert_plate(plate: str, vehicle_type: str = "Kendaraan", photo_path: str = "", db_path: pathlib.Path | None = None):
@@ -464,6 +548,8 @@ def compute_analytics(days: int = 7, db_path: pathlib.Path | None = None) -> dic
     since = (datetime.datetime.now() - datetime.timedelta(days=max(1, days))).strftime("%Y-%m-%d 00:00:00")
     by_day: dict[str, dict[str, int]] = {}
     by_hour = [0] * 24
+    by_hour_sus = [0] * 24
+    by_cat: dict[str, int] = {}
     total = suspicious = 0
     with _lock:
         with _connect(db_path) as con:
@@ -473,6 +559,7 @@ def compute_analytics(days: int = 7, db_path: pathlib.Path | None = None) -> dic
         is_sus = bool(r["suspicious"])
         if is_sus:
             suspicious += 1
+        by_cat[r["category"]] = by_cat.get(r["category"], 0) + 1
         ts = str(r["ts"] or "")
         day = ts[:10]
         if day:
@@ -484,8 +571,9 @@ def compute_analytics(days: int = 7, db_path: pathlib.Path | None = None) -> dic
             hr = int(ts[11:13])
             if 0 <= hr <= 23:
                 by_hour[hr] += 1
+                by_hour_sus[hr] += int(is_sus)
     daily = [{"day": k, "total": v["total"], "suspicious": v["suspicious"]} for k, v in sorted(by_day.items())]
-    return {"total": total, "suspicious": suspicious, "daily": daily, "hourly": by_hour}
+    return {"total": total, "suspicious": suspicious, "daily": daily, "hourly": by_hour, "hourly_suspicious": by_hour_sus, "by_category": by_cat}
 
 
 def export_audit_csv(limit: int = 500, db_path: pathlib.Path | None = None) -> bytes:
@@ -535,6 +623,52 @@ def pop_ai_job(db_path: pathlib.Path | None = None) -> dict | None:
             d = dict(row)
             d["payload"] = json.loads(d["payload_json"])
             return d
+
+
+def requeue_stuck_ai_jobs(max_attempts: int = 3, max_age_hours: int = 24, db_path: pathlib.Path | None = None) -> int:
+    """Saat server baru hidup: lanjutkan analisis yang terputus di tengah jalan, lewati yang sudah basi."""
+    init_db(db_path)
+    oldest = (datetime.datetime.now() - datetime.timedelta(hours=max_age_hours)).strftime("%Y-%m-%d %H:%M:%S")
+    with _lock:
+        with _connect(db_path) as con:
+            con.execute(
+                "UPDATE ai_queue SET status='failed', last_error='kedaluwarsa' WHERE status IN ('queued','running') AND (created_ts < ? OR (status='running' AND attempts >= ?))",
+                (oldest, max_attempts),
+            )
+            return con.execute("UPDATE ai_queue SET status='queued' WHERE status='running'").rowcount
+
+
+def prune_history(motion_days: int = 90, queue_days: int = 3, audit_keep: int = 20000, db_path: pathlib.Path | None = None) -> int:
+    """Jaga database tetap kecil: buang antrean AI selesai, audit sangat lama, dan log 'Gerakan' biasa yang sudah lama."""
+    init_db(db_path)
+    now = datetime.datetime.now()
+    old_q = (now - datetime.timedelta(days=queue_days)).strftime("%Y-%m-%d %H:%M:%S")
+    old_m = (now - datetime.timedelta(days=motion_days)).strftime("%Y-%m-%d %H:%M:%S")
+    with _lock:
+        with _connect(db_path) as con:
+            n = con.execute("DELETE FROM ai_queue WHERE status IN ('done','failed') AND created_ts < ?", (old_q,)).rowcount
+            n += con.execute("DELETE FROM events WHERE category='motion' AND suspicious=0 AND ts < ?", (old_m,)).rowcount
+            n += con.execute("DELETE FROM audit_logs WHERE id <= (SELECT MAX(id) FROM audit_logs) - ?", (audit_keep,)).rowcount
+    return n
+
+
+def suspicious_uids(limit: int = 2000, db_path: pathlib.Path | None = None) -> set[str]:
+    init_db(db_path)
+    with _lock:
+        with _connect(db_path) as con:
+            return {r["uid"] for r in con.execute("SELECT uid FROM events WHERE suspicious=1 ORDER BY id DESC LIMIT ?", (limit,))}
+
+
+def delete_event(uid: str, db_path: pathlib.Path | None = None) -> dict | None:
+    init_db(db_path)
+    with _lock:
+        with _connect(db_path) as con:
+            row = con.execute("SELECT * FROM events WHERE uid=?", (uid,)).fetchone()
+            if not row:
+                return None
+            con.execute("DELETE FROM events WHERE uid=?", (uid,))
+            con.execute("DELETE FROM ai_queue WHERE event_uid=?", (uid,))
+    return dict(row)
 
 
 def finish_ai_job(job_id: int, ok: bool, error: str = "", db_path: pathlib.Path | None = None):
