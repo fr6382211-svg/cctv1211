@@ -44,7 +44,7 @@ def run_setup(quiet: bool = False) -> str:
         return "Hanya untuk laptop Windows"
     if session_zero():
         return "Sudah aktif: server ini menyala sebelum login"
-    subprocess.Popen(setup_command(is_admin(), quiet), creationflags=NO_WINDOW)
+    subprocess.Popen(setup_command(is_admin(), quiet), stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     return "Sedang dipasang" if is_admin() else "Klik Ya pada jendela Windows yang muncul di laptop server"
 
 

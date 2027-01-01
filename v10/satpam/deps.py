@@ -27,7 +27,7 @@ def loop(stop: threading.Event):
         for m in missing:
             state[m] = "dipasang"
             try:
-                r = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-input", NEEDED[m]],
+                r = subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--no-input", NEEDED[m]], stdin=subprocess.DEVNULL,
                                    capture_output=True, text=True, errors="ignore", timeout=1200, creationflags=NO_WINDOW)
                 importlib.invalidate_caches()
                 state[m] = "siap" if r.returncode == 0 else (r.stderr.strip().splitlines() or ["gagal"])[-1][:120]

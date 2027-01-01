@@ -1,9 +1,9 @@
 @echo off
 setlocal EnableDelayedExpansion
-title UPDATE OTOMATIS KE CCTV SATPAM v12 (TANPA GIT & TANPA KEYBOARD)
+title UPDATE OTOMATIS CCTV SATPAM (TANPA GIT & TANPA KEYBOARD)
 
 echo ==============================================================
-echo   UPDATE OTOMATIS KE CCTV SATPAM v12 (TANPA GIT, CUKUP KLIK!)
+echo   UPDATE OTOMATIS CCTV SATPAM (TANPA GIT, CUKUP KLIK!)
 echo   Tidak perlu mengetik apa pun. Tunggu sampai selesai...
 echo ==============================================================
 echo.
@@ -33,7 +33,7 @@ if "%PROJ:~-1%"=="\" set "PROJ=%PROJ:~0,-1%"
 echo [1/4] Folder CCTV ditemukan: "%PROJ%"
 cd /d "%PROJ%"
 
-echo [2/4] Mengunduh kode terbaru CCTV Satpam v10 dari GitHub ^(tanpa git^)...
+echo [2/4] Mengunduh kode terbaru CCTV Satpam dari GitHub ^(tanpa git^)...
 powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; " ^
   "$zip=Join-Path $env:TEMP 'cctv_v10_repo.zip'; $ext=Join-Path $env:TEMP 'cctv_v10_repo_ext'; " ^
@@ -46,16 +46,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$nested=Join-Path $v10dst 'v10'; if(Test-Path $nested){Remove-Item $nested -Recurse -Force -ErrorAction SilentlyContinue}; " ^
   "Get-ChildItem -Path (Join-Path $v10dst 'backend') -Directory -Recurse -Filter '__pycache__' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue; " ^
   "Remove-Item $zip -Force -ErrorAction SilentlyContinue; Remove-Item $ext -Recurse -Force -ErrorAction SilentlyContinue; " ^
-  "Write-Host '      Kode v10 berhasil diperbarui! (.env, data, dan venv aman)'"
+  "Write-Host '      Kode terbaru berhasil diperbarui! (.env, data, dan venv aman)'"
 if errorlevel 1 (
-    echo [GAGAL] Unduhan v10 dari GitHub gagal. Cek koneksi internet laptop lama.
+    echo [GAGAL] Unduhan dari GitHub gagal. Cek koneksi internet laptop lama.
     timeout /t 12 /nobreak >nul
     exit /b 1
 )
 
-echo [3/4] Memperbarui Auto-Start Windows ke v10...
+echo [3/4] Memperbarui Auto-Start Windows...
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut([Environment]::GetFolderPath('Startup')+'\CCTV Satpam.lnk'); $s.TargetPath='%PROJ%\v10\scripts\run_v10.bat'; $s.WorkingDirectory='%PROJ%'; $s.WindowStyle=7; $s.Save()" >nul 2>&1
 
-echo [4/4] Menjalankan perpindahan aman ke v10 ^(auto-rollback 2 menit^)...
+echo [4/4] Mengganti server dengan versi terbaru...
 call "%PROJ%\v10\scripts\switch_to_v10.bat"
 exit /b %errorlevel%
