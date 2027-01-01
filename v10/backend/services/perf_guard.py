@@ -15,6 +15,7 @@ import sqlite3
 import tempfile
 import threading
 import time
+from .. import db
 from ..settings import IS_VERCEL, cfg
 
 
@@ -97,11 +98,24 @@ class PerfGuardService:
         _prune(cfg.DATA_DIR / "sweep180", "*.mp4", sweep_cutoff, keep_min=3)
         _prune(cfg.DATA_DIR / "foto", "*.jpg", cutoff, keep_min=20)
         _prune(cfg.DATA_DIR / "klip", "*.mp4", cutoff, keep_min=10)
+        _prune(cfg.DATA_DIR / "klip", "*_raw.mp4", tmp_cutoff, keep_min=0)
+        # Foto mentah timelapse (1.440/hari) dibuang setelah videonya jadi, atau paling lama sesuai batas umur
+        tl_dir = cfg.DATA_DIR / "timelapse"
+        today = datetime.datetime.now().strftime("%Y-%m-%d")
+        for day_dir in (d for d in (tl_dir.iterdir() if tl_dir.is_dir() else ()) if d.is_dir() and d.name < today):
+            video = tl_dir / f"timelapse_{day_dir.name}.mp4"
+            done = video.is_file() and video.stat().st_mtime < tmp_cutoff
+            _prune(day_dir, "*", time.time() - (2 * 86400) if done else cutoff, keep_min=0)
+            try:
+                day_dir.rmdir()  # hanya berhasil bila sudah kosong
+            except OSError:
+                pass
         _prune(pathlib.Path(tempfile.gettempdir()), "cctv_live_*.mp4", tmp_cutoff, keep_min=0)
 
-        # 2) SQLite WAL checkpoint agar file .db-wal tetap kecil
+        # 2) Ringkas riwayat database & checkpoint WAL
         wal_ok = True
         try:
+            db.prune_history()
             if cfg.DB_PATH.is_file():
                 con = sqlite3.connect(str(cfg.DB_PATH), timeout=5.0)
                 con.execute("PRAGMA wal_checkpoint(PASSIVE)")

@@ -145,7 +145,7 @@ def render_tg_live_html() -> str:
             if (ev.receiver && 'jitterBufferTarget' in ev.receiver) ev.receiver.jitterBufferTarget = 0;
           } catch {}
           if (ev.streams[0]) {
-            vid.srcObject = ev.streams[0];
+            if (vid.srcObject !== ev.streams[0]) vid.srcObject = ev.streams[0];
             vid.muted = muted;
             const promote = () => {
               if (vid.videoWidth > 0) {
@@ -159,7 +159,7 @@ def render_tg_live_html() -> str:
             };
             vid.onloadeddata = promote;
             vid.onplaying = promote;
-            vid.play().catch(() => { vid.muted = true; vid.play().catch(() => {}); });
+            vid.play().catch((e) => { if (e && e.name === 'NotAllowedError') { vid.muted = true; vid.play().catch(() => {}); } });
           }
         };
         const offer = await conn.createOffer();
@@ -229,16 +229,17 @@ def render_tg_live_html() -> str:
       if (d.found && d.profile) renderPerson(d.profile, d.summary || '');
       else showToast(d.message || 'Area kosong / aman');
     }
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
     function renderPerson(p, summary = '') {
       if (!p || !p.activity) return;
       personBody.className = '';
       personBody.innerHTML =
-        '<div><b>Status:</b> ' + (p.danger_verdict || 'AMAN') + ' (' + (p.threat_score || 0) + '/100) · ' + (p.identity_label || 'Belum teridentifikasi') + '</div>' +
-        '<div><b>Sedang Apa:</b> ' + p.activity + '</div>' +
-        '<div><b>Pakaian:</b> ' + (p.clothing || '-') + '</div>' +
-        '<div><b>Ciri-Ciri:</b> ' + (p.traits || '-') + '</div>' +
-        '<div><b>Gerak-Gerik:</b> ' + (p.behavior || '-') + '</div>' +
-        (summary ? '<div style="margin-top:4px;color:#6ee7b7">🤖 ' + summary + '</div>' : '');
+        '<div><b>Status:</b> ' + esc(p.danger_verdict || 'AMAN') + ' (' + Number(p.threat_score || 0) + '/100) · ' + esc(p.identity_label || 'Belum teridentifikasi') + '</div>' +
+        '<div><b>Sedang Apa:</b> ' + esc(p.activity) + '</div>' +
+        '<div><b>Pakaian:</b> ' + esc(p.clothing || '-') + '</div>' +
+        '<div><b>Ciri-Ciri:</b> ' + esc(p.traits || '-') + '</div>' +
+        '<div><b>Gerak-Gerik:</b> ' + esc(p.behavior || '-') + '</div>' +
+        (summary ? '<div style="margin-top:4px;color:#6ee7b7">🤖 ' + esc(summary) + '</div>' : '');
     }
     async function pollStatus() {
       try {
@@ -257,9 +258,13 @@ def render_tg_live_html() -> str:
         lightBtn.textContent = lightActive ? '🌑 Matikan Lampu' : '💡 Lampu CCTV';
         if (Array.isArray(st.ptz_presets) && st.ptz_presets.length) {
           presetWrap.classList.remove('hidden');
-          presetBtns.innerHTML = st.ptz_presets.map(p =>
-            '<button style="padding:6px 10px;font-size:11px" onclick="gotoPreset(' + p.id + ', \'' + String(p.name).replace(/'/g, '') + '\')">' + (p.is_home ? '🏠 ' : '📍 ') + p.name + '</button>'
-          ).join('');
+          presetBtns.replaceChildren(...st.ptz_presets.map((p) => {
+            const b = document.createElement('button');
+            b.style.cssText = 'padding:6px 10px;font-size:11px';
+            b.textContent = (p.is_home ? '🏠 ' : '📍 ') + p.name;
+            b.onclick = () => gotoPreset(p.id, p.name);
+            return b;
+          }));
         }
         if (st.latest_person && st.latest_person.activity) renderPerson(st.latest_person);
       } catch {}

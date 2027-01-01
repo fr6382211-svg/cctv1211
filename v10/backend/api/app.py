@@ -3,8 +3,13 @@ Menyajikan API REST + WebRTC SDP proxy + Google Drive Range streaming + Frontend
 from __future__ import annotations
 
 import asyncio
+import datetime
+import email
+import email.policy
+import re
 import shutil
 import subprocess
+import threading
 import time
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,7 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
 from .. import db
-from ..ai import deepseek_pool
+from ..ai import deepseek_pool, plate_ocr
 from ..services import audio as audio_svc
 from ..services import auth as auth_svc
 from ..services import ezviz_cloud as ezviz_svc
@@ -25,10 +30,11 @@ from ..services import storage as storage_svc
 from ..services import sweep180 as sweep_svc
 from ..services import tg_bot as tg_bot_svc
 from ..services import tg_live_page
+from ..services import deps as deps_svc
 from ..services import timelapse as timelapse_svc
 from ..services import tunnel as tunnel_svc
 from ..services import updater as updater_svc
-from ..settings import BASE_DIR, V10_DIR, cfg
+from ..settings import BASE_DIR, IS_VERCEL, V10_DIR, cfg
 from ..video.detector import detector
 from ..video.hub import hub
 from ..video.recorder import recorder
@@ -54,6 +60,42 @@ app.add_middleware(
 )
 
 
+class _FreshStatusAfterWrite:
+    """Setelah perintah apa pun (POST/DELETE), /api/status harus langsung memuat keadaan baru, bukan cache."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            if scope["type"] == "http" and scope["method"] not in ("GET", "HEAD", "OPTIONS"):
+                global _status_cache_ts
+                _status_cache_ts = 0.0
+
+
+app.add_middleware(_FreshStatusAfterWrite)
+
+
+def _via_tunnel(request: Request) -> bool:
+    return bool(request.headers.get("cf-connecting-ip") or request.headers.get("cf-ray"))
+
+
+def _client_ip(request: Request) -> str:
+    # uvicorn sudah mengganti client.host dengan X-Forwarded-For, tetapi hanya untuk koneksi dari cloudflared (loopback)
+    return request.client.host if request.client else ""
+
+
+def _in_background(name: str, fn) -> None:
+    def _run():
+        try:
+            fn()
+        except Exception as e:
+            print(f"[v10] {name} gagal: {str(e)[:200]}", flush=True)
+    threading.Thread(target=_run, daemon=True, name=name).start()
+
+
 def _extract_token(request: Request) -> str:
     hdr = request.headers.get("authorization") or ""
     if hdr.lower().startswith("bearer "):
@@ -73,6 +115,12 @@ def require_admin(user: dict = Depends(require_auth)) -> dict:
     if user.get("role") != "admin":
         raise HTTPException(403, "Akses khusus Admin. Akun Anda dalam mode View-Only.")
     return user
+
+
+def _only_sent(req: BaseModel, updates: dict[str, str], field_to_env: dict[str, str]) -> dict[str, str]:
+    """Kolom yang tidak dikirim aplikasi dibiarkan apa adanya, bukan dikosongkan."""
+    skip = {env for field, env in field_to_env.items() if field not in req.model_fields_set}
+    return {k: v for k, v in updates.items() if k not in skip}
 
 
 # --- Models ---
@@ -146,7 +194,14 @@ class PatrolConfigReq(BaseModel):
 
 
 class AlarmReq(BaseModel):
-    enabled: bool
+    enabled: bool | None = None
+    instant_alarm: bool | None = None  # nama yang dipakai aplikasi Flutter
+
+    def value(self) -> bool:
+        v = self.enabled if self.enabled is not None else self.instant_alarm
+        if v is None:
+            raise HTTPException(422, "Isi 'enabled' dengan true atau false.")
+        return v
 
 
 class SirenTriggerReq(BaseModel):
@@ -243,10 +298,21 @@ def app_version():
 
 @app.post("/api/auth/login")
 def login_ep(req: LoginReq, response: Response, request: Request):
+    ip = _client_ip(request)
+    wait_s = auth_svc.login_retry_after(ip)
+    if wait_s > 0:
+        raise HTTPException(429, f"Terlalu banyak percobaan login. Coba lagi {max(1, round(wait_s / 60))} menit lagi.", headers={"Retry-After": str(wait_s)})
+    if _via_tunnel(request) and req.password == auth_svc.PLACEHOLDER_WEB_PASS:
+        auth_svc.record_login_result(ip, False)
+        raise HTTPException(403, "Password bawaan tidak bisa dipakai dari internet. Ganti WEB_PASS di file .env laptop lebih dulu.")
     try:
         sess = auth_svc.sign_in(req.email, req.password)
     except PermissionError as e:
+        auth_svc.record_login_result(ip, False)
         raise HTTPException(401, str(e))
+    except ConnectionError as e:
+        raise HTTPException(503, str(e))
+    auth_svc.record_login_result(ip, True)
     response.set_cookie("cctv_token", sess["access_token"], httponly=True, samesite="lax", max_age=86400 * 7)
     db.record_audit(sess["email"], sess["role"], "login", "Login v10", request.client.host if request.client else "")
     return sess
@@ -260,17 +326,42 @@ def refresh_ep(req: RefreshReq):
     return res
 
 
+@app.get("/api/auth/state")
+def auth_state_ep():
+    """Dipanggil aplikasi Flutter sebelum login. Akun admin v10 selalu dibuat lewat .env / Supabase."""
+    return {"ok": True, "needs_admin": False, "version": "20.0"}
+
+
 @app.get("/api/auth/me")
 def me_ep(user: dict = Depends(require_auth)):
     return {"ok": True, "email": user["email"], "role": user["role"]}
 
 
 # --- Video Hub, WebRTC & Camera Watchdog ---
+def _listen_only_sdp(sdp: str) -> str:
+    """Buang hak mengirim suara dari SDP, supaya speaker kamera tidak bisa dipakai tanpa izin."""
+    to_listen = {"sendrecv": "recvonly", "sendonly": "inactive"}
+    sections = re.split(r"(?m)^(?=m=)", sdp)
+    session = re.search(r"(?m)^a=(sendrecv|sendonly|recvonly|inactive)\r?$", sections[0])
+    default = session.group(1) if session else "sendrecv"
+    for i, sec in enumerate(sections):
+        if not sec.startswith("m=audio"):
+            continue
+        found = re.search(r"(?m)^a=(sendrecv|sendonly|recvonly|inactive)\r?$", sec)
+        want = found.group(1) if found else default
+        body = re.sub(r"(?m)^a=(sendrecv|sendonly|recvonly|inactive)\r?\n?", "", sec)
+        if body and not body.endswith("\n"):
+            body += "\r\n"
+        sections[i] = f"{body}a={to_listen.get(want, want)}\r\n"
+    return "".join(sections)
+
+
 @app.post("/api/webrtc/offer")
 def webrtc_offer_ep(req: WebRTCOfferReq, user: dict = Depends(require_auth)):
     if req.mode == "talk" and user.get("role") != "admin":
         raise HTTPException(403, "Komunikasi dua arah khusus Admin.")
-    ok, ans = hub.exchange_webrtc_sdp(req.sdp)
+    may_talk = user.get("role") == "admin" and cfg.TWO_WAY_AUDIO_ENABLED
+    ok, ans = hub.exchange_webrtc_sdp(req.sdp if may_talk else _listen_only_sdp(req.sdp))
     if not ok:
         raise HTTPException(503, ans)
     return {"ok": True, "sdp": ans, "audio_info": hub.stream_audio_info()}
@@ -347,9 +438,25 @@ async def audio_live_mp3_ep(request: Request, level: str = "", gain: float = 0.0
     )
 
 
+def _first_multipart_file(content_type: str, body: bytes) -> tuple[bytes, str]:
+    """Ambil berkas pertama dari form multipart (tanpa paket python-multipart)."""
+    msg = email.message_from_bytes(b"Content-Type: " + content_type.encode("latin-1", "ignore") + b"\r\n\r\n" + body, policy=email.policy.HTTP)
+    for part in msg.iter_parts() if msg.is_multipart() else []:
+        if part.get_filename():
+            return part.get_payload(decode=True) or b"", part.get_content_type()
+    return b"", ""
+
+
+@app.post("/api/audio/talk")
 @app.post("/api/audio/talk-clip")
 async def audio_talk_clip_ep(request: Request, user: dict = Depends(require_admin)):
-    ct = (request.headers.get("content-type") or "").lower()
+    if int(request.headers.get("content-length") or 0) > 9 * 1024 * 1024:
+        raise HTTPException(413, "Ukuran pesan suara terlalu besar (maks 8 MB).")
+    ct = request.headers.get("content-type") or ""
+    data = await request.body()
+    if ct.lower().startswith("multipart/form-data"):
+        data, ct = _first_multipart_file(ct, data)
+    ct = ct.lower()
     ext = ".webm"
     if "ogg" in ct:
         ext = ".ogg"
@@ -359,7 +466,6 @@ async def audio_talk_clip_ep(request: Request, user: dict = Depends(require_admi
         ext = ".wav"
     elif "mpeg" in ct or "mp3" in ct:
         ext = ".mp3"
-    data = await request.body()
     if len(data) < 64:
         raise HTTPException(400, "Rekaman suara terlalu pendek atau kosong.")
     if len(data) > 8 * 1024 * 1024:
@@ -519,8 +625,9 @@ def ptz_speed_ep(req: PTZSpeedReq, user: dict = Depends(require_admin)):
 
 @app.get("/api/faces")
 def faces_list_ep(user: dict = Depends(require_auth)):
+    from ..ai import face_registry
     items = [
-        {"id": f["id"], "name": f["name"], "role": f.get("role", "Keluarga"), "photo_path": f.get("photo_path", ""), "created_ts": f.get("created_ts", "")}
+        {"id": f["id"], "name": f["name"], "role": f.get("role", "Keluarga"), "photo_path": f.get("photo_path", ""), "created_ts": f.get("created_ts", ""), "needs_reregister": len(f.get("embedding") or []) != face_registry.EMBEDDING_SIZE}
         for f in db.list_known_faces()
     ]
     return {"ok": True, "faces": items}
@@ -529,7 +636,7 @@ def faces_list_ep(user: dict = Depends(require_auth)):
 @app.post("/api/faces/register")
 def faces_register_ep(req: FaceRegisterReq, user: dict = Depends(require_admin)):
     from ..ai import face_registry
-    jpg = detector.latest_jpg or hub.snapshot_jpeg(timeout=2.5) or b""
+    jpg = hub.snapshot_jpeg(timeout=2.5) or b""
     res = face_registry.register_face_from_image(req.name, bgr_img=detector._last_frame, jpg_bytes=jpg, role=req.role)
     db.record_audit(user["email"], user["role"], "face_register", f"{req.name} (ok={res.get('ok')})")
     return res
@@ -552,9 +659,10 @@ def updater_status_ep(user: dict = Depends(require_auth)):
     return {"ok": True, **updater_svc.updater.status()}
 
 
+@app.post("/api/update/run")
 @app.post("/api/system/update-now")
 def updater_run_now_ep(user: dict = Depends(require_admin)):
-    res = updater_svc.updater.check_and_apply(force=True)
+    res = updater_svc.updater.check_and_apply()
     db.record_audit(user["email"], user["role"], "auto_update_now", res.get("message", ""))
     return res
 
@@ -581,8 +689,8 @@ def system_reset_defaults_ep(user: dict = Depends(require_admin)):
 
 @app.post("/api/hud/toggle")
 def hud_toggle_ep(req: AlarmReq, user: dict = Depends(require_admin)):
-    cfg.update_env({"HUD_OVERLAY_ENABLED": "1" if req.enabled else "0"})
-    db.record_audit(user["email"], user["role"], "hud_toggle", f"enabled={req.enabled}")
+    cfg.update_env({"HUD_OVERLAY_ENABLED": "1" if req.value() else "0"})
+    db.record_audit(user["email"], user["role"], "hud_toggle", f"enabled={req.value()}")
     return {"ok": True, "hud_enabled": cfg.HUD_OVERLAY_ENABLED}
 
 
@@ -594,7 +702,10 @@ def sweep180_status_ep(user: dict = Depends(require_auth)):
 @app.post("/api/sweep180/run")
 def sweep180_run_ep(user: dict = Depends(require_admin)):
     db.record_audit(user["email"], user["role"], "sweep180_manual", "Jalankan rekaman Sweep 180° manual")
-    return sweep_svc.sweep180.run_sweep_once()
+    if sweep_svc.sweep180.status().get("running"):
+        return {"ok": False, "message": "Sweep 180° sedang berlangsung, tunggu selesai."}
+    _in_background("sweep180-manual", sweep_svc.sweep180.run_sweep_once)
+    return {"ok": True, "message": "Sweep 180° dimulai. Video muncul di daftar setelah selesai (sekitar 30 detik)."}
 
 
 class Sweep180CfgReq(BaseModel):
@@ -633,9 +744,10 @@ def ptz_patrol_cfg_ep(req: PatrolConfigReq, user: dict = Depends(require_admin))
 
 
 @app.post("/api/alarm")
+@app.post("/api/alarm/toggle")
 def alarm_toggle_ep(req: AlarmReq, user: dict = Depends(require_admin)):
-    cfg.update_env({"INSTANT_ALARM": "1" if req.enabled else "0"})
-    db.record_audit(user["email"], user["role"], "alarm_toggle", f"enabled={req.enabled}")
+    cfg.update_env({"INSTANT_ALARM": "1" if req.value() else "0"})
+    db.record_audit(user["email"], user["role"], "alarm_toggle", f"enabled={req.value()}")
     notifier_svc.notify_app_sync_async(user["email"], "Mode Siaga Penuh", "🔔 AKTIF" if cfg.INSTANT_ALARM else "Dimatikan")
     return {"ok": True, "instant_alarm": cfg.INSTANT_ALARM}
 
@@ -668,7 +780,7 @@ def siren_loud_wav_ep():
 def audio_tmp_talk_ep(clip_name: str, request: Request):
     """Endpoint khusus loopback (127.0.0.1) agar go2rtc dapat menarik audio push-to-talk tanpa spasi path."""
     client_host = (request.client.host if request.client else "").strip()
-    if client_host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+    if _via_tunnel(request) or client_host not in ("127.0.0.1", "::1", "localhost", "testclient"):
         raise HTTPException(403, "Hanya untuk loopback lokal go2rtc.")
     found = audio_svc.get_tmp_talk_clip(clip_name)
     if not found:
@@ -717,7 +829,7 @@ def ezviz_config_ep(req: EzvizConfigReq, user: dict = Depends(require_admin)):
         updates["EZVIZ_ACCOUNT"] = req.account.strip()
     if req.password.strip():
         updates["EZVIZ_PASSWORD"] = req.password.strip()
-    cfg.update_env(updates)
+    cfg.update_env(_only_sent(req, updates, {"enabled": "EZVIZ_ENABLED", "region": "EZVIZ_REGION", "serial": "EZVIZ_SERIAL"}))
     ezviz_svc.ezviz_cloud.clear_session(delete_token=bool(req.account.strip() or req.password.strip()))
     db.record_audit(user["email"], user["role"], "ezviz_config", f"enabled={req.enabled}, region={updates['EZVIZ_REGION']}")
     return {"ok": True, "ezviz": ezviz_svc.ezviz_cloud.status()}
@@ -773,9 +885,10 @@ def siren_config_ep(req: SirenConfigReq, user: dict = Depends(require_admin)):
 
 
 @app.post("/api/privacy")
+@app.post("/api/privacy/toggle")
 def privacy_toggle_ep(req: AlarmReq, user: dict = Depends(require_admin)):
-    cfg.update_env({"PRIVACY_MODE": "1" if req.enabled else "0"})
-    db.record_audit(user["email"], user["role"], "privacy_toggle", f"enabled={req.enabled}")
+    cfg.update_env({"PRIVACY_MODE": "1" if req.value() else "0"})
+    db.record_audit(user["email"], user["role"], "privacy_toggle", f"enabled={req.value()}")
     notifier_svc.notify_app_sync_async(user["email"], "Mode Privasi", "🙈 AKTIF (dijeda)" if cfg.PRIVACY_MODE else "👁️ Dimatikan")
     return {"ok": True, "privacy_mode": cfg.PRIVACY_MODE}
 
@@ -784,12 +897,12 @@ def privacy_toggle_ep(req: AlarmReq, user: dict = Depends(require_admin)):
 def config_danger_zone_ep(req: DangerZoneReq, user: dict = Depends(require_admin)):
     roi_clean = req.danger_roi.strip()
     loit = max(5.0, float(req.loiter_seconds or 15.0))
-    cfg.update_env({
+    cfg.update_env(_only_sent(req, {
         "DANGER_ROI": roi_clean,
         "LOITER_SECONDS": str(int(loit)),
         "QUIET_START": req.quiet_start.strip()[:5],
         "QUIET_END": req.quiet_end.strip()[:5],
-    })
+    }, {"danger_roi": "DANGER_ROI", "loiter_seconds": "LOITER_SECONDS", "quiet_start": "QUIET_START", "quiet_end": "QUIET_END"}))
     db.record_audit(user["email"], user["role"], "danger_zone_config", f"roi={roi_clean or 'clear'}, loiter={int(loit)}s")
     notifier_svc.notify_app_sync_async(user["email"], "Zona Terlarang & Anti Mondar-Mandir", f"ROI={roi_clean or 'Hapus'}, Mondar={int(loit)}d")
     return {"ok": True, "danger_roi": cfg.DANGER_ROI, "loiter_seconds": cfg.LOITER_SECONDS}
@@ -803,7 +916,7 @@ def timelapse_list_ep(user: dict = Depends(require_auth)):
 @app.post("/api/timelapse/build")
 def timelapse_build_ep(user: dict = Depends(require_admin)):
     db.record_audit(user["email"], user["role"], "timelapse_build", "Buat timelapse harian")
-    res = timelapse_svc.timelapse.build_timelapse()
+    res = timelapse_svc.timelapse.build_async()
     notifier_svc.notify_app_sync_async(user["email"], "Timelapse Harian", res.get("message") or "Diproses")
     return res
 
@@ -825,9 +938,52 @@ def report_daily_pdf_ep(day: str = "", window_hours: int = 24, user: dict = Depe
 
 
 # --- Events, Media & Analytics ---
+def _media_url(rel_path: str) -> str:
+    return f"/api/media/{rel_path}" if rel_path else ""
+
+
+def _event_public(ev: dict) -> dict:
+    """Bentuk v10 + nama kolom yang dipakai aplikasi Flutter."""
+    prof = ev.get("person_profile") or {}
+    return {
+        **ev,
+        "detected_at": ev.get("ts") or "",
+        "photo_url": _media_url(ev.get("photo_path") or ""),
+        "clip_url": _media_url(ev.get("clip_path") or ""),
+        "colors": [c for c in (prof.get("upper_color"), prof.get("lower_color")) if c],
+    }
+
+
 @app.get("/api/events")
-def events_ep(limit: int = 50, suspicious_only: bool = False, q: str = "", user: dict = Depends(require_auth)):
-    return {"ok": True, "events": db.list_events(limit=limit, suspicious_only=suspicious_only, q=q)}
+def events_ep(
+    limit: int = 50,
+    suspicious_only: bool = False,
+    q: str = "",
+    suspicious: bool = False,
+    category: str = "",
+    offset: int = 0,
+    user: dict = Depends(require_auth),
+):
+    rows, total = db.query_events(limit=limit, suspicious_only=suspicious_only or suspicious, q=q, category=category, offset=offset)
+    items = [_event_public(e) for e in rows]
+    return {"ok": True, "events": items, "items": items, "total": total, "has_more": max(0, offset) + len(items) < total}
+
+
+@app.delete("/api/events/{uid}")
+def event_delete_ep(uid: str, user: dict = Depends(require_admin)):
+    row = db.delete_event(uid)
+    if not row:
+        raise HTTPException(404, "Kejadian tidak ditemukan.")
+    root = cfg.DATA_DIR.resolve()
+    for rel in (row.get("photo_path"), row.get("clip_path")):
+        p = (root / rel).resolve() if rel else None
+        if p and root in p.parents and p.parent.name in ("foto", "klip"):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+    db.record_audit(user["email"], user["role"], "event_delete", uid)
+    return {"ok": True}
 
 
 @app.get("/api/person/latest")
@@ -849,9 +1005,35 @@ def person_analyze_now_ep(user: dict = Depends(require_auth)):
     return res
 
 
+@app.post("/api/ai/analyze-live")
+def ai_analyze_live_ep(user: dict = Depends(require_auth)):
+    res, _ = detector.analyze_live_frame(use_deepseek=True)
+    prof = res.get("profile") or {}
+    return {
+        **res,
+        "analysis": {**prof, "summary": res.get("summary") or prof.get("activity") or res.get("message") or ""},
+        "checked_at": datetime.datetime.now().strftime("%H:%M:%S"),
+    }
+
+
 @app.get("/api/analytics")
 def analytics_ep(days: int = 7, user: dict = Depends(require_auth)):
-    return {"ok": True, **db.compute_analytics(days=days)}
+    an = db.compute_analytics(days=days)
+    per_day = {d["day"]: d for d in an["daily"]}
+    today = datetime.date.today()
+    by_day = []
+    for back in range(max(1, min(366, days)) - 1, -1, -1):
+        d = today - datetime.timedelta(days=back)
+        row = per_day.get(d.isoformat()) or {}
+        by_day.append({"date": d.isoformat(), "label": d.strftime("%d/%m"), "total": row.get("total", 0), "suspicious": row.get("suspicious", 0)})
+    return {
+        "ok": True,
+        **an,
+        "days": days,
+        "by_day": by_day,
+        "by_hour": [{"hour": h, "total": t, "suspicious": s} for h, (t, s) in enumerate(zip(an["hourly"], an["hourly_suspicious"]))],
+        "top_tags": [{"name": k, "count": v} for k, v in sorted(an["by_category"].items(), key=lambda kv: -kv[1])],
+    }
 
 
 @app.get("/api/media/clean/{kind}/{filename}")
@@ -868,6 +1050,8 @@ def media_clean_file_ep(kind: str, filename: str, level: str = "", user: dict = 
 
 @app.get("/api/media/{kind}/{filename}")
 def media_file_ep(kind: str, filename: str, user: dict = Depends(require_auth)):
+    if kind == "event":  # alamat foto yang dipakai APK versi 20 ke bawah
+        kind = "foto"
     if kind not in ("foto", "klip", "rekaman", "timelapse", "sweep180"):
         raise HTTPException(400, "Tipe media tidak valid.")
     safe_name = filename.replace("/", "").replace("\\", "").replace("..", "")
@@ -878,14 +1062,37 @@ def media_file_ep(kind: str, filename: str, user: dict = Depends(require_auth)):
     return FileResponse(str(target), media_type=ctype)
 
 
+@app.get("/api/recordings")
 @app.get("/api/recordings/local")
 def local_recordings_ep(limit: int = 60, user: dict = Depends(require_auth)):
-    return {"ok": True, "files": storage_svc.list_local_recordings(limit=limit)}
+    files = storage_svc.list_local_recordings(limit=limit)
+    return {"ok": True, "files": files, "recordings": files}
 
 
 @app.get("/api/plates")
-def plates_ep(limit: int = 100, user: dict = Depends(require_auth)):
-    return {"ok": True, "plates": db.list_plates(limit=limit)}
+def plates_ep(limit: int = 100, q: str = "", sort: str = "frequent", user: dict = Depends(require_auth)):
+    rows = db.list_plates(limit=300)
+    needle = re.sub(r"\s+", "", q).upper()
+    if needle:
+        rows = [r for r in rows if needle in str(r["plate"]).replace(" ", "").upper()]
+    if sort == "recent":
+        rows.sort(key=lambda r: str(r["last_seen"]), reverse=True)
+    rows = rows[:max(1, limit)]
+    return {"ok": True, "plates": rows, "items": rows, "total": len(rows), "ocr": plate_ocr.ocr_status()}
+
+
+@app.post("/api/plates/scan-live")
+def plates_scan_live_ep(user: dict = Depends(require_admin)):
+    frame = detector._last_frame
+    if frame is None:
+        raise HTTPException(503, "Kamera belum mengirim gambar.")
+    plate = plate_ocr.extract_plate_from_image(frame)
+    if plate:
+        db.upsert_plate(plate, vehicle_type="Kendaraan")
+        return {"ok": True, "plate": plate, "plates": [plate], "message": f"Plat terbaca: {plate}"}
+    ocr = plate_ocr.ocr_status()
+    msg = "Tidak ada plat yang terbaca di gambar saat ini." if ocr["ready"] else "Paket pembaca plat (rapidocr-onnxruntime) belum terpasang di laptop."
+    return {"ok": ocr["ready"], "plate": "", "plates": [], "message": msg}
 
 
 # --- Google Drive Cloud-First & R2 ---
@@ -932,9 +1139,14 @@ def gdrive_stream_ep(file_id: str, request: Request, user: dict = Depends(requir
 @app.post("/api/gdrive/sync-now")
 def gdrive_sync_ep(user: dict = Depends(require_admin)):
     db.record_audit(user["email"], user["role"], "gdrive_sync_now", "Sync manual ke Google Drive")
-    res = storage_svc.sync_local_to_drive()
-    notifier_svc.notify_app_sync_async(user["email"], "Sync Google Drive", f"+{res.get('uploaded', 0)} upload, -{res.get('deleted', 0)} hapus lokal")
-    return res
+    if not storage_svc.gdrive_configured():
+        return {"ok": False, "error": "Google Drive belum dihubungkan."}
+
+    def _sync():
+        res = storage_svc.sync_local_to_drive()
+        notifier_svc.notify_app_sync_async(user["email"], "Sync Google Drive", f"+{res.get('uploaded', 0)} upload, -{res.get('deleted', 0)} hapus lokal")
+    _in_background("gdrive-sync-manual", _sync)
+    return {"ok": True, "message": "Sync Google Drive berjalan di background."}
 
 
 @app.post("/api/gdrive/cleanup")
@@ -1011,11 +1223,16 @@ def config_storage_ep(req: StorageConfigReq, user: dict = Depends(require_admin)
         updates["R2_ACCESS_KEY_ID"] = req.r2_access_key_id.strip()
     if req.r2_secret_access_key.strip():
         updates["R2_SECRET_ACCESS_KEY"] = req.r2_secret_access_key.strip()
-    cfg.update_env(updates)
+    cfg.update_env(_only_sent(req, updates, {
+        "gdrive_mode": "GDRIVE_BACKUP_MODE", "gdrive_delete_local": "GDRIVE_DELETE_LOCAL_AFTER_UPLOAD", "gdrive_quota_gb": "GDRIVE_QUOTA_GB",
+        "gdrive_quota_keep_pct": "GDRIVE_QUOTA_KEEP_PCT", "gdrive_folder_name": "GDRIVE_FOLDER_NAME", "r2_mode": "R2_BACKUP_MODE",
+        "r2_endpoint": "R2_ENDPOINT", "r2_bucket": "R2_BUCKET", "r2_public_url": "R2_PUBLIC_URL",
+    }))
     db.record_audit(user["email"], user["role"], "storage_config", f"gdrive={updates['GDRIVE_BACKUP_MODE']}, r2={updates['R2_BACKUP_MODE']}")
     return {"ok": True}
 
 
+@app.post("/api/settings/notifications")
 @app.post("/api/config/notify")
 def config_notify_ep(req: NotifyConfigReq, user: dict = Depends(require_admin)):
     updates = {
@@ -1029,7 +1246,10 @@ def config_notify_ep(req: NotifyConfigReq, user: dict = Depends(require_admin)):
         updates["TELEGRAM_TOKEN"] = req.telegram_token.strip()
     if req.fonnte_token.strip():
         updates["FONNTE_TOKEN"] = req.fonnte_token.strip()
-    cfg.update_env(updates)
+    cfg.update_env(_only_sent(req, updates, {
+        "telegram_chat_id": "TELEGRAM_CHAT_ID", "discord_webhook_url": "DISCORD_WEBHOOK_URL", "wa_target": "WA_TARGET",
+        "daily_report_enabled": "DAILY_REPORT_ENABLED", "daily_report_time": "DAILY_REPORT_TIME",
+    }))
     db.record_audit(user["email"], user["role"], "notify_config", "Update integrasi Telegram/Discord/WA")
     return {"ok": True}
 
@@ -1083,7 +1303,7 @@ def ai_config_ep(req: AIConfigReq, user: dict = Depends(require_admin)):
         updates["DEEPSEEK_API_KEY"] = req.deepseek_api_key.strip()
     if req.deepseek_api_key_2.strip():
         updates["DEEPSEEK_API_KEY_2"] = req.deepseek_api_key_2.strip()
-    cfg.update_env(updates)
+    cfg.update_env(_only_sent(req, updates, {"deepseek_model": "DEEPSEEK_MODEL", "deepseek_base_url": "DEEPSEEK_BASE_URL"}))
     deepseek_pool.reset_cooldowns()
     db.record_audit(user["email"], user["role"], "ai_config", f"model={updates['DEEPSEEK_MODEL']}")
     return {"ok": True, "status": deepseek_pool.get_status()}
@@ -1105,6 +1325,21 @@ def ai_ask_ep(req: AskAIReq, user: dict = Depends(require_auth)):
     return {"ok": True, "answer": txt, "model": mod}
 
 
+_disk_counts: dict = {"ts": 0.0, "isi": {}}
+
+
+def _media_counts() -> dict:
+    """Jumlah berkas per folder untuk aplikasi Flutter; dihitung paling sering semenit sekali."""
+    now = time.time()
+    if now - _disk_counts["ts"] > 60.0:
+        isi = {}
+        for kind, pattern in (("foto", "*.jpg"), ("klip", "*.mp4"), ("rekaman", "*.mp4")):
+            folder = cfg.DATA_DIR / kind
+            isi[kind] = {"n": sum(1 for _ in folder.glob(pattern)) if folder.is_dir() else 0}
+        _disk_counts.update(ts=now, isi=isi)
+    return _disk_counts["isi"]
+
+
 _status_cache: dict = {}
 _status_cache_ts: float = 0.0
 
@@ -1121,7 +1356,28 @@ def status_ep(user: dict = Depends(require_auth)):
         return out
     du = shutil.disk_usage(str(cfg.DATA_DIR if cfg.DATA_DIR.exists() else BASE_DIR))
     uptime_s = max(0, int(now_t - _BOOT_TS))
+    online = detector.is_stream_online()
+    ai_state = deepseek_pool.get_status()
+    tunnel_state = tunnel_svc.tunnel.status()
     res = {
+        # Nama kolom yang dipakai aplikasi web & APK v20
+        "camera_online": online,
+        "camera_id": cfg.CAMERA_ID,
+        "notify": {"daily_report_enabled": cfg.DAILY_REPORT_ENABLED, "daily_report_time": cfg.DAILY_REPORT_TIME},
+        # Nama kolom yang dipakai aplikasi Flutter
+        "is_vercel": IS_VERCEL,
+        "stream": online,
+        "perekam": recorder.running,
+        "detektor": online and detector._model is not None,
+        "gemini_on": bool(cfg.DEEPSEEK_API_KEY or cfg.DEEPSEEK_API_KEY_2),
+        "last_person": (detector.latest_person_profile or {}).get("ts"),
+        "retensi_hari": cfg.RETENTION_DAYS,
+        "tunnel_active": bool(tunnel_svc.tunnel.get_url()),
+        "web_port": cfg.V10_PORT,
+        "isi": _media_counts(),
+        "detector_error": detector.last_error,
+        "plate_ocr": plate_ocr.ocr_status(),
+        "deps": dict(deps_svc.state),
         "version": "20.0",
         "user_email": user["email"],
         "user_role": user["role"],
@@ -1134,7 +1390,7 @@ def status_ep(user: dict = Depends(require_auth)):
         "loiter_seconds": cfg.LOITER_SECONDS,
         "timelapse_frames_today": timelapse_svc.timelapse.frames_today_count(),
         "hub": hub.stream_stats(),
-        "detector_online": detector.is_stream_online(),
+        "detector_online": online,
         "fps": detector.fps,
         "recorder_running": recorder.running,
         "watchdog": watchdog.snapshot(),
@@ -1151,8 +1407,8 @@ def status_ep(user: dict = Depends(require_auth)):
         "hud_enabled": cfg.HUD_OVERLAY_ENABLED,
         "motion_detect_enabled": cfg.MOTION_DETECT_ENABLED,
         "last_motion_pct": detector.last_motion_pct,
-        "ai": deepseek_pool.get_status(),
-        "tunnel": tunnel_svc.tunnel.status(),
+        "ai": ai_state,
+        "tunnel": tunnel_state,
         "tg_bot_active": tg_bot_svc.tg_bot.running,
         "tg_bot": {
             "active": tg_bot_svc.tg_bot.running,
@@ -1217,7 +1473,7 @@ def spa_fallback(full_path: str):
         raise HTTPException(404, "Endpoint tidak ditemukan.")
     if DIST_DIR.is_dir():
         target = (DIST_DIR / full_path).resolve()
-        if full_path and target.is_file() and str(target).startswith(str(DIST_DIR.resolve())):
+        if full_path and target.is_file() and DIST_DIR.resolve() in target.parents:
             return FileResponse(str(target))
         idx = DIST_DIR / "index.html"
         if idx.is_file():

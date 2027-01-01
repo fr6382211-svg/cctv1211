@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape, unescape
 from .. import db
 from ..settings import IS_VERCEL, cfg
 from ..video.watchdog import parse_rtsp, tcp_open
@@ -18,6 +19,20 @@ from ..video.watchdog import parse_rtsp, tcp_open
 _ONVIF_PORTS = (80, 8000, 8080, 5000, 8899, 2020)
 _onvif_cache: dict[str, dict] = {}
 _ptz_hw_lock = threading.Lock()
+_abort_move = threading.Event()
+_moving_until = 0.0
+# Patroli dan Sweep 180° sama-sama menggerakkan kamera beruntun: hanya boleh satu pada satu waktu.
+sequence_lock = threading.Lock()
+
+
+def is_moving() -> bool:
+    """True selama kamera digerakkan (+ jeda gambar stabil), dipakai detektor agar tidak salah lapor gerakan."""
+    return time.time() < _moving_until
+
+
+def _mark_moving(sec: float):
+    global _moving_until
+    _moving_until = max(_moving_until, time.time() + sec)
 
 
 def _wsse_header(user: str, password: str) -> str:
@@ -28,7 +43,7 @@ def _wsse_header(user: str, password: str) -> str:
     digest = hashlib.sha1(nonce + created.encode("utf-8") + password.encode("utf-8")).digest()
     return (
         '<s:Header><Security s:mustUnderstand="1" xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd">'
-        f"<UsernameToken><Username>{user}</Username>"
+        f"<UsernameToken><Username>{escape(user)}</Username>"
         '<Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">'
         f"{base64.b64encode(digest).decode('ascii')}</Password>"
         '<Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">'
@@ -94,11 +109,25 @@ def _discover_onvif(rtsp_url: str) -> dict | None:
     return None
 
 
+def _onvif_stop(rtsp_url: str) -> dict:
+    """Berhenti sekarang juga: tidak ikut mengantre di belakang gerakan yang justru ingin dihentikan."""
+    _abort_move.set()
+    ep = _discover_onvif(rtsp_url)
+    if not ep:
+        return {"ok": False, "error": "ONVIF PTZ belum aktif di kamera."}
+    ok, msg = _soap_call(ep["ptz_url"], f"<tptz:Stop><tptz:ProfileToken>{ep['profile']}</tptz:ProfileToken><tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom></tptz:Stop>", ep["user"], ep["password"])
+    return {"ok": ok, "message": "Kamera dihentikan." if ok else msg, "via": "onvif"}
+
+
 def onvif_move(rtsp_url: str, direction: str, speed: float | None = None, duration: float | None = None) -> dict:
+    if (direction or "").strip().lower() == "stop":
+        return _onvif_stop(rtsp_url)
     with _ptz_hw_lock:
+        _abort_move.clear()
         sp = max(0.15, min(1.0, float(cfg.PTZ_SPEED if speed is None else speed)))
         dur = max(0.15, min(3.0, float(cfg.PTZ_STEP_SEC if duration is None else duration)))
         d = (direction or "").strip().lower()
+        _mark_moving(dur + 4.0)
         ep = _discover_onvif(rtsp_url)
         if not ep:
             # Cadangan otomatis via EZVIZ Cloud PTZ jika ONVIF lokal tidak terbuka
@@ -108,9 +137,6 @@ def onvif_move(rtsp_url: str, direction: str, speed: float | None = None, durati
                 return {"ok": ok_c, "message": msg_c if ok_c else "", "error": "" if ok_c else msg_c, "via": "ezviz_cloud"}
             return {"ok": False, "error": "ONVIF PTZ belum aktif di kamera dan EZVIZ Cloud belum terhubung."}
         prof = ep["profile"]
-        if d == "stop":
-            ok, msg = _soap_call(ep["ptz_url"], f"<tptz:Stop><tptz:ProfileToken>{prof}</tptz:ProfileToken><tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom></tptz:Stop>", ep["user"], ep["password"])
-            return {"ok": ok, "message": "Kamera dihentikan." if ok else msg, "via": "onvif"}
         vec = {"left": (-sp, 0.0, 0.0), "right": (sp, 0.0, 0.0), "up": (0.0, sp, 0.0), "down": (0.0, -sp, 0.0), "zoom_in": (0.0, 0.0, sp), "zoom_out": (0.0, 0.0, -sp)}.get(d)
         if not vec:
             return {"ok": False, "error": f"Arah PTZ tidak dikenal: {direction}"}
@@ -124,8 +150,11 @@ def onvif_move(rtsp_url: str, direction: str, speed: float | None = None, durati
                 if ok_c:
                     return {"ok": True, "message": msg_c, "via": "ezviz_cloud"}
             return {"ok": False, "error": f"Perintah PTZ ditolak kamera: {msg[:140]}"}
-        time.sleep(dur)
+        aborted = _abort_move.wait(dur)
+        _mark_moving(3.0)
         _soap_call(ep["ptz_url"], f"<tptz:Stop><tptz:ProfileToken>{prof}</tptz:ProfileToken><tptz:PanTilt>true</tptz:PanTilt><tptz:Zoom>true</tptz:Zoom></tptz:Stop>", ep["user"], ep["password"])
+        if aborted:
+            return {"ok": False, "aborted": True, "error": "Gerakan dihentikan."}
         return {"ok": True, "message": f"Kamera digeser halus ({d}, kecepatan {int(sp*100)}%).", "via": "onvif"}
 
 
@@ -135,7 +164,7 @@ def onvif_set_preset(rtsp_url: str, name: str, token: str = "") -> dict:
     if not ep:
         return {"ok": False, "token": "", "error": "ONVIF PTZ lokal belum aktif."}
     safe_name = re.sub(r"[<>&\"']", "", (name or "Posisi").strip())[:32] or "Posisi"
-    tok_xml = f"<tptz:PresetToken>{re.sub(r'[^a-zA-Z0-9_.-]', '', token)}</tptz:PresetToken>" if token else ""
+    tok_xml = f"<tptz:PresetToken>{escape(token)}</tptz:PresetToken>" if token else ""
     body = (
         f"<tptz:SetPreset><tptz:ProfileToken>{ep['profile']}</tptz:ProfileToken>"
         f"<tptz:PresetName>{safe_name}</tptz:PresetName>{tok_xml}</tptz:SetPreset>"
@@ -144,7 +173,12 @@ def onvif_set_preset(rtsp_url: str, name: str, token: str = "") -> dict:
     if not ok:
         return {"ok": False, "token": "", "error": xml_txt[:140]}
     m = re.search(r"PresetToken[^>]*>([^<]+)<", xml_txt)
-    saved_tok = m.group(1).strip() if m else (token or "1")
+    saved_tok = unescape(m.group(1).strip()) if m else token
+    if not saved_tok:
+        listed = onvif_list_presets(rtsp_url).get("presets") or []
+        saved_tok = next((p["token"] for p in reversed(listed) if p["name"] == safe_name), "")
+    if not saved_tok:
+        return {"ok": False, "token": "", "error": "Kamera tidak memberi nomor preset."}
     return {"ok": True, "token": saved_tok, "message": f"Posisi '{safe_name}' tersimpan di kamera (token {saved_tok})."}
 
 
@@ -152,7 +186,7 @@ def onvif_remove_preset(rtsp_url: str, token: str) -> dict:
     ep = _discover_onvif(rtsp_url)
     if not ep or not token:
         return {"ok": False, "error": "ONVIF PTZ atau token preset tidak tersedia."}
-    clean_tok = re.sub(r"[^a-zA-Z0-9_.-]", "", token)
+    clean_tok = escape(token)
     ok, msg = _soap_call(
         ep["ptz_url"],
         f"<tptz:RemovePreset><tptz:ProfileToken>{ep['profile']}</tptz:ProfileToken><tptz:PresetToken>{clean_tok}</tptz:PresetToken></tptz:RemovePreset>",
@@ -172,15 +206,16 @@ def save_named_preset(name: str, is_home: bool = False, note: str = "") -> dict:
         return {"ok": False, "error": "Nama posisi tidak boleh kosong."}
     existing = db.get_ptz_preset(clean_name)
     hw_res = onvif_set_preset(cfg.RTSP_URL, clean_name, token=(existing or {}).get("onvif_token", ""))
-    tok = hw_res.get("token") or (existing or {}).get("onvif_token") or str(len(db.list_ptz_presets()) + 1)
-    saved = db.upsert_ptz_preset(clean_name, onvif_token=tok, is_home=is_home, note=note)
-    hw_note = "tersimpan ke memori ONVIF kamera" if hw_res.get("ok") else "tersimpan di database (ONVIF lokal tidak merespons)"
+    if not hw_res.get("ok"):
+        # Jangan menyimpan nomor karangan: kamera akan diarahkan ke posisi yang salah
+        return {"ok": False, "hardware_ok": False, "presets": db.list_ptz_presets(), "error": f"Posisi '{clean_name}' belum tersimpan: {hw_res.get('error') or 'kamera tidak merespons'}"}
+    saved = db.upsert_ptz_preset(clean_name, onvif_token=hw_res["token"], is_home=is_home, note=note)
     return {
         "ok": True,
-        "hardware_ok": bool(hw_res.get("ok")),
+        "hardware_ok": True,
         "preset": saved,
         "presets": db.list_ptz_presets(),
-        "message": f"Posisi '{clean_name}'{' (Home Default)' if is_home else ''} {hw_note}.",
+        "message": f"Posisi '{clean_name}'{' (Home Default)' if is_home else ''} tersimpan ke memori kamera.",
     }
 
 
@@ -234,7 +269,10 @@ def onvif_goto_preset(rtsp_url: str, token: str) -> dict:
     ep = _discover_onvif(rtsp_url)
     if not ep:
         return {"ok": False, "error": "ONVIF PTZ belum aktif."}
-    clean_tok = re.sub(r"[^a-zA-Z0-9_.-]", "", token or "")
+    clean_tok = escape((token or "").strip())
+    if not clean_tok:
+        return {"ok": False, "error": "Posisi ini belum pernah tersimpan di kamera. Simpan ulang posisinya."}
+    _mark_moving(8.0)
     ok, msg = _soap_call(ep["ptz_url"], f"<tptz:GotoPreset><tptz:ProfileToken>{ep['profile']}</tptz:ProfileToken><tptz:PresetToken>{clean_tok}</tptz:PresetToken></tptz:GotoPreset>", ep["user"], ep["password"])
     return {"ok": ok, "message": f"Menuju preset {clean_tok}" if ok else msg[:140]}
 
@@ -378,7 +416,10 @@ class PTZPatrolService:
         if IS_VERCEL:
             return {"ok": False, "message": "Patroli PTZ harus dijalankan di laptop server rumah."}
         if not self._cycle_lock.acquire(blocking=False):
-            return {"ok": False, "message": "Patroli kamera sedang berlangsung, tunggu beberapa detik."}
+            return {"ok": False, "busy": True, "message": "Patroli kamera sedang berlangsung, tunggu beberapa detik."}
+        if not sequence_lock.acquire(blocking=False):
+            self._cycle_lock.release()
+            return {"ok": False, "busy": True, "message": "Kamera sedang menjalankan Sweep 180°, tunggu sebentar."}
         try:
             ptz_ok, ptz_msg = self._rotate_sweep()
             should_send = cfg.PTZ_PATROL_SEND_PHOTO if send_photo is None else bool(send_photo)
@@ -437,6 +478,7 @@ class PTZPatrolService:
                 "message": summary,
             }
         finally:
+            sequence_lock.release()
             self._cycle_lock.release()
 
     def start(self):
@@ -458,8 +500,8 @@ class PTZPatrolService:
                         if callable(self._is_person_active_fn) and self._is_person_active_fn():
                             self.state["last_msg"] = "Ditunda sementara (ada orang terdeteksi)"
                         else:
-                            self.run_cycle_once()
-                            last_run = now
+                            if not self.run_cycle_once().get("busy"):
+                                last_run = now
             except Exception:
                 pass
             self._stop.wait(20.0)

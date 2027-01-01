@@ -12,7 +12,7 @@ import threading
 
 BASE_DIR = pathlib.Path(__file__).resolve().parents[2]  # root repo (c:\Users\ASUS\Documents\cctvv)
 V10_DIR = pathlib.Path(__file__).resolve().parents[1]   # v10/
-ENV_FILE = BASE_DIR / ".env"
+ENV_FILE = pathlib.Path(os.getenv("V10_ENV_FILE") or (BASE_DIR / ".env"))
 IS_VERCEL = bool(os.getenv("VERCEL") or os.getenv("VERCEL_ENV"))
 
 _env_lock = threading.Lock()
@@ -54,6 +54,23 @@ def _b(name: str, default: bool) -> bool:
     if raw is None:
         return default
     return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def clean_env_value(v) -> str:
+    """Satu nilai .env wajib satu baris: buang newline/karakter kontrol agar tidak bisa menyisipkan variabel lain."""
+    return "".join(ch for ch in str(v) if ch >= " " and ch != "\x7f").strip()
+
+
+def hhmm(raw: str, default: str = "") -> str:
+    """Normalkan jam menjadi HH:MM ('6:0' -> '06:00') karena jadwal dibandingkan sebagai teks."""
+    parts = (raw or "").strip().split(":")
+    try:
+        h, m = int(parts[0]), int(parts[1]) if len(parts) > 1 else 0
+    except ValueError:
+        return default
+    if (h, m) == (24, 0):
+        return "23:59"
+    return f"{h:02d}:{m:02d}" if 0 <= h <= 23 and 0 <= m <= 59 else default
 
 
 def atomic_write(path: pathlib.Path, data: bytes):
@@ -146,6 +163,8 @@ class Settings:
         self.SEGMENT_SECONDS = max(60, _i("SEGMENT_SECONDS", 300))
         self.MIN_FREE_GB = max(1.0, _f("MIN_FREE_GB", 5.0))
         self.RETENTION_DAYS = max(1, _i("RETENTION_DAYS", 7))
+        # Default mati: rekaman lama hanya dihapus saat disk hampir penuh. Nyalakan agar RETENTION_DAYS ikut menghapus.
+        self.RECORDING_RETENTION_ENABLED = _b("RECORDING_RETENTION_ENABLED", False)
 
         # Detection
         raw_cls = os.getenv("DETECT_CLASSES", "person,animal,vehicle")
@@ -153,18 +172,18 @@ class Settings:
         self.DETECT_INTERVAL = max(0.25, _f("DETECT_INTERVAL", 0.8))
         self.YOLO_IMGSZ = max(256, _i("YOLO_IMGSZ", 320))
         self.CONF = max(0.2, min(0.95, _f("CONF", 0.5)))
-        self.SUSPICIOUS_START = os.getenv("SUSPICIOUS_START", "22:00").strip() or "22:00"
-        self.SUSPICIOUS_END = os.getenv("SUSPICIOUS_END", "05:00").strip() or "05:00"
+        self.SUSPICIOUS_START = hhmm(os.getenv("SUSPICIOUS_START", ""), "22:00")
+        self.SUSPICIOUS_END = hhmm(os.getenv("SUSPICIOUS_END", ""), "05:00")
         self.PLATE_OCR_ENABLED = _b("PLATE_OCR_ENABLED", True)
         self.INSTANT_ALARM = _b("INSTANT_ALARM", False)
         self.DAILY_REPORT_ENABLED = _b("DAILY_REPORT_ENABLED", True)
-        self.DAILY_REPORT_TIME = os.getenv("DAILY_REPORT_TIME", "06:00").strip()[:5] or "06:00"
+        self.DAILY_REPORT_TIME = hhmm(os.getenv("DAILY_REPORT_TIME", ""), "06:00")
         self.ROI = os.getenv("ROI", "0,0,1,1").strip() or "0,0,1,1"
         self.DANGER_ROI = os.getenv("DANGER_ROI", "").strip()
         self.LOITER_SECONDS = max(5.0, _f("LOITER_SECONDS", 15.0))
         self.PRIVACY_MODE = _b("PRIVACY_MODE", False)
-        self.QUIET_START = os.getenv("QUIET_START", "").strip()[:5]
-        self.QUIET_END = os.getenv("QUIET_END", "").strip()[:5]
+        self.QUIET_START = hhmm(os.getenv("QUIET_START", ""), "")
+        self.QUIET_END = hhmm(os.getenv("QUIET_END", ""), "")
 
         # Auth & RBAC (Supabase + local fallback)
         self.WEB_USER = os.getenv("WEB_USER", "admin").strip() or "admin"
@@ -201,6 +220,8 @@ class Settings:
         self.GDRIVE_DELETE_LOCAL_AFTER_UPLOAD = _b("GDRIVE_DELETE_LOCAL_AFTER_UPLOAD", True)
         self.GDRIVE_QUOTA_GB = max(5.0, _f("GDRIVE_QUOTA_GB", 100.0))
         self.GDRIVE_QUOTA_KEEP_PCT = max(50, min(98, _i("GDRIVE_QUOTA_KEEP_PCT", 85)))
+        # Default mati: penghapusan di Drive bersifat permanen, jadi hanya berjalan otomatis bila diminta.
+        self.GDRIVE_AUTO_CLEANUP = _b("GDRIVE_AUTO_CLEANUP", False)
         self.GDRIVE_FOLDER_NAME = os.getenv("GDRIVE_FOLDER_NAME", "CCTV-Satpam").strip() or "CCTV-Satpam"
         self.GDRIVE_FOLDER_ID = os.getenv("GDRIVE_FOLDER_ID", "").strip()
         self.GDRIVE_CLIENT_ID = os.getenv("GDRIVE_CLIENT_ID", "").strip()
@@ -217,8 +238,8 @@ class Settings:
 
         # PTZ Patrol & Presets (v17.0: DEFAULT DIAM — kamera tidak berputar sebelum diperintah!)
         self.PTZ_PATROL_ENABLED = _b("PTZ_PATROL_ENABLED", False)
-        self.PTZ_PATROL_START = os.getenv("PTZ_PATROL_START", "00:00").strip()[:5] or "00:00"
-        self.PTZ_PATROL_END = os.getenv("PTZ_PATROL_END", "23:59").strip()[:5] or "23:59"
+        self.PTZ_PATROL_START = hhmm(os.getenv("PTZ_PATROL_START", ""), "00:00")
+        self.PTZ_PATROL_END = hhmm(os.getenv("PTZ_PATROL_END", ""), "23:59")
         self.PTZ_PATROL_INTERVAL_MIN = max(5, min(180, _i("PTZ_PATROL_INTERVAL_MIN", 30)))
         self.PTZ_PATROL_MODE = os.getenv("PTZ_PATROL_MODE", "sweep").strip().lower()
         self.PTZ_PATROL_STEP_SEC = max(0.3, min(5.0, _f("PTZ_PATROL_STEP_SEC", 1.2)))
@@ -242,8 +263,8 @@ class Settings:
         self.SIREN_REPEAT_NOTIFY_SEC = max(15, min(300, _i("SIREN_REPEAT_NOTIFY_SEC", 45)))
         nv = os.getenv("NIGHT_VISION_MODE", "auto").strip().lower()
         self.NIGHT_VISION_MODE = nv if nv in ("auto", "enhance", "ir", "color", "off") else "auto"
-        self.NIGHT_START = os.getenv("NIGHT_START", "18:00").strip()[:5] or "18:00"
-        self.NIGHT_END = os.getenv("NIGHT_END", "06:00").strip()[:5] or "06:00"
+        self.NIGHT_START = hhmm(os.getenv("NIGHT_START", ""), "18:00")
+        self.NIGHT_END = hhmm(os.getenv("NIGHT_END", ""), "06:00")
         npa = os.getenv("NIGHT_PERSON_ACTION", "siaga").strip().lower()
         self.NIGHT_PERSON_ACTION = npa if npa in ("siaga", "normal") else "siaga"
         self.CAMERA_LIGHT_MODE = os.getenv("CAMERA_LIGHT_MODE", "auto").strip().lower()
@@ -273,6 +294,7 @@ class Settings:
 
         # Auto-Update 100% Otomatis dari GitHub (v18.0)
         self.AUTO_UPDATE_ENABLED = _b("AUTO_UPDATE_ENABLED", True)
+        self.AUTO_INSTALL_DEPS = _b("AUTO_INSTALL_DEPS", True)
         self.AUTO_UPDATE_INTERVAL_SEC = max(60, min(3600, _i("AUTO_UPDATE_INTERVAL_SEC", 300)))
         self.AUTO_UPDATE_REPO = os.getenv("AUTO_UPDATE_REPO", "fr6382211-svg/cctv1211").strip() or "fr6382211-svg/cctv1211"
         self.AUTO_UPDATE_BRANCH = os.getenv("AUTO_UPDATE_BRANCH", "v10").strip() or "v10"
@@ -299,6 +321,7 @@ class Settings:
         self.SWEEP_180_SEND_TELEGRAM = _b("SWEEP_180_SEND_TELEGRAM", True)
 
     def update_env(self, updates: dict[str, str]):
+        updates = {k: clean_env_value(v) for k, v in updates.items()}
         if IS_VERCEL:
             for k, v in updates.items():
                 os.environ[k] = str(v)

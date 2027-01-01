@@ -49,6 +49,10 @@ class AIWorker:
         self._stop.set()
 
     def _loop(self):
+        try:
+            db.requeue_stuck_ai_jobs(db_path=self.db_path)
+        except Exception:
+            pass
         while not self._stop.is_set():
             try:
                 if not self.process_one():

@@ -525,13 +525,13 @@ class TelegramBotService:
                 return msg
             it = evs[0]
             reasons = ", ".join(it.get("reasons") or [])
-            cap = (
-                f"{'🚨 MENCURIGAKAN' if it['suspicious'] else '📌 ' + it['label']}\n"
-                f"Waktu: {it['ts']}\n"
-                f"{('Alasan: ' + reasons + '\n') if reasons else ''}"
-                f"{('Plat: ' + it['plate_number'] + '\n') if it.get('plate_number') else ''}"
-                f"AI: {it.get('ai_summary') or '-'}"
-            ).strip()
+            cap_lines = [f"🚨 MENCURIGAKAN: {it['label']}" if it["suspicious"] else f"📌 {it['label']}", f"Waktu: {it['ts']}"]
+            if reasons:
+                cap_lines.append(f"Alasan: {reasons}")
+            if it.get("plate_number"):
+                cap_lines.append(f"Plat: {it['plate_number']}")
+            cap_lines.append(f"AI: {it.get('ai_summary') or '-'}")
+            cap = "\n".join(cap_lines)
             p = cfg.DATA_DIR / it["photo_path"] if it.get("photo_path") else None
             if p and p.is_file():
                 _send_pic(p.read_bytes(), cap, self._events_markup())
@@ -585,13 +585,14 @@ class TelegramBotService:
             return msg
 
         if cmd in ("/ringkas", "/summary"):
-            evs = db.list_events(limit=15)
-            ctx = {"total_recent": len(evs), "events": evs[:10], "camera_online": detector.is_stream_online()}
+            today = datetime.datetime.now().strftime("%Y-%m-%d")
+            evs, total_today = db.query_events(limit=15, since=f"{today} 00:00:00")
+            ctx = {"total_hari_ini": total_today, "events": evs[:10], "camera_online": detector.is_stream_online()}
             ok, ans, mod = deepseek_pool.chat([
                 {"role": "system", "content": "Ringkas kondisi keamanan rumah hari ini dalam 4-6 baris singkat bahasa Indonesia berdasarkan data nyata."},
                 {"role": "user", "content": json.dumps(ctx, ensure_ascii=False)},
             ], max_tokens=450)
-            msg = f"🛡️ Ringkasan DeepSeek ({mod}):\n\n{ans}" if ok else f"🛡️ Ringkasan Lokal: tercatat {len(evs)} kejadian terakhir."
+            msg = f"🛡️ Ringkasan DeepSeek ({mod}):\n\n{ans}" if ok else f"🛡️ Ringkasan Lokal: tercatat {total_today} kejadian hari ini."
             _send_txt(msg, self._menu_markup())
             return msg
 
@@ -733,7 +734,7 @@ class TelegramBotService:
             from ..ai import face_registry
             parts = arg_rest.split()
             sub = parts[0].lower() if parts else "daftar"
-            if sub in ("tambah", "add") and len(parts) >= 2:
+            if sub in ("tambah", "add", "daftar") and len(parts) >= 2:
                 name = " ".join(parts[1:]).strip()
                 jpg = grab_pic() or b""
                 res = face_registry.register_face_from_image(name, bgr_img=detector._last_frame, jpg_bytes=jpg)
@@ -850,14 +851,17 @@ class TelegramBotService:
             return msg
 
         if cmd == "/timelapse":
-            _send_txt("🎞️ Memproses Timelapse hari ini...")
-            res = timelapse.timelapse.build_timelapse()
-            msg = f"🎞️ Timelapse: {res.get('message', '-')}"
-            vp = pathlib.Path(res["path"]) if res.get("path") else None
-            if vp and vp.is_file():
-                _send_vid(vp, msg, self._drive_markup())
-            else:
-                _send_txt(msg, self._drive_markup())
+            def _timelapse_done(res: dict):
+                done_msg = f"🎞️ Timelapse: {res.get('message', '-')}"
+                vp = pathlib.Path(res["path"]) if res.get("path") else None
+                if not (vp and vp.is_file() and _send_vid(vp, done_msg, self._drive_markup())):
+                    if vp and vp.is_file():
+                        done_msg += "\n⚠️ Video terlalu besar untuk Telegram, buka lewat aplikasi."
+                    _send_txt(done_msg, self._drive_markup())
+
+            res = timelapse.timelapse.build_async(on_done=_timelapse_done)
+            msg = f"🎞️ Timelapse: {res.get('message', '-')}" + (" Videonya dikirim ke sini setelah selesai." if res.get("ok") else "")
+            _send_txt(msg, self._drive_markup())
             return msg
 
         if cmd in ("/laporan", "/pdf"):
@@ -880,8 +884,8 @@ class TelegramBotService:
             return msg
 
         if cmd == "/plat":
-            rows = db.list_plates(limit=25)
             q = arg_rest.strip().upper()
+            rows = db.list_plates(limit=300 if q else 25)
             if q:
                 rows = [r for r in rows if q in str(r.get("plate") or "").upper()]
             rows = rows[:10]
@@ -1235,8 +1239,32 @@ class TelegramBotService:
         self._stop.set()
         self.running = False
 
+    @staticmethod
+    def _offset_path() -> pathlib.Path:
+        return cfg.DATA_DIR / "tg_offset.txt"
+
+    def _load_offset(self) -> int:
+        try:
+            return int(self._offset_path().read_text(encoding="utf-8").strip() or 0)
+        except (OSError, ValueError):
+            return 0
+
+    def _save_offset(self, offset: int):
+        # Disimpan sebelum perintah dijalankan: /update now mematikan server, dan tanpa ini Telegram
+        # akan mengirim ulang perintah yang sama setiap kali server menyala (update berulang tanpa henti).
+        try:
+            self._offset_path().write_text(str(offset), encoding="utf-8")
+        except OSError:
+            pass
+
+    @staticmethod
+    def _is_stale(msg: dict, max_age: float = 600.0) -> bool:
+        """Perintah lama yang menumpuk saat laptop mati tidak dijalankan (mis. /sirine on dari tadi siang)."""
+        ts = float(msg.get("edit_date") or msg.get("date") or 0)
+        return ts > 0 and time.time() - ts > max_age
+
     def _poll_loop(self):
-        offset = 0
+        offset = self._load_offset()
         registered_token = ""
         synced_menu_url = ""
         while not self._stop.is_set():
@@ -1258,8 +1286,11 @@ class TelegramBotService:
                 with urllib.request.urlopen(url, timeout=32.0) as r:
                     data = json.loads(r.read().decode("utf-8", "ignore"))
                 allowed_cid = str(cfg.TELEGRAM_CHAT_ID).strip()
-                for upd in data.get("result", []):
-                    offset = max(offset, int(upd["update_id"]) + 1)
+                updates = data.get("result", [])
+                if updates:
+                    offset = max(offset, *(int(u["update_id"]) + 1 for u in updates))
+                    self._save_offset(offset)
+                for upd in updates:
                     cbq = upd.get("callback_query")
                     if cbq:
                         cb_id = str(cbq.get("id") or "")
@@ -1285,6 +1316,8 @@ class TelegramBotService:
                         continue
                     msg = upd.get("message") or upd.get("edited_message") or {}
                     cid = str((msg.get("chat") or {}).get("id") or "")
+                    if self._is_stale(msg):
+                        continue
                     txt = str(msg.get("text") or "").strip()
                     voice = msg.get("voice") or msg.get("audio") or {}
                     if cid == allowed_cid and voice and voice.get("file_id"):
@@ -1303,21 +1336,32 @@ class TelegramBotService:
                         self._dispatch_async(lambda _txt=txt, _cid=cid: self.handle_command(_txt, chat_id=_cid))
             except Exception as e:
                 self.last_error = str(e)
-                print(f"[v12-tg] poll error: {e}", flush=True)
+                print(f"[v12-tg] poll error: {type(e).__name__}", flush=True)
                 self._stop.wait(3.0)
 
+    @staticmethod
+    def _report_due(now: datetime.datetime, marker: pathlib.Path) -> bool:
+        """Jatuh tempo mulai jam laporan sampai 6 jam sesudahnya, supaya tetap terkirim bila laptop baru menyala."""
+        try:
+            if marker.read_text(encoding="utf-8").strip() == now.strftime("%Y-%m-%d"):
+                return False
+        except OSError:
+            pass
+        hh, mm = (cfg.DAILY_REPORT_TIME or "06:00").split(":")[:2]
+        late_min = now.hour * 60 + now.minute - (int(hh) * 60 + int(mm))
+        return 0 <= late_min <= 360
+
     def _daily_loop(self):
-        last_sent_day = ""
+        marker = cfg.DATA_DIR / "daily_report_sent.txt"
         while not self._stop.is_set():
             try:
-                if cfg.DAILY_REPORT_ENABLED and cfg.TELEGRAM_TOKEN and cfg.TELEGRAM_CHAT_ID:
-                    now = datetime.datetime.now()
-                    today = now.strftime("%Y-%m-%d")
-                    if now.strftime("%H:%M") == cfg.DAILY_REPORT_TIME and last_sent_day != today:
-                        last_sent_day = today
-                        self.handle_command("/laporan")
-            except Exception:
-                pass
+                has_channel = bool((cfg.TELEGRAM_TOKEN and cfg.TELEGRAM_CHAT_ID) or cfg.DISCORD_WEBHOOK_URL)
+                now = datetime.datetime.now()
+                if cfg.DAILY_REPORT_ENABLED and has_channel and self._report_due(now, marker):
+                    marker.write_text(now.strftime("%Y-%m-%d"), encoding="utf-8")
+                    self.handle_command("/laporan")
+            except Exception as e:
+                self.last_error = f"Laporan harian: {str(e)[:140]}"
             self._stop.wait(25.0)
 
 

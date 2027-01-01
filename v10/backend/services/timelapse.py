@@ -17,6 +17,7 @@ class TimelapseService:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.last_built = ""
+        self._build_lock = threading.Lock()
 
     def _base_dir(self) -> pathlib.Path:
         d = cfg.DATA_DIR / "timelapse"
@@ -60,7 +61,29 @@ class TimelapseService:
     def build_timelapse(self, day: str = "") -> dict:
         if IS_VERCEL:
             return {"ok": False, "message": "Timelapse hanya dibuat di PC server rumah."}
-        target_day = day or datetime.datetime.now().strftime("%Y-%m-%d")
+        if not self._build_lock.acquire(blocking=False):
+            return {"ok": True, "message": "Timelapse sedang dibuat, tunggu beberapa menit."}
+        try:
+            return self._build(day or datetime.datetime.now().strftime("%Y-%m-%d"))
+        finally:
+            self._build_lock.release()
+
+    def build_async(self, on_done=None) -> dict:
+        """Mulai di background: merangkai 1.440 foto bisa beberapa menit di laptop lama."""
+        if self._build_lock.locked():
+            return {"ok": True, "message": "Timelapse sedang dibuat, tunggu beberapa menit."}
+        frames = self.frames_today_count()
+        if frames < 2:
+            return {"ok": False, "frames": frames, "message": f"Belum cukup frame untuk timelapse hari ini (baru {frames})."}
+
+        def _run():
+            res = self.build_timelapse()
+            if callable(on_done):
+                on_done(res)
+        threading.Thread(target=_run, daemon=True, name="v12-timelapse-build").start()
+        return {"ok": True, "frames": frames, "message": f"Timelapse sedang dibuat dari {frames} foto."}
+
+    def _build(self, target_day: str) -> dict:
         day_dir = self._base_dir() / target_day
         frames = sorted(day_dir.glob("*.jpg")) if day_dir.is_dir() else []
         if len(frames) < 2:
@@ -79,30 +102,40 @@ class TimelapseService:
         concat_file.write_text("".join(lines), encoding="utf-8")
 
         out_mp4 = self._base_dir() / f"timelapse_{target_day}.mp4"
+        tmp_mp4 = day_dir / "_build.mp4"
         cmd = [
             ff, "-y", "-loglevel", "error",
             "-f", "concat", "-safe", "0", "-i", str(concat_file),
             "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
             "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-            str(out_mp4),
+            str(tmp_mp4),
         ]
         try:
-            r = subprocess.run(cmd, timeout=90, capture_output=True, text=True)
-            concat_file.unlink(missing_ok=True)
-            if r.returncode != 0 or not out_mp4.is_file() or out_mp4.stat().st_size <= 0:
+            r = subprocess.run(cmd, timeout=900, capture_output=True, text=True)
+            if r.returncode != 0 or not tmp_mp4.is_file() or tmp_mp4.stat().st_size <= 0:
                 return {"ok": False, "frames": len(frames), "message": f"FFmpeg gagal: {r.stderr[:160]}"}
+            tmp_mp4.replace(out_mp4)
             self.last_built = out_mp4.name
             if storage.gdrive_configured():
                 storage.upload_file_to_drive(out_mp4, "timelapse", "video/mp4")
             return {
                 "ok": True,
                 "name": out_mp4.name,
+                "path": str(out_mp4),
                 "frames": len(frames),
                 "size_mb": round(out_mp4.stat().st_size / (1024 * 1024), 2),
                 "message": f"Timelapse {out_mp4.name} berhasil dibuat dari {len(frames)} frame!",
             }
         except Exception as e:
-            return {"ok": False, "frames": len(frames), "message": str(e)}
+            return {"ok": False, "frames": len(frames), "message": str(e)[:200]}
+        finally:
+            concat_file.unlink(missing_ok=True)
+            tmp_mp4.unlink(missing_ok=True)
+
+    def _build_final(self, day: str):
+        # Penanda membedakan video final dari video "hari ini" yang dibuat manual sebelum hari berakhir.
+        if self.build_timelapse(day).get("name"):
+            (self._base_dir() / f"timelapse_{day}_final.txt").write_text("ok", encoding="utf-8")
 
     def start(self):
         if IS_VERCEL:
@@ -123,11 +156,13 @@ class TimelapseService:
             try:
                 self.capture_frame_if_ready()
                 now = datetime.datetime.now()
-                # Otomatis rangkai timelapse kemarin setiap jam 00:05
-                if now.strftime("%H:%M") == "00:05" and last_build_day != now.strftime("%Y-%m-%d"):
-                    last_build_day = now.strftime("%Y-%m-%d")
+                # Rangkai timelapse kemarin sekali sehari mulai 00:05, juga bila laptop baru menyala siangnya
+                today = now.strftime("%Y-%m-%d")
+                if last_build_day != today and now.strftime("%H:%M") >= "00:05":
+                    last_build_day = today
                     yest = (now - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
-                    self.build_timelapse(yest)
+                    if not (self._base_dir() / f"timelapse_{yest}_final.txt").exists() and self.frames_today_count(yest) >= 2:
+                        threading.Thread(target=self._build_final, args=(yest,), daemon=True, name="v12-timelapse-daily").start()
             except Exception:
                 pass
             self._stop.wait(60.0)

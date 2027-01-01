@@ -19,6 +19,7 @@ class DashboardViewModel extends ChangeNotifier {
   int _totalEvents = 0;
   bool _hasMoreEvents = false;
   bool _loadingEvents = false;
+  int _eventsRequest = 0;
   String _selectedCategory = '';
   bool _suspiciousOnly = false;
   String _searchQuery = '';
@@ -111,7 +112,9 @@ class DashboardViewModel extends ChangeNotifier {
   }
 
   Future<void> loadEvents({bool reset = false}) async {
-    if (_loadingEvents) return;
+    // Filter/pencarian baru selalu menang atas permintaan lama yang belum selesai
+    if (_loadingEvents && !reset) return;
+    final request = ++_eventsRequest;
     _loadingEvents = true;
     final nextOffset = reset ? 0 : _events.length;
     if (reset) notifyListeners();
@@ -122,6 +125,7 @@ class DashboardViewModel extends ChangeNotifier {
         query: _searchQuery,
         offset: nextOffset,
       );
+      if (request != _eventsRequest) return;
       _events = reset ? page.items : [..._events, ...page.items];
       _totalEvents = page.total;
       _hasMoreEvents = page.hasMore;
@@ -130,8 +134,10 @@ class DashboardViewModel extends ChangeNotifier {
     } catch (e) {
       _actionMessage = e.toString().replaceFirst('Exception: ', '');
     } finally {
-      _loadingEvents = false;
-      if (!_disposed) notifyListeners();
+      if (request == _eventsRequest) {
+        _loadingEvents = false;
+        if (!_disposed) notifyListeners();
+      }
     }
   }
 

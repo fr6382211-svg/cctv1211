@@ -32,11 +32,15 @@ def alert_quick_markup() -> dict:
     }
 
 
+def _plain(text: str) -> str:
+    return text.replace("**", "").replace("`", "")
+
+
 def send_telegram_text(text: str, chat_id: str = "", reply_markup: dict | None = None) -> bool:
     cid = (chat_id or cfg.TELEGRAM_CHAT_ID or "").strip()
     if not (cfg.TELEGRAM_TOKEN and cid and text):
         return False
-    body: dict = {"chat_id": cid, "text": text[:4096]}
+    body: dict = {"chat_id": cid, "text": _plain(text)[:4096]}
     if reply_markup:
         body["reply_markup"] = reply_markup
     try:
@@ -56,7 +60,7 @@ def edit_telegram_text(chat_id: str, message_id: int, text: str, reply_markup: d
     cid = (chat_id or cfg.TELEGRAM_CHAT_ID or "").strip()
     if not (cfg.TELEGRAM_TOKEN and cid and message_id and text):
         return send_telegram_text(text, chat_id=cid, reply_markup=reply_markup)
-    body: dict = {"chat_id": cid, "message_id": int(message_id), "text": text[:4096]}
+    body: dict = {"chat_id": cid, "message_id": int(message_id), "text": _plain(text)[:4096]}
     if reply_markup:
         body["reply_markup"] = reply_markup
     try:
@@ -137,7 +141,7 @@ def send_telegram_photo(
     cid = (chat_id or cfg.TELEGRAM_CHAT_ID or "").strip()
     if not (cfg.TELEGRAM_TOKEN and cid and jpg_bytes):
         return False
-    fields = {"chat_id": cid, "caption": caption[:1000]}
+    fields = {"chat_id": cid, "caption": _plain(caption)[:1000]}
     if reply_markup:
         fields["reply_markup"] = json.dumps(reply_markup)
     try:
@@ -160,7 +164,7 @@ def send_telegram_video(
         sz = video_path.stat().st_size
         if sz > 48 * 1024 * 1024 or sz == 0:
             return False
-        fields = {"chat_id": cid, "caption": caption[:1000], "supports_streaming": "true"}
+        fields = {"chat_id": cid, "caption": _plain(caption)[:1000], "supports_streaming": "true"}
         if reply_markup:
             fields["reply_markup"] = json.dumps(reply_markup)
         _post_multipart(
@@ -181,7 +185,7 @@ def send_telegram_document(file_bytes: bytes, filename: str, caption: str = "", 
     try:
         _post_multipart(
             f"https://api.telegram.org/bot{cfg.TELEGRAM_TOKEN}/sendDocument",
-            {"chat_id": cid, "caption": caption[:1000]},
+            {"chat_id": cid, "caption": _plain(caption)[:1000]},
             "document", fn, file_bytes, mime, timeout=30.0,
         )
         return True
@@ -198,7 +202,7 @@ def send_telegram_audio(
     try:
         _post_multipart(
             f"https://api.telegram.org/bot{cfg.TELEGRAM_TOKEN}/sendAudio",
-            {"chat_id": cid, "caption": caption[:1000], "title": title[:64]},
+            {"chat_id": cid, "caption": _plain(caption)[:1000], "title": title[:64]},
             "audio", filename or "suara_cctv.mp3", mp3_bytes, "audio/mpeg", timeout=30.0,
         )
         return True

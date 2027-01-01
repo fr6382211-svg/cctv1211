@@ -42,6 +42,7 @@ class VideoHub:
         self._source_url = ""
         self._streams_cache: dict = {}
         self._streams_cache_ts = 0.0
+        self._wanted = False
 
     def find_binary(self) -> str:
         found = shutil.which("go2rtc")
@@ -115,7 +116,6 @@ class VideoHub:
         lines = [
             "api:",
             f'  listen: "127.0.0.1:{cfg.GO2RTC_API_PORT}"',
-            '  origin: "*"',
             "rtsp:",
             f'  listen: "127.0.0.1:{cfg.GO2RTC_RTSP_PORT}"',
             "webrtc:",
@@ -133,7 +133,7 @@ class VideoHub:
         if src:
             # URL RTSP polos tanpa fragment agar backchannel 2-arah tetap aktif pada 1 koneksi
             lines.append(f"  {self.stream_name}:")
-            lines.append(f'    - "{src}"')
+            lines.append(f"    - {json.dumps(src)}")
             if ffmpeg_exe:
                 lines.append(f'    - "ffmpeg:{self.stream_name}#audio=opus_clear"')
         else:
@@ -141,8 +141,17 @@ class VideoHub:
         yml_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return yml_path
 
+    def ensure_running(self) -> bool:
+        """Nyalakan lagi go2rtc bila prosesnya mati sendiri (dipanggil berkala oleh penjaga kamera)."""
+        if not self._wanted or self.is_api_up(0.6):
+            return True
+        if self._proc and self._proc.poll() is None:
+            return False  # masih proses start
+        return bool(self.find_binary()) and self.start(self._source_url or cfg.RTSP_URL)
+
     def start(self, source_rtsp: str = "") -> bool:
         with self._lock:
+            self._wanted = True
             exe = self.ensure_binary()
             yml = self.write_config(source_rtsp or cfg.RTSP_URL)
             if not exe:
@@ -162,6 +171,7 @@ class VideoHub:
 
     def stop(self):
         with self._lock:
+            self._wanted = False
             if self._proc and self._proc.poll() is None:
                 self._proc.terminate()
                 try:

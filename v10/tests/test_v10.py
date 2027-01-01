@@ -3,12 +3,18 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import pathlib
 import sys
 import tempfile
 import urllib.error
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+# Tes memakai folder data & .env sementara: database, laporan dan pengaturan asli tidak pernah tersentuh.
+_TMP = tempfile.TemporaryDirectory(prefix="cctv_test_", ignore_cleanup_errors=True)
+os.environ["V10_DATA_DIR"] = _TMP.name
+os.environ["V10_ENV_FILE"] = str(pathlib.Path(_TMP.name) / ".env")
 sys.path.insert(0, str(ROOT))
 
 try:
@@ -100,6 +106,8 @@ def test_unified_sqlite_and_ai_worker():
 
 def test_deepseek_failover_pool():
     deepseek_pool.reset_cooldowns()
+    old_keys = (cfg.DEEPSEEK_API_KEY, cfg.DEEPSEEK_API_KEY_2, cfg.DEEPSEEK_API_KEYS)
+    cfg.DEEPSEEK_API_KEY, cfg.DEEPSEEK_API_KEY_2, cfg.DEEPSEEK_API_KEYS = "uji-1", "uji-2", ["uji-1", "uji-2"]
     calls = []
     # Simulasi Key #1 kena 402 & Model #1 kena 502 -> harus failover ke Key #2 / Model #2
     def _mock_post(model, key, payload, timeout):
@@ -110,7 +118,10 @@ def test_deepseek_failover_pool():
             raise urllib.error.HTTPError("http://x", 402, "No credits", {}, None)
         return 200, {"choices": [{"message": {"content": '{"summary":"Aman","risk_level":"normal"}'}}]}
 
-    res = deepseek_pool.summarize_event({"label": "Motor", "suspicious": False}, http_post_fn=_mock_post)
+    try:
+        res = deepseek_pool.summarize_event({"label": "Motor", "suspicious": False}, http_post_fn=_mock_post)
+    finally:
+        cfg.DEEPSEEK_API_KEY, cfg.DEEPSEEK_API_KEY_2, cfg.DEEPSEEK_API_KEYS = old_keys
     assert res["fallback"] is False and res["summary"] == "Aman" and len(calls) >= 2
     deepseek_pool.reset_cooldowns()
     print(f"[OK] DeepSeek Pool failover (simulasi 502 & 402 -> pulih dalam {len(calls)} percobaan) lulus")
@@ -137,6 +148,8 @@ def test_watchdog_simulated_camera_recovery():
     old_rtsp = cfg.RTSP_URL
     old_update = cfg.update_env
     updated = {}
+    old_keys = cfg.DEEPSEEK_API_KEYS
+    cfg.DEEPSEEK_API_KEYS = ("uji-1",)
     cfg.RTSP_URL = "rtsp://admin:PASS@192.168.1.3:554/h264_stream"
     cfg.update_env = lambda u: updated.update(u)
     try:
@@ -165,6 +178,7 @@ def test_watchdog_simulated_camera_recovery():
         assert res["ok"] is True and res["status"] == "recovered" and res["ip"] == "192.168.1.44", res
         assert "192.168.1.44" in updated.get("RTSP_URL", "")
     finally:
+        cfg.DEEPSEEK_API_KEYS = old_keys
         cfg.RTSP_URL = old_rtsp
         cfg.update_env = old_update
     print("[OK] Watchdog Wi-Fi Hunter + DeepSeek AI Advisor (kamera simulasi pindah IP) lulus")
@@ -192,6 +206,9 @@ def test_plate_ocr_rbac_and_ptz():
 
 
 def test_live_deepseek_2_keys():
+    if len(cfg.DEEPSEEK_API_KEYS) != 2:
+        print("[LEWAT] Uji LIVE DeepSeek: isi DEEPSEEK_API_KEY dan DEEPSEEK_API_KEY_2 untuk menjalankannya")
+        return
     res = deepseek_pool.test_all_keys()
     assert res["ok"] and res["keys_active"] == 2 and res["keys_total"] == 2, res
     print(f"[OK] Uji LIVE 2/2 API Key DeepSeek ({res['model']}) lulus")
@@ -994,25 +1011,22 @@ def test_v18_4_hud_perf_and_sweep180():
     print("[OK] v19.3 Sensor Gerakan Instan (0-delay pixel motion + YOLO trigger + /motion) & Stabilitas 24/7 lulus")
 
 
+def run_all(namespace: dict) -> int:
+    """Jalankan semua test_* berurutan dan laporkan setiap kegagalan, bukan berhenti di yang pertama."""
+    import traceback
+    failed = []
+    for name, fn in list(namespace.items()):
+        if name.startswith("test_") and callable(fn):
+            try:
+                fn()
+            except Exception:
+                failed.append(name)
+                print(f"[GAGAL] {name}")
+                traceback.print_exc()
+    print(f"\nGAGAL: {', '.join(failed)}" if failed else "\nSEMUA TES LULUS")
+    return 1 if failed else 0
+
+
 if __name__ == "__main__":
-    test_ast_all_v10_python()
-    test_unified_sqlite_and_ai_worker()
-    test_deepseek_failover_pool()
-    test_video_hub_single_connection_config()
-    test_watchdog_simulated_camera_recovery()
-    test_plate_ocr_rbac_and_ptz()
-    test_v11_telegram_ffmpeg_analytics_and_rbac()
-    test_v12_new_features()
-    test_v12_1_live_stream_and_switch_bat()
-    test_v12_2_insets_and_remote_access()
-    test_v12_3_telegram_app_parity_and_sync()
-    test_v12_5_ptz_30m_photo_3channels()
-    test_v13_0_audio_intercom_and_denoise()
-    test_v14_0_siren_light_and_night_vision()
-    test_v14_2_ezviz_cloud()
-    test_v16_0_person_profiler()
-    test_v17_0_siaga_presets_faces()
-    test_v18_0_auto_updater()
-    test_v18_4_hud_perf_and_sweep180()
-    test_live_deepseek_2_keys()
-    print("\nALL V18.4 BACKEND VERIFICATION CHECKS PASSED!")
+    wanted = sys.argv[1:]
+    sys.exit(run_all({k: v for k, v in list(globals().items()) if not wanted or k in wanted}))

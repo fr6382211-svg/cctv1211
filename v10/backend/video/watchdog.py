@@ -122,7 +122,7 @@ class CameraWatchdog:
         self._http_post_fn = http_post_fn
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()  # _log_hist() juga dipanggil saat lock sudah dipegang
         self.state = {
             "status": "idle",
             "hunting": False,
@@ -300,6 +300,7 @@ class CameraWatchdog:
         backoff = 30.0
         while not self._stop.is_set():
             try:
+                hub.ensure_running()
                 online = bool(self._is_online_fn()) if callable(self._is_online_fn) else True
                 now = time.time()
                 if online:

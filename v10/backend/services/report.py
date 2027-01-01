@@ -49,20 +49,19 @@ def build_report_data(day: str = "", window_hours: int = 24) -> dict:
     - Jika `day` kosong: ambil jendela `window_hours` jam terakhir (default 24 jam, cocok untuk laporan 06:00 pagi)."""
     now = datetime.datetime.now()
     target_day = (day or "").strip()
-    all_evs = db.list_events(limit=500)
-
     if target_day:
+        try:
+            d0 = datetime.datetime.strptime(target_day, "%Y-%m-%d")
+        except ValueError:
+            d0 = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            target_day = d0.strftime("%Y-%m-%d")
         period_label = f"Tanggal {target_day} (00:00 - 23:59)"
-        day_evs = [e for e in all_evs if str(e.get("ts") or "").startswith(target_day)]
+        day_evs = db.list_events(limit=20000, max_limit=20000, since=f"{target_day} 00:00:00", until=(d0 + datetime.timedelta(days=1)).strftime("%Y-%m-%d 00:00:00"))
     else:
         target_day = now.strftime("%Y-%m-%d")
         since = now - datetime.timedelta(hours=max(1, int(window_hours)))
         period_label = f"{since.strftime('%Y-%m-%d %H:%M')} s/d {now.strftime('%Y-%m-%d %H:%M')} ({window_hours} Jam)"
-        day_evs = []
-        for e in all_evs:
-            dt = _parse_ts(str(e.get("ts") or ""))
-            if dt and dt >= since:
-                day_evs.append(e)
+        day_evs = db.list_events(limit=20000, max_limit=20000, since=since.strftime("%Y-%m-%d %H:%M:%S"))
 
     sus_evs = [e for e in day_evs if e.get("suspicious")]
     person_evs = [e for e in day_evs if str(e.get("category") or "").lower() == "person" or "orang" in str(e.get("label") or "").lower()]
@@ -97,10 +96,10 @@ def build_report_data(day: str = "", window_hours: int = 24) -> dict:
             "label": str(e.get("label") or "Orang"),
             "threat_score": int(e.get("threat_score") or prof.get("threat_score") or 0),
             "suspicious": bool(e.get("suspicious")),
-            "clothing": str(prof.get("clothing_summary") or prof.get("pakaian") or "-"),
-            "posture": str(prof.get("posture") or prof.get("aktivitas") or "-"),
+            "clothing": str(prof.get("clothing") or "-"),
+            "posture": str(prof.get("activity") or prof.get("posture") or "-"),
             "items": ", ".join(prof.get("items") or []) if isinstance(prof.get("items"), list) else str(prof.get("items") or "-"),
-            "summary": str(e.get("ai_summary") or prof.get("summary") or "-"),
+            "summary": str(e.get("ai_summary") or prof.get("danger_reason") or "-"),
         })
 
     # Bukti foto terbaik (prioritas: mencurigakan / skor ancaman tinggi / orang)
@@ -159,7 +158,7 @@ def build_report_data(day: str = "", window_hours: int = 24) -> dict:
             f"({len(sus_evs)} mencurigakan, {len(person_evs)} orang, {len(vehicle_evs)} kendaraan, {len(motion_evs)} gerakan cepat). "
             f"Aktivitas tertinggi terjadi sekitar pukul {peak_hour:02d}:00 WIB ({hour_tot[peak_hour]} kejadian) dengan "
             f"{len(plates)} plat nomor tersimpan di database lokal. "
-            f"{'Disarankan meninjau bukti foto kejadian mencurigakan pada Bagian 4.' if sus_evs else 'Tidak ditemukan indikasi ancaman berarti.'}"
+            f"{'Disarankan meninjau bukti foto kejadian mencurigakan pada Bagian 3.' if sus_evs else 'Tidak ditemukan indikasi ancaman berarti.'}"
         )
         model_used = "Analisis Lokal Otomatis"
 
@@ -278,7 +277,7 @@ def render_daily_report_pdf(day: str = "", window_hours: int = 24, save_copy: bo
     )
 
     # Bagian 6: Log Lengkap Kejadian Detail
-    pdf.section_title("6", f"LOG LENGKAP KEJADIAN ({len(d['events'])} RECORD)")
+    pdf.section_title("6", f"LOG KEJADIAN TERBARU ({len(d['events'])} DARI {d['total_events']} RECORD)")
     ev_rows = []
     for ev in d["events"]:
         badge = "MENCURIGAKAN" if ev.get("suspicious") else "Normal"
@@ -388,7 +387,7 @@ def render_daily_report_html(day: str = "") -> str:
 <body>
   <div class="top">
     <div>
-      <h1 style="margin:0;font-size:20px">Laporan Keamanan Harian — CCTV Satpam v19.5</h1>
+      <h1 style="margin:0;font-size:20px">Laporan Keamanan Harian — CCTV Satpam</h1>
       <div style="color:#475569;font-size:13px">Periode: <b>{html.escape(d['period_label'])}</b> · Dicetak: {html.escape(d['generated_at'])}</div>
     </div>
     <div style="display:flex;gap:8px" class="no-print">
