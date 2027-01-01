@@ -39,10 +39,21 @@ def save_state(**kw):
     atomic_write(STATE, json.dumps({**load_state(), **kw}).encode())
 
 
+def valid_sha(sha: str) -> bool:
+    """Nomor versi GitHub: 40 huruf, atau 64 huruf pada repo yang memakai SHA-256 seperti repo ini."""
+    return bool(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha or ""))
+
+
+def release_dir(sha: str) -> pathlib.Path:
+    return DATA / "releases" / sha[:16]   # pendek, karena Windows membatasi panjang alamat file
+
+
 def release_root(sha: str) -> pathlib.Path | None:
     """Folder versi yang diunduh; None berarti versi bawaan di folder v10."""
-    p = DATA / "releases" / sha
-    return p if re.fullmatch(r"[0-9a-f]{40}", sha or "") and (p / "v10" / "satpam" / "app.py").is_file() else None
+    if not valid_sha(sha):
+        return None
+    p = release_dir(sha)
+    return p if (p / "v10" / "satpam" / "app.py").is_file() else None
 
 
 def choose() -> tuple[str, pathlib.Path]:
@@ -163,7 +174,7 @@ class Supervisor:
         st = load_state()
         rels = sorted((DATA / "releases").glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
         for p in rels[2:]:
-            if p.is_dir() and p.name not in (st.get("good"), st.get("current"), st.get("previous")):
+            if p.is_dir() and p.name not in [str(st.get(k) or "")[:16] for k in ("good", "current", "previous")]:
                 shutil.rmtree(p, ignore_errors=True)
 
     def legacy(self):
