@@ -206,6 +206,16 @@ FIELDS: tuple[Field, ...] = (
     F("park_seconds", "int", 60, "Deteksi", "Batas berhenti di zona dilarang parkir (detik)", "Zonanya digambar di Zona di gambar.", "", 10, 3600),
     F("detect_fire", "bool", True, "Deteksi", "Deteksi indikasi api (percobaan)", "Mencari nyala oranye yang berkedip di satu tempat. Hanya saat gambar berwarna. Bukan pengganti alarm asap."),
     F("detect_odd", "bool", True, "Deteksi", "Tandai orang di jam yang biasanya sepi", "Mulai bekerja setelah ada catatan 7 hari."),
+    F("double_check", "bool", True, "Deteksi", "Periksa dua kali", "Temuan model kecil diperiksa lagi oleh model yang lebih teliti sebelum dikirim. Berhenti sendiri bila laptop tidak kuat."),
+    F("zoom_far", "bool", True, "Deteksi", "Periksa benda jauh lebih dekat", "Gerakan kecil di kejauhan dilihat lagi dengan pembesaran. Berhenti sendiri bila laptop tidak kuat."),
+    F("detect_look", "bool", True, "Deteksi", "Ciri pakaian lengkap", "Lengan, motif, topi, helm, jaket, dan kacamata. Warna tidak dibaca saat gambar malam hitam putih."),
+    F("detect_age", "bool", True, "Deteksi", "Perkiraan kelompok umur", "Hanya bila wajah jelas dan dekat. Perkiraan, bukan bukti."),
+    F("detect_gesture", "bool", True, "Deteksi", "Gerak-gerik", "Menoleh berkali-kali, memegang pintu atau kendaraan, bersembunyi, dan mengikuti orang lain."),
+    F("detect_trial", "bool", True, "Deteksi", "Gerak-gerik percobaan", "Memanjat, mengintip, dan berkelahi. Masih bisa salah, jadi tidak membunyikan sirine."),
+    F("detect_again", "bool", True, "Deteksi", "Orang yang muncul berkali-kali", "Tandai orang tak dikenal dengan pakaian mirip yang muncul tiga kali atau lebih dalam sehari."),
+    F("detect_sound", "bool", True, "Deteksi", "Deteksi suara", "Kaca pecah, teriakan, alarm, tangisan, dan gonggongan dari mikrofon kamera."),
+    F("detect_package", "bool", True, "Deteksi", "Paket ditaruh atau diambil"),
+    F("door_minutes", "int", 10, "Deteksi", "Pintu atau pagar terbuka terlalu lama (menit)", "Tandai tempatnya di Zona di gambar. 0 berarti mati.", "", 0, 720),
     F("zones", "json", [], "", "Zona"),
 
     F("night_siaga", "bool", False, "Siaga", "Langsung siaga di jam rawan", "Orang tak dikenal yang muncul di jam rawan membunyikan sirine walau mode Normal."),
@@ -331,7 +341,7 @@ def coerce(f: Field, v: Any) -> Any:
 
 
 def clean_zones(raw: Any) -> list[dict]:
-    """Zona = poligon 0..1. Jenis: bahaya, abaikan (tidak dilihat), parkir (dilarang parkir), samar (ditutup di gambar).
+    """Zona = poligon 0..1. Jenis: bahaya, abaikan (tidak dilihat), parkir (dilarang parkir), samar (ditutup di gambar), pintu (dijaga bila lama terbuka).
     Garis = dua titik: garis (hitung masuk dan keluar) atau searah (keluar berarti salah arah)."""
     out = []
     for z in raw if isinstance(raw, list) else []:
@@ -339,7 +349,7 @@ def clean_zones(raw: Any) -> list[dict]:
             pts = [[min(1.0, max(0.0, float(x))), min(1.0, max(0.0, float(y)))] for x, y in z["points"]][:24]
         except (KeyError, TypeError, ValueError):
             continue
-        if (len(pts) >= 3 and z.get("type") in ("bahaya", "abaikan", "parkir", "samar")) or (len(pts) == 2 and z.get("type") in ("garis", "searah") and pts[0] != pts[1]):
+        if (len(pts) >= 3 and z.get("type") in ("bahaya", "abaikan", "parkir", "samar", "pintu")) or (len(pts) == 2 and z.get("type") in ("garis", "searah") and pts[0] != pts[1]):
             out.append({"type": z["type"], "name": str(z.get("name") or "")[:40], "points": pts})
     return out[:20]
 

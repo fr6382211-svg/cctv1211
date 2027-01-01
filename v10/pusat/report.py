@@ -7,7 +7,7 @@ import shutil
 import threading
 import time
 
-from . import ai, alerts
+from . import ai, alerts, ketelitian
 from .camera import reader
 from .core import DATA, TMP, cfg, find_tool, log, run
 from .record import media_path
@@ -34,10 +34,11 @@ def stats(start: float, end: float) -> dict:
 
 
 def summary(s: dict, start: float, title: str = "") -> str:
-    c = s["counts"]
+    c, acc = s["counts"], ketelitian.score(7)
     lines = [f"📋 Laporan {title or time.strftime('%d/%m/%Y', time.localtime(start))} · {cfg.camera_name}",
              f"Orang {c.get('orang', 0)}, kendaraan {c.get('kendaraan', 0)}, hewan {c.get('hewan', 0)}, gerakan lain {c.get('gerakan', 0)}.",
              f"Perlu perhatian: {len(s['important'])} kejadian." if s["important"] else "Tidak ada kejadian mencurigakan.",
+             *([ketelitian.line(acc)] if acc["rated"] else []),
              f"Terekam {s['recorded'] / 3600:.1f} jam." + (f" Kamera terputus {s['lost']} kali." if s["lost"] else "")]
     return "\n".join(lines)
 
@@ -152,7 +153,8 @@ def _tables(page, font, s: dict, start: float, end: float, W: int, H: int, M: in
     people = sorted((e for e in s["events"] if e["kind"] == "orang" and e["profile"]), key=lambda e: -e["profile"].get("score", 0))[:15]
     title("Profil orang dan skor ancaman")
     for e in people:
-        line(f"{hm(e['start'])}   {e['profile'].get('score', 0):>3}/100   {e['who'] or 'Tidak dikenal'}: {describe(e['profile'])}")
+        for n, part in enumerate(_wrap(st["d"], clean(f"{hm(e['start'])}   {e['profile'].get('score', 0):>3}/100   {e['who'] or 'Tidak dikenal'}: {describe(e['profile'])}"), font(20), W - 2 * M - 40)):
+            line(part, x=M + (40 if n else 0))
     if not people:
         line("Tidak ada orang yang tercatat.", fill="#777")
     plates = db.q("SELECT * FROM plates WHERE last>=? AND first<? ORDER BY seen DESC LIMIT 25", start, end)
@@ -169,6 +171,7 @@ def _tables(page, font, s: dict, start: float, end: float, W: int, H: int, M: in
     title("Angka kinerja")
     for k in komando.kpi(start, end):
         line(komando.kpi_line(k), fill="#333" if k["ok"] is not False else "#9a5b00")
+    line(ketelitian.line(ketelitian.score(max(1, round((end - start) / 86400)), end)))
     got = db.q("SELECT status,count(*) n FROM incidents WHERE opened>=? AND opened<? GROUP BY status", start, end)
     title("Penanganan kejadian")
     line(", ".join(f"{komando.STATUS[g['status']]} {g['n']}" for g in got) or "Tidak ada kejadian yang perlu ditangani.")
@@ -279,6 +282,8 @@ def loop(stop: threading.Event):
                         send_period(period, start, mid)
                     except Exception:
                         log.exception("Laporan %s gagal", period)
+        if t.tm_hour == 3 and t.tm_min == 0:
+            ketelitian.tidy()
         for p in list(REPORTS.glob("*")) if REPORTS.is_dir() and time.localtime().tm_min == 0 else []:
             if now - p.stat().st_mtime > 60 * 86400:
                 p.unlink(missing_ok=True)

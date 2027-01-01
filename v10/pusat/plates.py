@@ -25,6 +25,22 @@ def _split(s: str) -> str:
     return best[1] if best[0] <= 2 else ""
 
 
+def vote(reads: list[str]) -> tuple[str, bool]:
+    """Gabungkan hasil baca dari beberapa gambar. Yakin bila bacaan yang sama muncul sedikitnya dua kali dan paling sering."""
+    from collections import Counter
+    if not reads:
+        return "", False
+    top = Counter(reads).most_common(2)
+    if top[0][1] >= 2 and (len(top) == 1 or top[0][1] > top[1][1]):
+        return top[0][0], True
+    same = [r for r in reads if len(r) == Counter(map(len, reads)).most_common(1)[0][0]]
+    if len(same) >= 3:   # tiap huruf dipilih dari yang paling sering
+        mix = "".join(Counter(c).most_common(1)[0][0] for c in zip(*same))
+        if find_plate([mix]) == mix and all(Counter(c).most_common(1)[0][1] >= 2 for c in zip(*same)):
+            return mix, True
+    return top[0][0], False
+
+
 def find_plate(texts: list[str]) -> str:
     lines = [re.sub(r"[^A-Z0-9 ]", " ", t.upper()).split() for t in texts]
     words = [w for l in lines for w in l]

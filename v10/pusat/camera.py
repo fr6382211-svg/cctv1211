@@ -447,6 +447,17 @@ class Ptz:
         self._move = threading.Lock()
         self._halt = threading.Event()
         self._until = 0.0
+        self.turns = 0        # bertambah tiap kamera bergerak: gambar sebelum dan sesudahnya tidak bisa dibandingkan
+
+    @property
+    def at(self) -> str:
+        """Arah kamera: utama, p<nomor posisi>, atau lain. Gerakan dari aplikasi EZVIZ tidak terlihat di sini."""
+        return db.meta("arah_kamera") or "utama"
+
+    @at.setter
+    def at(self, v: str):
+        self.turns += 1
+        db.set_meta("arah_kamera", v)
 
     @property
     def moving(self) -> bool:
@@ -522,6 +533,7 @@ class Ptz:
             sec = min(8.0, max(0.1, seconds or cfg.ptz_step))
             x, y, z = (v * cfg.ptz_speed for v in self.DIRS[direction])
             self._hold(sec + 4)
+            self.at = "lain"
             vel = f'<tt:Zoom x="{z:.2f}"/>' if z else f'<tt:PanTilt x="{x:.2f}" y="{y:.2f}"/>'
             self._cmd("ContinuousMove", f"<tptz:Velocity>{vel}</tptz:Velocity>")
             try:
@@ -551,7 +563,9 @@ class Ptz:
         if home:
             db.x("UPDATE presets SET home=0")
         db.x("INSERT INTO presets(name,token,home) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET token=excluded.token, home=max(home,excluded.home)", name, tok, int(home))
-        return db.one("SELECT * FROM presets WHERE name=?", name)
+        p = db.one("SELECT * FROM presets WHERE name=?", name)
+        self.at = "utama" if p["home"] else f"p{p['id']}"
+        return p
 
     def goto(self, pid: int | None = None) -> dict:
         p = db.one("SELECT * FROM presets WHERE id=?", pid) if pid else db.one("SELECT * FROM presets WHERE home=1")
@@ -559,6 +573,7 @@ class Ptz:
             raise RuntimeError("Posisi belum disimpan")
         self._hold(8)
         self._cmd("GotoPreset", f"<tptz:PresetToken>{escape(p['token'])}</tptz:PresetToken>")
+        self.at = "utama" if p["home"] else f"p{p['id']}"
         return p
 
     def remove(self, pid: int):
@@ -572,7 +587,7 @@ class Ptz:
 
     def patrol(self) -> tuple[bool, str]:
         """Sapu kiri, kanan, lalu kembali ke posisi utama. Tanpa posisi utama, tempat semula ditandai dulu di kamera."""
-        t, token = cfg.patrol_turn, ""
+        t, token, was = cfg.patrol_turn, "", self.at
         home = db.one("SELECT 1 FROM presets WHERE home=1")
         try:
             if not home:
@@ -595,9 +610,11 @@ class Ptz:
                 self._hold(8)
                 self._cmd("GotoPreset", f"<tptz:PresetToken>{escape(token)}</tptz:PresetToken>")
                 time.sleep(4)
+                self.at = was
             else:
                 self.move("kiri", t)
                 time.sleep(1.5)
+                self.at = was
             return True, "Putaran selesai"
         except RuntimeError as e:
             return False, str(e)

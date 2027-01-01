@@ -11,11 +11,12 @@ import time
 import urllib.error
 import urllib.parse
 
-from . import VERSION, ai, alerts, auth, backup, camera, core, cuaca, komando, report, tunnel, updater, vault
+from . import VERSION, ai, alerts, auth, backup, benda, camera, cari, ciri, core, cuaca, ketelitian, komando, report, tunnel, updater, vault
 from .alerts import keyboard, tg
 from .core import cfg, log, mask
 from .detect import detector
 from .record import Shot, media_path, recorder
+from .pintu import doors
 from .siren import siren
 from .store import db
 from .profile import describe
@@ -27,15 +28,15 @@ state = {"ok": 0.0, "error": ""}
 GROUPS = {
     "lihat": "👁 Lihat", "kamera": "🎮 Gerakkan kamera", "aman": "🛡 Keamanan", "kejadian": "🧭 Kejadian", "laporan": "📋 Laporan", "rumah": "👪 Rumah", "sistem": "⚙️ Sistem"}
 # Layar asal tiap perintah, untuk tombol Kembali.
-GROUP_OF = {**dict.fromkeys(("photo", "video", "listen", "analyze", "clip", "flash", "live"), "lihat"), **dict.fromkeys(("ptz", "presets", "preset", "savepos", "droppos", "sweep"), "kamera"),
-            **dict.fromkeys(("mode", "flip", "siren", "light", "sos", "contacts"), "aman"), **dict.fromkeys(("events", "ev", "command", "inc", "kpi", "duty"), "kejadian"),
-            **dict.fromkeys(("report", "stats", "recap"), "laporan"), **dict.fromkeys(("faces", "plates", "weather", "city", "ai"), "rumah"),
+GROUP_OF = {**dict.fromkeys(("photo", "video", "listen", "analyze", "clip", "flash", "live", "find"), "lihat"), **dict.fromkeys(("ptz", "presets", "preset", "savepos", "droppos", "sweep"), "kamera"),
+            **dict.fromkeys(("mode", "flip", "siren", "light", "sos", "contacts"), "aman"), **dict.fromkeys(("events", "ev", "command", "inc", "kpi", "duty", "nilai", "acc", "who"), "kejadian"),
+            **dict.fromkeys(("report", "stats", "recap"), "laporan"), **dict.fromkeys(("faces", "plates", "weather", "city", "ai", "tall", "doors", "pintu"), "rumah"),
             **dict.fromkeys(("status", "settings", "set", "patrol", "auto", "drive", "sync", "pulih", "clean", "hunt", "audit", "audio", "hud", "ezviz", "help", "motion", "reset", "link", "update", "restart"), "sistem")}
 
 
 def group_keys(g: str) -> list:
     if g == "lihat":
-        return [[("📷 Gambar terbaru", "photo"), ("🕵️ Analisa", "analyze")], [("🎞 Video 6 detik", "video"), ("🎧 Dengar 10 detik", "listen:10")], [("🎬 Klip terakhir", "clip:last"), ("⏩ Timelapse", "flash")]]
+        return [[("📷 Gambar terbaru", "photo"), ("🕵️ Analisa", "analyze")], [("🎞 Video 6 detik", "video"), ("🎧 Dengar 10 detik", "listen:10")], [("🎬 Klip terakhir", "clip:last"), ("⏩ Timelapse", "flash")], [("🔎 Cari benda di gambar", "find:")]]
     if g == "kamera":
         ps = db.q("SELECT id,name,home FROM presets ORDER BY home DESC,name LIMIT 6")
         return [[("➖ Jauh", "ptz:jauh"), ("⬆️", "ptz:atas"), ("➕ Dekat", "ptz:dekat")], [("⬅️", "ptz:kiri"), ("🎯 Utama", "ptz:home"), ("➡️", "ptz:kanan")], [("⏹ Berhenti", "ptz:stop"), ("⬇️", "ptz:bawah"), ("🔄 180°", "sweep")],
@@ -44,11 +45,11 @@ def group_keys(g: str) -> list:
         return [[(("✅ " if cfg.mode == m else "") + t, f"mode:{m}") for m, t in MODES.items()], [("🔕 Matikan sirine", "siren:off")] if siren.active else [("🚨 Sirine", "siren:ask"), ("🔕 Matikan", "siren:off")],
                 [("💡 Lampu nyala", "light:on"), ("🌑 Lampu mati", "light:off")], [("🆘 Darurat", "sos:ask"), ("☎️ Kontak", "contacts")]]
     if g == "kejadian":
-        return [[("🖼 Lihat satu per satu", "ev:last"), ("🗂 Daftar", "events")], [("⚠️ Yang penting", "events:penting"), ("🧭 Belum ditangani", "command")], [("📈 Angka kinerja", "kpi"), ("👮 Giliran jaga", "duty")]]
+        return [[("🖼 Lihat satu per satu", "ev:last"), ("🗂 Daftar", "events")], [("⚠️ Yang penting", "events:penting"), ("🧭 Belum ditangani", "command")], [("📈 Angka kinerja", "kpi"), ("👮 Giliran jaga", "duty")], [("🧥 Cari ciri orang", "who:"), ("🎯 Ketelitian", "acc")]]
     if g == "laporan":
         return [[("📊 Angka hari ini", "stats"), ("📝 Ringkasan", "recap")], [("📋 PDF hari ini", "report")], [("📋 PDF 7 hari", "report:mingguan"), ("📋 PDF 30 hari", "report:bulanan")]]
     if g == "rumah":
-        return [[("👪 Keluarga", "faces"), ("🚗 Plat", "plates")], [("🌦 Cuaca & gempa", "weather"), ("🤖 Tanya AI", "ai:")]]
+        return [[("👪 Keluarga", "faces"), ("🚗 Plat", "plates")], [("🌦 Cuaca & gempa", "weather"), ("🤖 Tanya AI", "ai:")], [("🚪 Pintu & pagar", "doors"), ("📏 Ukur tinggi", "tall")]]
     return [[("📊 Status lengkap", "status"), ("🔗 Buka aplikasi", "link")], [("🎚 Saklar fitur", "settings"), ("👁 Sensor gerak", "motion:")], [("☁️ Google Drive", "drive"), ("🔍 Cari kamera", "hunt")],
             [("⬆️ Perbarui", "update:yes"), ("♻️ Mulai ulang", "restart:ask")], [("📜 Riwayat", "audit"), ("❔ Bantuan", "help")]]
 
@@ -105,14 +106,14 @@ def drive_text() -> str:
 COMMANDS = (("menu", "Semua tombol"), ("live", "Live video di dalam Telegram"), ("foto", "Foto sekarang"), ("analisa", "Siapa dan sedang apa sekarang"), ("video", "Video 6 detik"), ("dengar", "Dengar suara sekitar kamera"),
             ("klip", "Klip kejadian terakhir"), ("kejadian", "Kejadian terbaru"), ("siaga", "Mode siaga"), ("normal", "Mode normal"), ("privasi", "Mode privasi"), ("sirine", "Nyalakan sirine"), ("komando", "Kejadian yang belum ditangani dan kondisi sistem"), ("darurat", "Tombol darurat"), ("kinerja", "Angka kinerja 7 hari"), ("jaga", "Mulai jaga: /jaga Budi"), ("serah", "Selesai jaga dan serah terima"), ("cuaca", "Cuaca dan gempa"), ("kota", "Kota rumah: /kota Bandung"), ("kontak", "Nomor darurat"), ("mingguan", "Laporan 7 hari"), ("bulanan", "Laporan 30 hari"), ("stop", "Matikan sirine"),
             ("lampu", "Lampu kamera: /lampu atau /lampu mati"), ("ptz", "Geser kamera: /ptz kiri"), ("preset", "Posisi tersimpan"), ("sweep", "Putaran 180° sambil merekam"), ("keluarga", "Wajah yang dikenal"), ("plat", "Plat yang terlihat"),
-            ("motion", "Sensor gerak: on, off, sensitif, normal"), ("pdf", "Laporan PDF hari ini"), ("timelapse", "Hari ini dalam video singkat"), ("status", "Keadaan CCTV"), ("pengaturan", "Nyalakan atau matikan fitur"), ("analitik", "Angka hari ini"), ("ringkas", "Ringkasan hari ini"), ("drive", "Isi dan antrean Google Drive"), ("pulihkan", "Ambil catatan dari Google Drive"), ("cari", "Cari kamera di Wi-Fi"), ("audit", "Tindakan terakhir"), ("patroli", "Putaran otomatis: on, off, atau menit"), ("ai", "Tanya AI"), ("link", "Buka aplikasi"), ("update", "Periksa pembaruan"), ("restart", "Mulai ulang"), ("reset", "Kembalikan setelan deteksi"), ("help", "Semua perintah"))
+            ("motion", "Sensor gerak: on, off, sensitif, normal"), ("pdf", "Laporan PDF hari ini"), ("timelapse", "Hari ini dalam video singkat"), ("status", "Keadaan CCTV"), ("pengaturan", "Nyalakan atau matikan fitur"), ("analitik", "Angka hari ini"), ("ringkas", "Ringkasan hari ini"), ("drive", "Isi dan antrean Google Drive"), ("pulihkan", "Ambil catatan dari Google Drive"), ("cari", "Cari kamera di Wi-Fi"), ("benda", "Cari benda di gambar: /benda sepeda"), ("ciri", "Cari orang dari cirinya: /ciri baju merah topi"), ("ketelitian", "Nilai ketelitian dari penilaianmu"), ("tinggi", "Ukur tinggi orang lewat kamera"), ("pintu", "Keadaan pintu dan pagar"), ("audit", "Tindakan terakhir"), ("patroli", "Putaran otomatis: on, off, atau menit"), ("ai", "Tanya AI"), ("link", "Buka aplikasi"), ("update", "Periksa pembaruan"), ("restart", "Mulai ulang"), ("reset", "Kembalikan setelan deteksi"), ("help", "Semua perintah"))
 MAIN = ("menu", "foto", "live", "analisa", "kejadian", "komando", "siaga", "normal", "sirine", "stop", "darurat", "ptz", "pdf", "status", "link", "help")   # yang tampil di daftar "/"; sisanya tetap berfungsi
 QUICK = {"start": "menu", "menu": "menu", "help": "help", "bantuan": "help", "foto": "photo", "cek": "photo", "klip": "clip:last", "video": "video", "live": "live", "analisa": "analyze", "profil": "analyze", "orang": "analyze",
          "kejadian": "events", "events": "events", "terakhir": "clip:last", "status": "status", "link": "link", "remote": "link", "luar": "link", "laporan": "report", "pdf": "report", "timelapse": "flash", "restart": "restart:ask",
          "sweep": "sweep", "putaran": "sweep", "keluarga": "faces", "wajah": "faces", "plat": "plates", "reset": "reset:ask", "home": "ptz:home", "stop": "siren:off", "matikan": "siren:off", "analitik": "stats", "analytics": "stats",
          "ringkas": "recap", "summary": "recap", "drive": "drive", "pulihkan": "pulih:ask", "sync": "sync", "cari": "hunt", "audit": "audit", "bersih": "clean", "perf": "clean", "audio": "audio", "hud": "hud", "pengaturan": "settings", "setelan": "settings", "atur": "settings",
          "normal": "mode:normal", "komando": "command", "insiden": "command", "darurat": "sos:ask", "sos": "sos:ask", "kinerja": "kpi", "kpi": "kpi", "cuaca": "weather", "gempa": "weather", "kontak": "contacts",
-         "mingguan": "report:mingguan", "bulanan": "report:bulanan"}
+         "ketelitian": "acc", "akurasi": "acc", "pintu": "doors", "pagar": "doors", "mingguan": "report:mingguan", "bulanan": "report:bulanan"}
 ON, OFF = ("on", "1", "aktif", "nyala", "hidup", "bunyi"), ("off", "0", "mati", "stop", "henti", "berhenti")
 # Tombol pada pesan dari sistem lama yang masih ada di riwayat chat.
 OLD = {"menu": "menu", "siren_on": "siren:ask", "siren_stop": "siren:off", "light_on": "light:on", "light_off": "light:off", "foto": "photo", "live": "live", "video": "video", "analisa": "analyze", "dengar": "listen:10", "klip": "clip:last",
@@ -120,7 +121,7 @@ OLD = {"menu": "menu", "siren_on": "siren:ask", "siren_stop": "siren:off", "ligh
        "analytics": "stats", "report": "report", "drive": "drive", "sync": "sync", "timelapse": "flash", "plates": "plates", "ringkas": "recap", "heal": "hunt", "ai_test": "ai:", "audit": "audit", "link": "link", "ptz": "presets", "settings": "settings",
        "toggle_alarm": "flip:siaga", "toggle_privasi": "flip:privasi", "toggle_patrol": "set:patrol", "toggle_siren_auto": "set:siren_auto", "toggle_night_action": "set:night_siaga", "cleanup": "clean"}
 SWITCHES = (("siren_auto", "Sirine otomatis"), ("siren_hold", "Sirine terus"), ("night_siaga", "Siaga di jam rawan"), ("arm_schedule", "Siaga terjadwal"), ("night_light", "Lampu otomatis"), ("patrol", "Putaran otomatis"), ("notify_motion", "Sensor gerak"),
-            ("detect_vehicle", "Deteksi kendaraan"), ("detect_animal", "Deteksi hewan"), ("detect_fall", "Deteksi jatuh"), ("daily_report", "Laporan harian"), ("ai_events", "Ringkasan AI"), ("detect_fire", "Indikasi api"), ("weather_alert", "Peringatan cuaca"), ("weekly_report", "Laporan mingguan"))
+            ("detect_vehicle", "Deteksi kendaraan"), ("detect_animal", "Deteksi hewan"), ("detect_fall", "Deteksi jatuh"), ("daily_report", "Laporan harian"), ("ai_events", "Ringkasan AI"), ("detect_fire", "Indikasi api"), ("weather_alert", "Peringatan cuaca"), ("weekly_report", "Laporan mingguan"), ("detect_sound", "Deteksi suara"), ("detect_package", "Deteksi paket"), ("detect_gesture", "Gerak-gerik"), ("detect_trial", "Gerak-gerik percobaan"), ("detect_age", "Perkiraan umur"), ("double_check", "Periksa dua kali"), ("detect_again", "Orang bolak-balik"))
 BACK = [("☰ Menu", "menu")]   # diganti tombol Kembali dan Beranda saat dikirim
 DOT = ("⚪", "🔵", "🟡", "🟠", "🔴")
 
@@ -137,6 +138,12 @@ def command(text: str) -> str:
         return f"duty:off:{arg}"
     if word == "kota":
         return f"city:{arg}"
+    if word in ("benda", "temukan"):
+        return f"find:{arg}"
+    if word == "ciri":
+        return f"who:{arg}"
+    if word == "tinggi":
+        return f"tall:{arg}" if arg.isdigit() else "tall"
     if word == "dengar":
         return f"listen:{arg if arg.isdigit() else 10}"
     if word in ("lampu", "light"):
@@ -284,7 +291,7 @@ class Bot:
         older, newer = db.one(f"SELECT {cols} AND start<? ORDER BY start DESC LIMIT 1", e["start"]), db.one(f"SELECT {cols} AND start>? ORDER BY start LIMIT 1", e["start"])
         p = media_path(e["photo"])
         text = "\n".join(x for x in (f"{ {'waspada': '⚠️', 'bahaya': '🚨'}.get(e['level'], '▫️')} {e['who'] or e['label']}, {time.strftime('%d/%m %H:%M:%S', time.localtime(e['start']))}", describe(e["profile"]),
-                                     "Alasan: " + ", ".join(e["reasons"]) if e["reasons"] else "", "Plat: " + e["plate"] if e["plate"] else "", e["note"][:500]) if x)
+                                     "Alasan: " + ", ".join(e["reasons"]) if e["reasons"] else "", "Plat: " + e["plate"] if e["plate"] else "", *(f"Orang {n}: {describe(o)}" for n, o in enumerate(e["profile"].get("others", []), 2)), e["note"][:400]) if x)
         nav = ([("⬅️ Sebelumnya", f"ev:{older['id']}")] if older else []) + ([("Berikutnya ➡️", f"ev:{newer['id']}")] if newer else [])
         self.say(chat, text, ([nav] if nav else []) + [([("🎬 Klip", f"clip:{e['id']}")] if e["clip"] else []) + [("🧭 Tangani", f"inc:lihat:{e['id']}")]], p.read_bytes() if p else b"")
 
@@ -521,6 +528,48 @@ class Bot:
                 self.incident(chat, i)
             else:
                 return None
+        elif cmd == "nilai":
+            way, _, eid = arg.partition(":")
+            if way not in ("benar", "palsu"):
+                return None
+            s = ketelitian.rate(eid, way == "benar", who)
+            return ("👍 Dicatat benar." if way == "benar" else "👎 Dicatat salah. Yang mirip di tempat yang sama akan ditahan.") + f"\n{ketelitian.line(s)}"
+        elif cmd == "acc":
+            self.say(chat, ketelitian.text() + "\n\n" + "\n".join(f"• {k}: {v}" for k, v in detector.extras().items()), [BACK])
+        elif cmd == "find":
+            if not arg:
+                self.expect(chat, "benda")
+                return "Ketik nama benda yang dicari di gambar sekarang, contoh: sepeda"
+            self.say(chat, f"🔎 Mencari {arg[:40]}...")
+            d = detector.find_object(arg)
+            self.say(chat, benda.found_text(d), [[("🔎 Cari benda lain", "find:")], BACK], d["photo"])
+        elif cmd == "who":
+            if not arg:
+                self.expect(chat, "ciri")
+                return "Ketik ciri orangnya, contoh: baju merah topi"
+            rows = cari.search(arg, 8)
+            self.say(chat, f"🧥 {arg[:60]}: " + (f"{len(rows)} kejadian terbaru\n" + "\n".join(f"{time.strftime('%d/%m %H:%M', time.localtime(e['start']))} {e['who'] or e['label']}: {describe(e['profile'])}"[:220] for e in rows) if rows else "tidak ada yang cocok. Coba kata yang lebih sedikit."),
+                     [[(f"🖼 {time.strftime('%d/%m %H:%M', time.localtime(e['start']))}", f"ev:{e['id']}") for e in rows[i:i + 2]] for i in range(0, len(rows), 2)] + [[("🧥 Cari lagi", "who:")], BACK])
+        elif cmd == "tall":
+            if arg.isdigit():
+                self.wait[str(chat)] = (time.time(), "tinggi", "")
+                self.say(chat, "📏 " + detector.measure(float(arg)), [[("📸 Ambil", f"tall:{arg}")], BACK])
+            else:
+                self.expect(chat, "tinggi")
+                done = ciri.calibration()
+                self.say(chat, "📏 Ukur tinggi" + (f"\nSudah pernah diukur {time.strftime('%d/%m/%Y', time.localtime(done['when']))}." if done else "") + "\n\nMinta satu orang berdiri tegak di depan kamera, seluruh badannya terlihat. Lalu ketik tingginya dalam cm, contoh: 170\nSesudah itu ia pindah ke tempat kedua.", [BACK])
+        elif cmd == "doors":
+            v = doors.view()
+            lines = [f"• {x['name']}: " + ("belum disimpan keadaan tertutupnya" if not x["shut"] else {True: "terbuka", False: "tertutup", None: "sedang diperiksa"}[x["open"]]) for x in v]
+            self.say(chat, "🚪 Pintu dan pagar\n" + ("\n".join(lines) if v else "Belum ada yang ditandai. Buka aplikasi: Atur > Zona di gambar, lalu pilih Pintu atau pagar.") + (f"\n\nDiingatkan bila terbuka lebih dari {cfg.door_minutes} menit." if v and cfg.door_minutes else ""),
+                     [[(f"🔒 {x['name'][:18]} sekarang tertutup", f"pintu:tutup:{x['n']}")] for x in v[:4]] + [BACK])
+        elif cmd == "pintu":
+            way, _, n = arg.partition(":")
+            if way in ("tutup", "buka") and n.isdigit():
+                if not camera.reader.online():
+                    return "Kamera sedang tidak tersambung"
+                return "✅ " + doors.save(int(n), way, camera.reader.frame, detector._gray, camera.ptz.at)
+            return doors.hush(way)
         elif cmd == "sos":
             if arg == "yes":
                 komando.emergency(who)
@@ -712,8 +761,11 @@ class Bot:
             elif text and what and time.time() - asked < 300:
                 if what == "wajah":
                     self.face(chat, value, text)
+                elif what == "tinggi":
+                    cm = "".join(c for c in text.split(",")[0].split(".")[0] if c.isdigit())
+                    self.reply(chat, self.act(chat, f"tall:{cm}" if cm else "tall", who))
                 else:
-                    self.reply(chat, self.act(chat, {"kota": "city:", "jaga": "duty:on:"}.get(what, "savepos:") + text, who))
+                    self.reply(chat, self.act(chat, {"kota": "city:", "jaga": "duty:on:", "benda": "find:", "ciri": "who:"}.get(what, "savepos:") + text, who))
             elif text and len(text.split()) <= 2 and command(text) and text.split()[0].lower() not in ("ai", "orang", "normal"):
                 self.reply(chat, self.act(chat, command(text), who))  # "foto" atau "lampu mati" tanpa garis miring
             elif text:

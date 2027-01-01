@@ -7,7 +7,8 @@ from collections import Counter
 
 WEAPONS = {"Pisau": "diduga membawa pisau", "Gunting": "diduga membawa gunting", "Tongkat": "diduga membawa tongkat"}
 POINTS = {"masuk zona bahaya": 30, "jam rawan": 22, "mondar-mandir": 22, "berlama-lama di lokasi": 12, "berlari": 18, "wajah tidak dikenal": 15, "orang jatuh": 70,
-          "ramai": 15, "saat siaga": 60, "jam yang biasanya sepi": 10, "jongkok di tempat rawan": 20, "lama di dekat kendaraan parkir": 22, **{r: 65 for r in WEAPONS.values()}}
+          "ramai": 15, "saat siaga": 60, "jam yang biasanya sepi": 10, "jongkok di tempat rawan": 20, "lama di dekat kendaraan parkir": 22, "diduga memanjat": 40, "diduga mengintip": 25, "diduga berkelahi": 45,
+          "menoleh ke kiri dan kanan berkali-kali": 12, "memegang pintu atau pagar": 10, "memegang kendaraan parkir": 25, "diduga bersembunyi": 30, "mengikuti orang lain": 12, "pakaian mirip muncul berkali-kali hari ini": 15, **{r: 65 for r in WEAPONS.values()}}
 
 
 def color_name(h: float, s: float, v: float) -> str:
@@ -87,6 +88,9 @@ def turns(path: list) -> int:
 def activity(t, pacing: bool, near: str, sec: float) -> str:
     if t.fell:
         return "terbaring setelah jatuh"
+    for g in ("memanjat", "berkelahi", "mengintip", "bersembunyi"):
+        if g in t.gestures:
+            return "diduga " + g
     if t.pose == "angkat tangan":
         return "mengangkat kedua tangan"
     if t.pose == "jongkok":
@@ -99,8 +103,10 @@ def activity(t, pacing: bool, near: str, sec: float) -> str:
     size = max(.05, t.box[3] - t.box[1])
     if old and math.hypot(t.trail[-1][1] - old[0][1], t.trail[-1][2] - old[0][2]) / size / (t.trail[-1][0] - old[0][0]) > .1:
         return "berjalan mendekat" if t.grow > 1.3 else "berjalan"
+    if "memegang pintu atau pagar" in t.gestures:
+        return "memegang pintu atau pagar"
     if near:
-        return f"berdiri di dekat {near}"
+        return f"{'memegang' if 'memegang kendaraan' in t.gestures else 'berdiri di dekat'} {near}"
     return f"diam di tempat {int(sec)} detik" if sec > 15 else "berdiri"
 
 
@@ -114,12 +120,20 @@ def score(level: int, reasons: list[str], known: bool) -> int:
 
 
 def describe(p: dict) -> str:
-    """Satu baris untuk pesan dan layar."""
+    """Satu baris untuk pesan dan layar. Yang tidak terlihat jelas tidak disebut."""
     if not p:
         return ""
     out = [p["activity"].capitalize()] if p.get("activity") else []
-    worn = " ".join(x for x in (f"baju {p['top']}" if p.get("top") else "", f"celana {p['bottom']}" if p.get("bottom") else "") if x)
-    out += [worn] if worn else []
+    top = " ".join(x for x in (p.get("top"), p.get("pattern") if p.get("pattern") != "polos" else "", f"lengan {p['sleeve']}" if p.get("sleeve") else "") if x)
+    out += [f"baju {top}"] if top else []
+    out += [f"celana {p['bottom']}"] if p.get("bottom") else []
+    on = [x for x in [p.get("head"), *(p.get("worn") or [])] if x]
+    out += ["memakai " + " dan ".join(on)] if on else []
     out += ["membawa " + ", ".join(i.lower() for i in p["items"])] if p.get("items") else []
     out += [f"warna {p['color']}"] if p.get("color") else []
-    return ", ".join(out).capitalize()
+    out += [f"tinggi sekitar {p['height'][0]}-{p['height'][1]} cm"] if p.get("height") else []
+    out += [f"perkiraan umur {p['age']}"] if p.get("age") else []
+    out += [f"wajah mirip {p['face']} tetapi masih ragu"] if p.get("face") else []
+    out += [f"kemunculan ke-{p['visit']} hari ini dengan pakaian mirip"] if (p.get("visit") or 0) > 1 else []
+    text = ", ".join(out)
+    return text[:1].upper() + text[1:]

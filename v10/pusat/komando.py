@@ -11,7 +11,7 @@ import socket
 import threading
 import time
 
-from . import alerts
+from . import alerts, ketelitian
 from .core import WINDOWS, cfg, log
 from .record import media_path
 from .store import db
@@ -53,6 +53,10 @@ def classify(e: dict) -> tuple[str, int]:
     if e["kind"] == "sistem":
         kind = "jaringan" if "Internet" in label else "listrik" if "Listrik" in label or "Baterai" in label else "bencana" if why & {"gempa", "cuaca", "tsunami"} else "perangkat"
         return kind, 4 if "tsunami" in why else 1 if label == "Internet terputus" else base
+    if e["kind"] == "suara":
+        return ("kriminal" if label in ("Kaca pecah", "Teriakan") else "umum"), base
+    if e["kind"] in ("pintu", "paket"):
+        return "barang" if e["kind"] == "paket" else "umum", base
     if "orang jatuh" in why:
         return "pertolongan", 4
     if why & {"saat siaga", "masuk zona bahaya"} or any("membawa" in w for w in why) or any("berpindah" in w for w in why):
@@ -145,6 +149,8 @@ def act(eid: str, what: str, who: str, value: str = "") -> dict:
             note = "Kunci bukti dilepas"
         else:
             raise ValueError("Langkah tidak dikenal")
+        if what in ("benar", "palsu", "buka"):
+            ketelitian.rate(eid, {"benar": True, "palsu": False, "buka": None}[what], who)
         i["log"].append([now, who, note])
         i["log"] = i["log"][-100:]
         _save(i)
