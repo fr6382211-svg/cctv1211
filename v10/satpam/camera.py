@@ -569,20 +569,34 @@ class Ptz:
             db.x("DELETE FROM presets WHERE id=?", pid)
 
     def patrol(self) -> tuple[bool, str]:
-        """Tengok kiri, kanan, lalu kembali. Bila ada posisi utama, kembali tepat ke posisi itu."""
-        t = cfg.patrol_turn
+        """Sapu kiri, kanan, lalu kembali ke posisi utama. Tanpa posisi utama, tempat semula ditandai dulu di kamera."""
+        t, token = cfg.patrol_turn, ""
+        home = db.one("SELECT 1 FROM presets WHERE home=1")
         try:
+            if not home:
+                old = db.meta("posisi_semula")
+                try:
+                    x = self._cmd("SetPreset", "<tptz:PresetName>semula</tptz:PresetName>" + (f"<tptz:PresetToken>{escape(old)}</tptz:PresetToken>" if old else ""))
+                    m = re.search(r"PresetToken[^>]*>([^<]+)<", x)
+                    token = unescape(m[1].strip()) if m else old
+                    db.set_meta("posisi_semula", token)
+                except RuntimeError:
+                    db.set_meta("posisi_semula", "")
             self.move("kiri", t)
             time.sleep(1.5)
             self.move("kanan", min(8, t * 2))
             time.sleep(1.5)
-            if db.one("SELECT 1 FROM presets WHERE home=1"):
+            if home:
                 self.goto()
+                time.sleep(4)
+            elif token:
+                self._hold(8)
+                self._cmd("GotoPreset", f"<tptz:PresetToken>{escape(token)}</tptz:PresetToken>")
                 time.sleep(4)
             else:
                 self.move("kiri", t)
                 time.sleep(1.5)
-            return True, "Patroli selesai"
+            return True, "Putaran selesai"
         except RuntimeError as e:
             return False, str(e)
 
@@ -597,7 +611,44 @@ class Ezviz:
         self._lock = threading.Lock()
         self._block = 0.0
 
+    def quiet(self) -> tuple[bool, str]:
+        """Matikan bunyi TIT bawaan kamera saat ia mendeteksi gerakan. Login dan nomor serinya dipinjam dari perintah lampu."""
+        def go(c, serial, switches):
+            done = False
+            fn = getattr(c, "alarm_sound", None)
+            if callable(fn):
+                try:
+                    fn(serial, 0, 0)
+                    done = True
+                except Exception:
+                    pass
+            for name in ("SOUND", "ALARM_SOUND"):
+                sw = getattr(switches, name, None)
+                if sw is not None and not done:
+                    try:
+                        c.switch_status(serial, sw.value, 0)
+                        done = True
+                    except Exception:
+                        pass
+            return done, "Bunyi TIT kamera dimatikan" if done else "Kamera ini tidak bisa disenyapkan lewat akun EZVIZ"
+        return self._with(go)
+
     def light(self, on: bool) -> tuple[bool, str]:
+        def go(c, serial, switches):
+            err = "Kamera ini tidak punya lampu"
+            for name in ("ALARM_LIGHT", "LIGHT"):
+                sw = getattr(switches, name, None)
+                if sw is None:
+                    continue
+                try:
+                    c.switch_status(serial, sw.value, int(on))
+                    return True, "Lampu " + ("menyala" if on else "mati")
+                except Exception as e:
+                    err = str(e)[:100]
+            return False, err
+        return self._with(go)
+
+    def _with(self, go) -> tuple[bool, str]:
         if not (cfg.ezviz_account and cfg.ezviz_password):
             return False, "Akun EZVIZ belum diisi"
         with self._lock:
@@ -617,17 +668,7 @@ class Ezviz:
                 serial = cfg.ezviz_serial.upper() or next(iter(self._c.load_devices() or {}), "")
                 if not serial:
                     return False, "Tidak ada kamera di akun EZVIZ"
-                err = "Kamera ini tidak punya lampu"
-                for name in ("ALARM_LIGHT", "LIGHT"):
-                    sw = getattr(DeviceSwitchType, name, None)
-                    if sw is None:
-                        continue
-                    try:
-                        self._c.switch_status(serial, sw.value, int(on))
-                        return True, "Lampu " + ("menyala" if on else "mati")
-                    except Exception as e:
-                        err = str(e)[:100]
-                return False, err
+                return go(self._c, serial, DeviceSwitchType)
             except Exception as e:
                 self._c = None
                 self._block = time.time() + 120  # login berulang bisa mengunci akun

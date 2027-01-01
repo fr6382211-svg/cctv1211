@@ -56,6 +56,8 @@ class Store:
             con.close()
             raise sqlite3.DatabaseError("quick_check gagal")
         con.executescript(SCHEMA)
+        if "profile" not in [r[1] for r in con.execute("PRAGMA table_info(events)")]:
+            con.execute("ALTER TABLE events ADD COLUMN profile TEXT NOT NULL DEFAULT ''")
         return con
 
     def _open(self) -> sqlite3.Connection:
@@ -82,8 +84,10 @@ class Store:
             return
         for t in ("users", "faces", "presets", "plates", "events", "recordings", "audit", "meta"):
             try:
-                for row in old.execute(f"SELECT * FROM {t}"):
-                    con.execute(f"INSERT OR IGNORE INTO {t} VALUES({','.join('?' * len(row))})", row)
+                cur = old.execute(f"SELECT * FROM {t}")
+                names = [c[0] for c in cur.description]
+                for row in cur:
+                    con.execute(f"INSERT OR IGNORE INTO {t}({','.join(names)}) VALUES({','.join('?' * len(row))})", row)
             except sqlite3.DatabaseError:
                 continue
         old.close()
@@ -122,7 +126,9 @@ class Store:
     def set_event(self, eid: str, **kw):
         if "reasons" in kw:
             kw["reasons"] = json.dumps(kw["reasons"], ensure_ascii=False)
-        allowed = {"end", "label", "level", "reasons", "who", "plate", "photo", "clip", "note", "starred"}
+        if "profile" in kw:
+            kw["profile"] = json.dumps(kw["profile"], ensure_ascii=False) if kw["profile"] else ""
+        allowed = {"profile", "end", "label", "level", "reasons", "who", "plate", "photo", "clip", "note", "starred"}
         cols = [k for k in kw if k in allowed]
         if cols:
             self.x(f"UPDATE events SET {','.join(f'{c}=?' for c in cols)} WHERE id=?", *[kw[c] for c in cols], eid)
@@ -137,6 +143,10 @@ class Store:
                 r["reasons"] = json.loads(r["reasons"])
             except ValueError:
                 r["reasons"] = []
+            try:
+                r["profile"] = json.loads(r.get("profile") or "{}")
+            except ValueError:
+                r["profile"] = {}
         return r
 
     def events(self, limit=40, before: float = 0, kind="", level="", start: float = 0, end: float = 0) -> list[dict]:

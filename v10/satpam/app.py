@@ -158,6 +158,7 @@ def start_services():
     service("paket", deps.loop, stop)
     service("jadwal", arm_clock, stop)
     service("patroli", patrol_loop, stop)
+    service("senyap", quiet_camera, stop)
     service("pid", note_pids, stop)
     service("laptop", selfset.loop, stop)
     if not db.meta("salam"):
@@ -172,23 +173,58 @@ def start_services():
     cfg.on_change(changed)
 
 
-def patrol_loop(ev: threading.Event):
+_sweeping = threading.Lock()
+
+
+def sweep() -> str:
+    """Sapu 180 derajat sambil merekam, kirim videonya. Mengembalikan alasan bila gagal."""
     from . import alerts
-    from .camera import hub, ptz, reader
+    from .camera import ptz
+    from .record import Shot
+    if cfg.mode == "privasi":
+        return "Mode privasi aktif"
+    if not _sweeping.acquire(blocking=False):
+        return "Kamera sedang berputar"
+    try:
+        shot = Shot(core.TMP / f"putaran-{int(time.time())}.mp4", 60)
+        ok, msg = ptz.patrol()
+        video = shot.done(early=True)
+        if not ok:
+            return msg
+        if not video:
+            return "Kamera sudah berputar, tetapi videonya gagal direkam"
+        alerts.send(f"🔄 Putaran 180° · {time.strftime('%d/%m %H:%M')}. Kamera sudah kembali ke posisi semula.", video, "video")
+        return ""
+    except RuntimeError as e:
+        return str(e)
+    finally:
+        _sweeping.release()
+
+
+def quiet_camera(ev: threading.Event):
+    """Bunyi TIT bawaan kamera dimatikan sekali sehari, karena aplikasi EZVIZ bisa menyalakannya lagi."""
+    from .camera import ezviz
+    ev.wait(90)
+    while not ev.is_set():
+        wait = 3600
+        if cfg.ezviz_quiet and cfg.ezviz_account:
+            ok, msg = ezviz.quiet()
+            log.info("EZVIZ: %s", msg)
+            wait = 86400 if ok else 6 * 3600
+        ev.wait(wait)
+
+
+def patrol_loop(ev: threading.Event):
+    from .camera import reader
     from .detect import detector
     last = time.time()
     while not ev.wait(10):
         if not (cfg.patrol and cfg.mode != "privasi" and reader.online()) or time.time() - last < cfg.patrol_minutes * 60 or detector.event:
             continue
         last = time.time()
-        ok, msg = ptz.patrol()
-        raw = hub.photo()
-        if raw and ok:
-            p = core.TMP / f"patroli-{int(last)}.jpg"
-            p.write_bytes(raw)
-            alerts.send("🔄 Patroli selesai, keadaan saat ini.", p, "photo")
-        elif not ok:
-            log.info("Patroli dilewati: %s", msg)
+        msg = sweep()
+        if msg:
+            log.info("Putaran dilewati: %s", msg)
 
 
 def follow_supervisor():

@@ -276,6 +276,170 @@ def uji_kamera_ditutup():
         alerts.send = asli
 
 
+def uji_profil_orang():
+    import numpy as np
+    from v10.satpam import detect, profile
+    cfg.update({"zones": [], "night_start": "", "night_end": "", "mode": "normal", "vehicle_seconds": 10, "loiter_seconds": 20, "bag_seconds": 3600})
+    f = np.full((720, 1280, 3), 110, np.uint8)
+    f[290:400, 380:520], f[400:540, 380:520] = (30, 30, 200), (20, 20, 20)      # baju merah, celana hitam (BGR)
+    assert profile.clothes(f, (.3, .3, .4, .75)) == ("merah", "hitam")
+    assert profile.colorless(np.repeat(f[:, :, :1], 3, 2)) and not profile.colorless(f)
+    tubuh = lambda lutut, tangan: [[50, 10]] + [[50, 8]] * 4 + [[40, 30], [60, 30], [40, 50], [60, 50], [40, tangan], [60, tangan], [45, 80], [55, 80], [45, lutut], [55, lutut], [45, 160], [55, 160]]
+    yakin = [.9] * 17
+    assert profile.posture(tubuh(120, 70), yakin) == "berdiri"
+    assert profile.posture(tubuh(85, 70), yakin) == "jongkok"
+    assert profile.posture(tubuh(120, 2), yakin) == "angkat tangan"
+    bolak = [(t, .2 + .3 * abs((t % 8) / 4 - 1), .7) for t in range(24)]
+    assert profile.turns(bolak) >= 2 and profile.turns([(t, .1 + t * .05, .7) for t in range(15)]) == 0
+    orang = lambda x: ("orang", "Orang", (x, .3, x + .08, .7))
+    motor = ("kendaraan", "Motor", (.5, .5, .65, .72))
+    dekat = _adegan(lambda t: [motor] + ([orang(.53)] if t > 125 else []), 145)
+    assert dekat and detect.detector is not None
+    d = detect.Detector()
+    d._open = lambda *a: None
+    d._identify = lambda *a: None
+    t0, pisau = 3e9, ("benda", "Pisau", (.36, .5, .38, .55), .8)
+    for i in range(4):
+        d.event = None
+        d._tracks(f, d.tracker.update([(*orang(.3), .9)], t0 + i), t0 + i, [pisau])
+    p = d.tracker.tracks[0].profile
+    assert p["items"] == ["Pisau"] and p["score"] >= 40 and p["level"] == "waspada", p
+    for lv, rs, known, lo, hi in ((0, [], False, 0, 39), (1, ["berlari"], False, 40, 74), (2, [], False, 75, 100), (0, ["jam rawan"], True, 0, 15)):
+        assert lo <= profile.score(lv, rs, known) <= hi
+
+
+def uji_lama_di_dekat_motor():
+    from v10.satpam import detect
+    alasan = []
+    asli, detect.Detector._extend = detect.Detector._extend, lambda self, t, level, reasons, *a: alasan.extend(reasons)
+    try:
+        d = detect.Detector()
+        d._open = lambda kind, label, level, reasons, *a: alasan.extend(reasons)
+        d._identify = lambda *a: None
+        import numpy as np
+        f = np.zeros((720, 1280, 3), np.uint8)
+        for i in range(145 * 4):
+            now = 4e9 + i / 4
+            d.event = None
+            dets = [("kendaraan", "Motor", (.5, .5, .65, .72), .9)] + ([("orang", "Orang", (.53, .3, .61, .7), .9)] if i > 125 * 4 else [])
+            d._tracks(f, d.tracker.update(dets, now), now)
+    finally:
+        detect.Detector._extend = asli
+    assert "lama di dekat kendaraan parkir" in alasan
+
+
+def uji_gerakan_instan():
+    import numpy as np
+    from v10.satpam import detect
+    cfg.update({"mode": "normal", "detect_tamper": False, "zones": []})
+    d, buka = detect.Detector(), []
+    d._open = lambda *a: buka.append(a[5])
+    f = np.full((720, 1280, 3), 90, np.uint8)
+    for i in range(20):
+        d.step(f, 5e9 + i / 8)
+    for i in range(20, 30):
+        g = f.copy()
+        x = (i - 20) * 40
+        g[300:500, x:x + 120] = 220
+        d.step(g, 5e9 + i / 8)
+    assert any(b["kind"] == "gerakan" for b in d.boxes), "gerakan harus langsung tampil"
+    assert buka and buka[0] - (5e9 + 20 / 8) < 1, "gerakan harus tercatat dalam satu detik"
+    cfg.update({"detect_tamper": True})
+
+
+def uji_telegram_lengkap():
+    import hashlib
+    import hmac
+    import urllib.parse
+    from v10.satpam import bot as b
+    db.x("INSERT OR IGNORE INTO presets(id,name,token,home) VALUES(77,'Gerbang','t',0)")
+    for ketik, tombol in {"/menu": "menu", "/foto@satpam_bot": "photo", "/dengar 20": "listen:20", "/lampu mati": "light:off", "/ptz kiri": "ptz:kiri", "/preset gerbang": "preset:77", "/motion sensitif": "motion:sensitif",
+                          "/sirine off": "siren:off", "/ai siapa datang?": "ai:siapa datang?", "/pdf": "report", "/aneh": "menu", "/": "menu"}.items():
+        assert b.command(ketik) == tombol, (ketik, b.command(ketik))
+    for c, _ in b.COMMANDS:
+        assert c == "menu" or b.command("/" + c) != "menu" or c in ("ptz",), c
+    cfg.update({"telegram_token": "1:uji", "telegram_chat": "42"})
+    kirim, asli, b.tg = [], b.tg, lambda m, **k: kirim.append((m, k)) or {}
+    try:
+        for tombol in ("menu", "events", "presets", "faces", "plates", "motion:sensitif", "ai:", "reset:ask", "reset:yes", "live"):
+            try:
+                b.bot.act(42, tombol, "uji")
+            except RuntimeError as e:
+                assert "tersambung" in str(e), e  # /live tanpa link mencoba video, kamera memang mati di sini
+        assert cfg.motion_area == .35 and len(kirim) >= 10
+        kirim.clear()
+        cfg.update({"public_url": "https://cctv.contoh.id"})
+        b.bot.act(42, "live", "uji")
+        assert kirim[0][1]["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"].startswith("https://")
+    finally:
+        b.tg = asli
+
+    def data(uid, token="1:uji", at=None):
+        d = {"auth_date": str(int(at or time.time())), "query_id": "q", "user": json.dumps({"id": uid, "first_name": "F"})}
+        k = hmac.new(b"WebAppData", token.encode(), hashlib.sha256).digest()
+        d["hash"] = hmac.new(k, "\n".join(f"{x}={d[x]}" for x in sorted(d)).encode(), hashlib.sha256).hexdigest()
+        return urllib.parse.urlencode(d)
+    c = TestClient(server.build(), base_url="http://127.0.0.1:18000")
+    masuk = lambda s: c.post("/api/telegram", json={"data": s}, headers=H).status_code
+    auth._fails.clear()
+    assert masuk(data(43)) == 401 and masuk(data(42, "1:palsu")) == 401 and masuk(data(42, at=time.time() - 7200)) == 401 and masuk("rusak") == 401
+    assert c.get("/api/state").status_code == 401
+    assert masuk(data(42)) == 200 and c.get("/api/settings").status_code == 200
+    auth._fails.clear()
+    cfg.update({"telegram_token": "", "telegram_chat": "", "public_url": ""})
+
+
+def uji_ringkasan_ai():
+    from v10.satpam import ai, detect
+    d, tanya, asli = detect.Detector(), [], ai.ask
+    ev = {"kind": "orang", "level": "waspada", "label": "Orang", "who": "", "plate": "", "owner": "", "reasons": ["jam rawan"], "start": time.time() - 20, "seen": time.time(), "profile": {"activity": "berjalan", "top": "merah", "score": 45}}
+    ai.ask = lambda prompt, *a: tanya.append(prompt) or "Ringkas."
+    try:
+        cfg.update({"ai_keys": ""})
+        assert d._story(ev) == ""
+        cfg.update({"ai_keys": "kunci"})
+        assert d._story(ev) == "Ringkas." and "baju merah" in tanya[0] and "45/100" in tanya[0]
+        assert d._story({**ev, "level": "normal"}) == "", "kejadian biasa tidak diringkas beruntun"
+    finally:
+        ai.ask = asli
+        cfg.update({"ai_keys": ""})
+
+
+def uji_sirine_terus():
+    from v10.satpam.siren import siren
+    asli, alerts.send = alerts.send, lambda *a, **k: None
+    try:
+        cfg.update({"siren_hold": True, "siren_camera": False, "siren_light": False})
+        siren.start("uji")
+        assert siren.status()["hold"] and siren.status()["active"]
+        siren.stop("uji")
+        assert not siren.status()["active"] and not siren.status()["hold"]
+        cfg.update({"siren_hold": False})
+        siren.start("uji")
+        assert 0 < siren.status()["left"] <= cfg.siren_seconds
+        siren.stop("uji")
+    finally:
+        alerts.send = asli
+        cfg.update({"siren_hold": True, "siren_camera": True, "siren_light": True})
+
+
+def uji_laporan_lengkap():
+    from v10.satpam import report
+    now = time.time()
+    for i in range(130):
+        e = db.add_event("orang", "Orang", "waspada" if i % 9 == 0 else "normal", ["jam rawan"] if i % 9 == 0 else [], start=now - 3600 + i)
+        db.set_event(e, profile={"activity": "berjalan", "top": "merah", "bottom": "hitam", "items": ["Ransel"], "score": i % 90}, end=now)
+    db.seen_plate("B 1234 XYZ")
+    a = db.add_event("sistem", "Kamera terputus", start=now - 600)
+    b_ = db.add_event("sistem", "Kamera tersambung lagi", start=now - 300)
+    assert abs(report.downtime(now - 3600, now) - 300) < 1
+    pdf, _ = report.build(now - 7200, now + 1)
+    assert pdf.read_bytes()[:4] == b"%PDF" and pdf.stat().st_size > 50_000
+    assert db.events(1, kind="orang")[0]["profile"]["top"] == "merah"
+    for x in (a, b_):
+        db.x("DELETE FROM events WHERE id=?", x)
+
+
 def uji_satu_pengawas():
     a = supervisor.single_instance()
     assert a and supervisor.single_instance() is None

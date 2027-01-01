@@ -207,6 +207,30 @@ class Recorder:
                 x.unlink(missing_ok=True)
 
 
+class Shot:
+    """Rekam video pendek langsung dari siaran, dipakai untuk video putaran dan perintah Telegram."""
+
+    def __init__(self, out: pathlib.Path, seconds: float, audio_only: bool = False):
+        ff = find_tool("ffmpeg")
+        if not ff or not reader.online():
+            raise RuntimeError("Kamera sedang tidak tersambung")
+        self.out = out
+        what = (["-vn", "-af", "highpass=f=120,lowpass=f=7000,afftdn=nf=-25,alimiter=limit=0.95", "-c:a", "libmp3lame", "-b:a", "64k", "-ac", "1"] if audio_only else
+                ["-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale='min(1280,iw)':-2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "27", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", "-ac", "1", "-movflags", "+faststart"])
+        self.p = subprocess.Popen([ff, "-y", "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", hub.rtsp, *what, "-t", str(seconds), str(out)],
+                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        self.limit = seconds + 40
+
+    def done(self, early: bool = False) -> pathlib.Path | None:
+        """Tunggu selesai. early: hentikan sekarang, videonya tetap utuh."""
+        try:
+            self.p.communicate(b"q" if early else None, timeout=self.limit)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            self.p.kill()
+            self.p.wait(5)
+        return self.out if self.p.returncode == 0 and self.out.is_file() and self.out.stat().st_size > 2000 else None
+
+
 def media_path(rel: str) -> pathlib.Path | None:
     """Ubah nama media di database menjadi file, dan tolak apa pun di luar folder media."""
     rel = (rel or "").replace("\\", "/")

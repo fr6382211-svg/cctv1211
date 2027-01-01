@@ -9,6 +9,7 @@ import urllib.error
 
 from .alerts import http
 from .core import cfg
+from .profile import describe
 from .store import db
 
 _rest: dict[str, float] = {}
@@ -45,11 +46,15 @@ def ask(prompt: str, system: str = "", max_tokens: int = 700) -> str:
 
 def events_text(hours: float = 24, limit: int = 120) -> str:
     rows = db.events(limit=limit, start=time.time() - hours * 3600)
-    return "\n".join(f"{time.strftime('%d/%m %H:%M', time.localtime(r['start']))} {r['who'] or r['label']} [{r['level']}] {', '.join(r['reasons'])} {r['plate']}".strip() for r in reversed(rows))
+    return "\n".join(f"{time.strftime('%d/%m %H:%M', time.localtime(r['start']))} {r['who'] or r['label']} [{r['level']}] {', '.join(r['reasons'])} {describe(r['profile'])} {r['plate']}".strip() for r in reversed(rows))
+
+
+def plates_text(n: int = 12) -> str:
+    return "; ".join(f"{p['plate']}{' (' + p['owner'] + ')' if p['owner'] else ''} {p['seen']} kali" for p in db.q("SELECT * FROM plates ORDER BY seen DESC LIMIT ?", n))
 
 
 def question(q: str) -> str:
     if not ready():
         return "Asisten AI belum diatur. Isi API key di Atur > Asisten AI."
-    return ask(f"Catatan kejadian CCTV 48 jam terakhir:\n{events_text(48) or '(tidak ada kejadian)'}\n\nPertanyaan pemilik rumah: {q[:600]}",
+    return ask(f"Catatan kejadian CCTV 48 jam terakhir:\n{events_text(48) or '(tidak ada kejadian)'}\n\nPlat yang paling sering terlihat: {plates_text() or '(belum ada)'}\n\nPertanyaan pemilik rumah: {q[:600]}",
                "Jawab singkat dalam bahasa Indonesia. Pakai hanya catatan yang diberikan. Kalau catatannya tidak memuat jawabannya, katakan begitu.") or f"Maaf, {last_error or 'AI sedang tidak menjawab'}."
