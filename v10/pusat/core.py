@@ -239,7 +239,8 @@ FIELDS: tuple[Field, ...] = (
     F("quiet_start", "time", "", "Notifikasi", "Jam tenang mulai", "Hanya kejadian waspada dan bahaya yang dikirim.", "QUIET_START"),
     F("quiet_end", "time", "", "Notifikasi", "Jam tenang selesai", "", "QUIET_END"),
     F("daily_report", "bool", True, "Notifikasi", "Laporan harian PDF", "", "DAILY_REPORT_ENABLED"),
-    F("report_time", "time", "06:00", "Notifikasi", "Jam laporan", "", "DAILY_REPORT_TIME"),
+    F("morning_brief", "bool", True, "Notifikasi", "Kabar pagi", "Kejadian semalam, kondisi kamera, sisa Drive, dan cuaca. Bila laporan PDF harian menyala, keduanya jadi satu pesan."),
+    F("report_time", "time", "06:00", "Notifikasi", "Jam laporan dan kabar pagi", "", "DAILY_REPORT_TIME"),
 
     F("weekly_report", "bool", True, "Notifikasi", "Laporan mingguan dan bulanan PDF", "Dikirim tiap Senin dan tanggal 1."),
 

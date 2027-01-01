@@ -16,7 +16,7 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-from . import ai, alerts, benda, camera, catat, ciri, gerak, ketelitian, models, profile
+from . import ai, alasan, alerts, benda, camera, catat, ciri, gerak, ketelitian, models, profile, ramai
 from .camera import ptz, reader
 from .pintu import bounds, doors
 from .plates import vote
@@ -107,6 +107,8 @@ class Track:
         self.votes: dict[str, int] = {}              # nama -> berapa gambar yang cocok
         self.maybe, self.maybe_at, self.tried = "", 0.0, 0.0
         self.reads: list[str] = []                   # semua hasil baca plat
+        self.cells: set[int] = set()                 # petak peta ramai yang sudah dilewati
+        self.checked = False                         # model kedua benar-benar ikut setuju
         self.sure: bool | None = None                # hasil pemeriksaan kedua
         self.asked = self.weighed = 0.0
         self.held = False                            # mirip alarm yang dulu dinilai salah
@@ -520,7 +522,7 @@ class Detector:
             part = frame[y:int(cy + r), x:int(cx + r)]
             res = self.second.predict(part.copy(), imgsz=480, conf=.3, classes=[i for i, c in COCO.items() if c[0] == t.kind], verbose=False)[0]
             mine = (box[0] * w - x, box[1] * h - y, box[2] * w - x, box[3] * h - y)
-            t.sure = any(iou(mine, b.xyxy[0].tolist()) > .35 for b in res.boxes)
+            t.sure = t.checked = any(iou(mine, b.xyxy[0].tolist()) > .35 for b in res.boxes)
         except Exception as e:
             t.sure = True
             log.warning("Pemeriksaan kedua gagal: %s", str(e)[:160])
@@ -665,6 +667,8 @@ class Detector:
                 self._pose(t, frame, now)
                 self._gestures(t, people, now)
                 self._carefully(t, frame, now)
+            if camera.ptz.at == "utama" and not camera.ptz.moving:
+                ramai.mark(t, now)
             level, reasons = self._judge(t, now, crowd)
             self._study(t, frame, level, reasons, now)
             boxes[-1]["info"] = profile.describe({k: t.profile.get(k) for k in ("activity", "top", "color")})
@@ -1187,7 +1191,7 @@ class Detector:
         atomic_write(MEDIA / rel, self._photo(frame, t))
         db.set_event(eid, photo=rel)
         self.event = {"id": eid, "kind": kind, "label": label, "level": level, "reasons": list(reasons), "start": now, "seen": now,
-                      "cards": {}, "feet": [], "calm": self._calm, "track": t, "photo": rel, "best": t.conf * self._size(t) if t else 0, "who": "", "plate": "", "owner": "", "sent": "", "profile": {}}
+                      "cards": {}, "feet": [], "calm": self._calm, "track": t, "photo": rel, "best": t.conf * self._size(t) if t else 0, "who": "", "plate": "", "owner": "", "sent": "", "profile": {}, "sure": round(t.conf * 100) if t and t.kind != "gerakan" else 0, "twice": int(bool(t and t.checked))}
         if t:
             self._keep_profile(self.event, t)
         ketelitian.remember(eid, kind, label, t.box if t else None, ketelitian.look(frame, t.box) if t else [])
@@ -1205,7 +1209,7 @@ class Detector:
         ev.update(kind=t.kind, label=t.label)
         db.x("UPDATE events SET kind=? WHERE id=?", t.kind, ev["id"])
         db.set_event(ev["id"], label=t.label)
-        ev["best"] = 0
+        ev["best"] = ev["sure"] = ev["twice"] = 0
         self._extend(t, level, reasons, frame, now)
         if ev["sent"] == "gerakan":
             ev["sent"] = ""
@@ -1218,9 +1222,11 @@ class Detector:
         if t.label not in names and len(names) < 4:
             ev["label"] += f", {t.label}"
         if t.kind == "orang" and ev["kind"] != "orang":
-            ev["kind"], ev["best"] = "orang", 0
+            ev["kind"], ev["best"], ev["sure"], ev["twice"] = "orang", 0, 0, 0
             db.x("UPDATE events SET kind='orang' WHERE id=?", ev["id"])
         self._keep_profile(ev, t)
+        if t.kind == ev["kind"]:
+            ev["sure"], ev["twice"] = max(ev["sure"], round(t.conf * 100)), int(ev["twice"] or t.checked)
         self._light(ev, now)
         if t.kind == "orang" and len(ev["feet"]) < 400:
             ev["feet"].append(((t.box[0] + t.box[2]) / 2, t.box[3]))
@@ -1235,7 +1241,7 @@ class Detector:
             threading.Timer(0.2, self._notify, (ev,)).start()
         if new or now - ev.get("saved", 0) > 5:
             ev["saved"] = now
-            db.set_event(ev["id"], end=now, level=ev["level"], reasons=ev["reasons"], label=ev["label"], who=ev["who"], plate=ev["plate"], profile=ev["profile"])
+            db.set_event(ev["id"], end=now, level=ev["level"], reasons=ev["reasons"], label=ev["label"], who=ev["who"], plate=ev["plate"], profile=ev["profile"], sure=ev["sure"], twice=ev["twice"])
 
     @staticmethod
     def _keep_profile(ev: dict, t: Track):
@@ -1269,12 +1275,14 @@ class Detector:
         lines = [f"{icon} {who} · {time.strftime('%d/%m %H:%M:%S', time.localtime(ev['start']))}", cfg.camera_name]
         if profile.describe(ev["profile"]):
             lines.append(profile.describe(ev["profile"]))
-        if ev["kind"] == "orang" and ev["profile"]:
-            lines.append(f"Skor ancaman: {ev['profile']['score']}/100")
+        about = [alasan.certainty(ev)] + ([f"skor ancaman {ev['profile']['score']}/100"] if ev["kind"] == "orang" and ev["profile"] else [])
+        if any(about):
+            about = ", ".join(x for x in about if x)
+            lines.append("🎯 " + about[0].upper() + about[1:])
         for n, o in enumerate(ev["profile"].get("others", []), 2):
             lines.append(f"Orang {n}{' (' + o['who'] + ')' if o.get('who') else ''}: {profile.describe(o)}")
         if ev["reasons"]:
-            lines.append("Alasan: " + ", ".join(ev["reasons"]))
+            lines += ["Kenapa penting:"] + ["• " + alasan.why(r) for r in ev["reasons"][:6]] if ev["level"] != "normal" else ["Catatan: " + ", ".join(ev["reasons"])]
         if ev["plate"]:
             lines.append(f"Plat: {ev['plate']}" + (f" ({ev['owner']})" if ev["owner"] else "") + (", masih ragu" if ev["profile"].get("doubt") else ""))
         return "\n".join(lines)
@@ -1293,7 +1301,7 @@ class Detector:
             ev["told"] = True
             check = [catat.rating(ev["id"], ev["level"])]
             btn = check + [[("🎬 Klip", f"clip:{ev['id']}"), ("📷 Foto sekarang", "photo")], [("🚨 Sirine", "siren:ask"), ("☰ Menu", "menu")]]
-            alerts.send(self.caption(ev), MEDIA / ev["photo"], "photo", ev["level"], btn)
+            alerts.send(self.caption(ev), MEDIA / ev["photo"], "photo", ev["level"], btn, card=catat.card(ev))
         except Exception:
             log.exception("Notifikasi gagal dibuat")
 
@@ -1306,7 +1314,7 @@ class Detector:
             self._settle_plate(ev["track"], ev, True)
         if ev["kind"] == "orang" and cfg.detect_package and ev["calm"] and reader.frame is not None and not force:
             self._deep.submit(self._packages, ev, reader.frame, camera.ptz.turns, self._gray)
-        db.set_event(ev["id"], end=ev["seen"], level=ev["level"], reasons=ev["reasons"], label=ev["label"], who=ev["who"], plate=ev["plate"], profile=ev["profile"])
+        db.set_event(ev["id"], end=ev["seen"], level=ev["level"], reasons=ev["reasons"], label=ev["label"], who=ev["who"], plate=ev["plate"], profile=ev["profile"], sure=ev["sure"], twice=ev["twice"])
         if self._lamp:
             self._lamp = False
             if not siren.active:
@@ -1356,7 +1364,7 @@ class Detector:
                 return
             db.set_event(ev["id"], clip=rel)
             if ev.get("told") and ev["level"] != "normal":
-                alerts.send("🎬 Klip: " + self.caption(ev) + (f"\n\n🤖 {story}" if story else ""), MEDIA / rel, "video", ev["level"])
+                alerts.send("🎬 Klip: " + self.caption(ev) + (f"\n\n🤖 {story}" if story else ""), MEDIA / rel, "video", ev["level"], card=catat.card(ev, "Klip: ", story))
         except Exception:
             log.exception("Klip gagal dibuat")
 
@@ -1368,12 +1376,6 @@ def convert(pt: str, size: int, out: str):
     """Ubah model ke OpenVINO dan coba sekali. Folder tujuan baru terisi bila semuanya berhasil."""
     import numpy as np
     YOLO = models.ultralytics_yolo()
-    try:  # OpenVINO juga mengirim statistik saat mengubah model
-        import openvino_telemetry
-        for n in ("send_event", "send_error", "send_stack_trace", "start_session", "end_session", "force_shutdown"):
-            setattr(openvino_telemetry.Telemetry, n, lambda *a, **k: None)
-    except ImportError:
-        pass
     task = "pose" if "-pose" in pathlib.Path(pt).name else "detect"
     made = pathlib.Path(YOLO(pt, task=task).export(format="openvino", imgsz=size, verbose=False))
     YOLO(str(made), task=task).predict(np.zeros((720, 1280, 3), np.uint8), imgsz=size, verbose=False)

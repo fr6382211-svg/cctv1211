@@ -11,7 +11,7 @@ from v10.pusat import alerts, benda, camera, cari, catat, ciri, detect, gerak, k
 import numpy as np  # noqa: E402
 
 pesan: list = []
-alerts.send = lambda text, file="", kind="", level="normal", buttons=None, only="": pesan.append((text, level, buttons or []))
+alerts.send = lambda text, file="", kind="", level="normal", buttons=None, only="", card=None: pesan.append((text, level, buttons or []))
 catat._clip = lambda *a: None
 POLOS = np.full((720, 1280, 3), 110, np.uint8)
 
