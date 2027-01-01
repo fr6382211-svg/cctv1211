@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import mimetypes
+import os
 import pathlib
 import re
 import secrets
@@ -568,7 +569,8 @@ def run_setup() -> str:
     if session_zero():
         return "Sudah aktif: server ini menyala sebelum login"
     ps = HOME / "v10" / "satpam" / "windows" / "pasang.ps1"
-    inner = f'-NoProfile -ExecutionPolicy Bypass -File "{ps}" "{os.getenv('USERDOMAIN', '.')}\\{os.getenv('USERNAME', '')}"'
+    who = os.getenv("USERDOMAIN", ".") + "\\" + os.getenv("USERNAME", "")
+    inner = f'-NoProfile -ExecutionPolicy Bypass -File "{ps}" "{who}"'
     subprocess.Popen(["powershell", "-NoProfile", "-Command", f"Start-Process powershell -Verb RunAs -ArgumentList '{inner.replace(chr(39), chr(39) * 2)}'"], creationflags=NO_WINDOW)
     return "Klik Ya pada jendela Windows yang muncul"
 
