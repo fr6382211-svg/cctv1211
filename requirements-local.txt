@@ -1,4 +1,5 @@
-ultralytics
+ultralytics>=8.4,<9
+openvino>=2024.6
 opencv-python
 google-genai>=2.25.0
 rapidocr-onnxruntime

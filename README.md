@@ -12,6 +12,8 @@ Pengaturan dari `.env` dan riwayat lama dipindahkan otomatis. File lama tidak di
 
 Kalau sistem baru gagal menyala tiga kali, sistem lama dijalankan sebagai cadangan. Untuk sengaja memakai sistem lama: `python -m v10.backend.main --lama`.
 
+Deteksi: orang, kendaraan, hewan, wajah, plat, orang jatuh, berlari, ramai, garis hitung masuk/keluar, barang tertinggal, kendaraan parkir berpindah, dan kamera ditutup. Modelnya YOLO26 lewat OpenVINO, atau YOLOv8 bila paket baru belum terpasang.
+
 Uji otomatis: `python -m v10.tests.test_satpam`
 
 ---

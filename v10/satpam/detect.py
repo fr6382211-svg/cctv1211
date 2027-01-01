@@ -2,8 +2,15 @@
 menjadi satu kejadian, supaya HP tidak kebanjiran pesan."""
 from __future__ import annotations
 
+import importlib.util
+import itertools
 import json
 import math
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -11,13 +18,15 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import alerts, camera
 from .camera import ptz, reader
-from .core import DATA, HOME, MEDIA, atomic_write, cfg, in_window, log
+from .core import DATA, HOME, MEDIA, NO_WINDOW, atomic_write, cfg, in_window, log
 from .record import recorder
 from .siren import siren
 from .store import db
 
+os.environ.setdefault("YOLO_AUTOINSTALL", "false")  # paket hanya dipasang oleh deps.py
 COCO = {0: ("orang", "Orang"), 1: ("kendaraan", "Sepeda"), 2: ("kendaraan", "Mobil"), 3: ("kendaraan", "Motor"), 5: ("kendaraan", "Bus"),
-        7: ("kendaraan", "Truk"), 14: ("hewan", "Burung"), 15: ("hewan", "Kucing"), 16: ("hewan", "Anjing")}
+        7: ("kendaraan", "Truk"), 14: ("hewan", "Burung"), 15: ("hewan", "Kucing"), 16: ("hewan", "Anjing"),
+        24: ("barang", "Ransel"), 26: ("barang", "Tas"), 28: ("barang", "Koper")}
 LEVELS = ("normal", "waspada", "bahaya")
 GAP = 12  # detik tanpa kemunculan sebelum kejadian ditutup
 
@@ -44,11 +53,44 @@ def iou(a, b) -> float:
     return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i)
 
 
+def crosses(a, b, p, q) -> int:
+    """Langkah a->b memotong garis p->q? 1 = ke arah masuk (sisi kanan garis), -1 = keluar, 0 = tidak."""
+    side = lambda u, v, w: (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
+    s1, s2 = side(p, q, a), side(p, q, b)
+    if (s1 > 0) == (s2 > 0) or side(a, b, p) * side(a, b, q) > 0:
+        return 0
+    return 1 if s2 > 0 else -1
+
+
+def lying(points, conf, box_wh) -> bool | None:
+    """Dari titik bahu dan pinggul: True terbaring, False tegak, None tidak cukup jelas."""
+    sh, hip = [i for i in (5, 6) if conf[i] > 0.4], [i for i in (11, 12) if conf[i] > 0.4]
+    if not sh or not hip:
+        return None
+    mid = lambda ids: (sum(points[i][0] for i in ids) / len(ids), sum(points[i][1] for i in ids) / len(ids))
+    (x1, y1), (x2, y2) = mid(sh), mid(hip)
+    if math.hypot(x2 - x1, y2 - y1) < 8:
+        return None
+    lean = math.degrees(math.atan2(abs(x2 - x1), abs(y2 - y1)))
+    if lean > 55 and box_wh[0] > box_wh[1] * 0.9:
+        return True
+    return False if lean < 35 and y1 < y2 else None
+
+
 class Track:
+    ids = itertools.count(1)
+
     def __init__(self, kind, label, box, conf, now):
+        self.id = next(Track.ids)
         self.kind, self.label, self.box, self.conf = kind, label, box, conf
         self.first = self.last = now
         self.home = ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+        self.trail = [(now, self.home[0], box[3])]   # jejak kaki 2 detik terakhir
+        self.far = 0.0            # jarak sekarang dari tempat pertama, dalam ukuran benda
+        self.parked = self.stood = self.fell = self.ran = self.told = False
+        self.down = self.near = self.posed = 0.0
+        self.gone = 0
+        self.crossed: dict[int, float] = {}
         self.hits, self.moved, self.who, self.stranger, self.plate, self.tries = 1, 0.0, "", 0, "", 0
 
     def update(self, box, conf, label, now):
@@ -57,7 +99,9 @@ class Track:
             self.conf, self.label = conf, label
         c = ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
         size = max(0.03, math.hypot(box[2] - box[0], box[3] - box[1]))
-        self.moved = max(self.moved, math.dist(c, self.home) / size)
+        self.far = math.dist(c, self.home) / size
+        self.moved = max(self.moved, self.far)
+        self.trail = [p for p in self.trail if now - p[0] < 2] + [(now, c[0], box[3])]
 
 
 class Tracker:
@@ -91,7 +135,7 @@ class Tracker:
                 t = Track(k, lab, box, conf, now)
                 self.tracks.append(t)
                 seen.append(t)
-        self.tracks = [t for t in self.tracks if now - t.last < (1800 if t.kind == "kendaraan" and t.moved < 0.3 and t.hits > 2 else GAP)]
+        self.tracks = [t for t in self.tracks if now - t.last < (1800 if t.kind == "kendaraan" and (t.parked or t.moved < 0.3) and t.hits > 2 else 60 if t.kind == "barang" else GAP)]
         return seen
 
 
@@ -195,10 +239,14 @@ class Faces:
 
 class Detector:
     def __init__(self):
-        self.model = None
+        self.model = self.pose = None
+        self.name, self.size = "", 416
         self.error = ""
         self.fps = 0.0
-        self.boxes: list[dict] = []
+        self._boxes: list[dict] = []
+        self.box_seq = 0
+        self._sharp = self._dim_since = self._tamper_at = 0.0
+        self._dimmed = False
         self.last_person = 0.0
         self.tracker = Tracker()
         self.faces = Faces()
@@ -217,6 +265,16 @@ class Detector:
         self._ocr_retry = 0.0
         self._beat = time.time()
 
+    @property
+    def boxes(self) -> list[dict]:
+        return self._boxes
+
+    @boxes.setter
+    def boxes(self, v: list[dict]):
+        if v or self._boxes:
+            self._boxes = v
+            self.box_seq += 1
+
     # --- model
     def load_model(self):
         """Muat YOLO di belakang layar. Selama belum siap, gerakan tetap dicatat."""
@@ -226,18 +284,75 @@ class Detector:
 
         def go():
             try:
-                from ultralytics import YOLO
-                spot = next((p for p in (DATA / "models" / "yolov8n.pt", HOME / "yolov8n.pt") if p.is_file()), DATA / "models" / "yolov8n.pt")
-                spot.parent.mkdir(exist_ok=True)
-                self.model = YOLO(str(spot))
+                self.model, self.name = self._best_model()
                 self.error = ""
+                log.info("Model deteksi: %s", self.name)
+                try:
+                    self.pose = self._open_model("yolo26n-pose", 320, True)
+                except Exception as e:
+                    log.warning("Deteksi jatuh belum siap: %s", e)
             except Exception as e:
                 self.error = f"Pendeteksi orang belum siap: {e}"[:180]
                 log.warning(self.error)
         threading.Thread(target=go, daemon=True, name="muat-yolo").start()
 
+    @staticmethod
+    def _open_model(name: str, size: int, fast: bool):
+        """Buka satu model. fast: diubah dulu ke OpenVINO, yang lebih cepat di prosesor laptop."""
+        import numpy as np
+        import ultralytics
+        from ultralytics import YOLO
+        ultralytics.settings.update({"sync": False})  # jangan mengirim statistik pemakaian
+        folder = DATA / "models"
+        folder.mkdir(exist_ok=True)
+        pt = next((p for p in (folder / f"{name}.pt", HOME / f"{name}.pt") if p.is_file() and p.stat().st_size > 2_000_000), folder / f"{name}.pt")
+        task = "pose" if name.endswith("-pose") else "detect"
+        m = YOLO(str(pt), task=task)
+        if fast and importlib.util.find_spec("openvino") and not (folder / f"{name}.tanpa-openvino").is_file():
+            out = folder / f"{name}-{size}_openvino_model"
+            try:
+                if not (out / "siap").is_file():
+                    # Di proses terpisah: prosesor yang terlalu tua bisa membuat OpenVINO mematikan seluruh program.
+                    p = subprocess.run([sys.executable, "-m", "v10.satpam.detect", "--ubah", str(pt), str(size), str(out)], stdin=subprocess.DEVNULL,
+                                       capture_output=True, text=True, errors="ignore", timeout=900, creationflags=NO_WINDOW)
+                    if p.returncode:
+                        (folder / f"{name}.tanpa-openvino").touch()
+                        raise OSError((p.stderr.strip().splitlines() or [f"kode {p.returncode}"])[-1])
+                q = YOLO(str(out), task=task)
+                q.predict(np.zeros((720, 1280, 3), np.uint8), imgsz=size, verbose=False)
+                return q
+            except Exception as e:
+                log.warning("OpenVINO tidak bisa dipakai di laptop ini: %s", str(e)[:200])
+                shutil.rmtree(out, ignore_errors=True)
+                m = YOLO(str(pt), task=task)
+        m.predict(np.zeros((720, 1280, 3), np.uint8), imgsz=size, verbose=False)
+        return m
+
+    def _best_model(self):
+        """YOLO26 bila paketnya sudah cukup baru, kalau tidak YOLOv8. Ukuran gambar menyesuaikan kecepatan laptop."""
+        import numpy as np
+        from ultralytics import __version__
+        new = tuple(int(x) for x in __version__.split(".")[:2]) >= (8, 4)
+        for name in (("yolo26n", "yolov8n") if new else ("yolov8n",)):
+            try:
+                for size in (640, 416):
+                    m = self._open_model(name, size, True)
+                    blank = np.zeros((720, 1280, 3), np.uint8)
+                    t = time.time()
+                    for _ in range(3):
+                        m.predict(blank, imgsz=size, verbose=False)
+                    self._slow = (time.time() - t) / 3
+                    self.size = size
+                    if self._slow < 0.16:
+                        break
+                return m, f"{name} {self.size} ({self._slow * 1000:.0f} ms)"
+            except Exception as e:
+                if name == "yolov8n":
+                    raise
+                log.warning("Model %s belum bisa dipakai: %s", name, str(e)[:200])
+
     def _wanted(self) -> list[int]:
-        on = {"orang": cfg.detect_person, "kendaraan": cfg.detect_vehicle, "hewan": cfg.detect_animal}
+        on = {"orang": cfg.detect_person, "kendaraan": cfg.detect_vehicle, "hewan": cfg.detect_animal, "barang": cfg.detect_bag}
         return [i for i, (k, _) in COCO.items() if on[k]]
 
     def predict(self, frame) -> list[tuple]:
@@ -245,7 +360,7 @@ class Detector:
         classes = self._wanted()
         if not classes:
             return []
-        r = self.model.predict(frame, imgsz=416, conf=cfg.confidence, classes=classes, verbose=False)[0]
+        r = self.model.predict(frame, imgsz=self.size, conf=cfg.confidence, classes=classes, verbose=False)[0]
         out = []
         for b in r.boxes:
             c = int(b.cls[0])
@@ -306,9 +421,11 @@ class Detector:
             return
         if ptz.moving:
             self._bg, self.boxes, self._motion_since = None, [], 0.0
+            self._sharp = self._dim_since = 0.0
             self.tracker = Tracker()  # setelah kamera bergeser, posisi lama tidak berlaku
             self._close_if_done()
             return
+        self._tamper(frame, now)
         pct = self.motion(frame)
         moving = pct >= cfg.motion_area
         if moving:
@@ -320,7 +437,7 @@ class Detector:
             t = time.time()
             dets = self.predict(frame)
             self._slow = 0.8 * self._slow + 0.2 * (time.time() - t)
-            self._next_ai = now + max(0.3, self._slow * 1.5)  # laptop lama: sisakan waktu untuk pekerjaan lain
+            self._next_ai = now + max(0.12, self._slow * 2)  # laptop lama: sisakan waktu untuk pekerjaan lain
             self._tracks(frame, self.tracker.update(dets, now), now)
         elif now - self._next_ai > 2:
             self.boxes = []
@@ -333,15 +450,27 @@ class Detector:
 
     def _tracks(self, frame, seen: list[Track], now: float):
         boxes = []
+        people = [t for t in seen if t.kind == "orang"]
+        crowd = len(people) if cfg.crowd and len(people) >= cfg.crowd else 0
         for t in seen:
-            boxes.append({"label": t.who or t.label, "kind": t.kind, "box": [round(v, 4) for v in t.box], "conf": round(t.conf, 2)})
-            if t.hits < 2:
+            if t.kind == "barang":
+                self._bag(t, frame, now)
+                if not t.told:
+                    continue  # tas yang sedang dibawa orang tidak perlu ditampilkan
+            boxes.append({"id": t.id, "label": (t.who or t.label) + (" jatuh" if t.fell else ""), "kind": t.kind, "box": [round(v, 4) for v in t.box], "conf": round(t.conf, 2)})
+            if t.hits < 2 or t.kind == "barang":
                 continue
-            if t.kind == "kendaraan" and t.moved < 0.3:
-                continue  # parkir
+            if t.kind == "kendaraan":
+                if t.moved < 0.3:
+                    t.parked = t.parked or (now - t.first > 120 and t.hits > 5)
+                    continue  # parkir
+                t.gone = t.gone + 1 if t.far > 0.5 else 0
+                if t.parked and t.gone < 3:
+                    continue  # kotaknya goyang sebentar, belum tentu berpindah
             if t.kind == "orang":
                 self.last_person = now
-            level, reasons = self._judge(t, now)
+                self._pose(t, frame, now)
+            level, reasons = self._judge(t, now, crowd)
             if self.event and (self.event["kind"] != "gerakan" or self.event["kind"] == t.kind):
                 self._extend(t, level, reasons, frame, now)
             else:
@@ -354,7 +483,7 @@ class Detector:
                 siren.start("Orang terdeteksi saat siaga", auto=True)
         self.boxes = boxes
 
-    def _judge(self, t: Track, now: float) -> tuple[str, list[str]]:
+    def _judge(self, t: Track, now: float, crowd: int = 0) -> tuple[str, list[str]]:
         reasons, lv = [], 0
         cx, foot = (t.box[0] + t.box[2]) / 2, t.box[3]
         if t.kind in ("orang", "kendaraan") and zone_hit(cx, min(foot, 0.999), "bahaya"):
@@ -373,7 +502,120 @@ class Detector:
             if t.stranger >= 2:
                 reasons.append("wajah tidak dikenal")
                 lv = max(lv, 1)
+        late = in_window(cfg.night_start, cfg.night_end)
+        if t.kind == "orang":
+            if t.fell:
+                reasons.append("orang jatuh")
+                lv = 2
+            if cfg.detect_run and self._running(t):
+                reasons.append("berlari")
+                lv = max(lv, 1 if late and not t.who else 0)
+            if crowd:
+                reasons.append("ramai")
+                lv = max(lv, 1)
+        if t.kind == "kendaraan" and t.parked and cfg.detect_parked:
+            reasons.append(f"{t.label.lower()} yang parkir berpindah")
+            lv = max(lv, 2 if late or cfg.mode == "siaga" else 1)
+        for way in self._lines(t, now):
+            reasons.append(way)
         return LEVELS[lv], reasons
+
+    def _lines(self, t: Track, now: float) -> list[str]:
+        if len(t.trail) < 2 or t.kind not in ("orang", "kendaraan"):
+            return []
+        out, a, b = [], t.trail[-2][1:], t.trail[-1][1:]
+        for i, z in enumerate(z for z in cfg.zones if z["type"] == "garis"):
+            way = crosses(a, b, *z["points"])
+            if way and now - t.crossed.get(i, 0) > 3:
+                t.crossed[i] = now
+                out.append("masuk lewat garis" if way > 0 else "keluar lewat garis")
+                if t.kind == "orang":
+                    self.count(way)
+        return out
+
+    @staticmethod
+    def today() -> dict:
+        try:
+            d = json.loads(db.meta("lewat") or "{}")
+        except ValueError:
+            d = {}
+        day = time.strftime("%Y-%m-%d")
+        return d if d.get("day") == day else {"day": day, "in": 0, "out": 0}
+
+    def count(self, way: int):
+        d = self.today()
+        d["in" if way > 0 else "out"] += 1
+        db.set_meta("lewat", json.dumps(d))
+
+    @staticmethod
+    def _running(t: Track) -> bool:
+        """Lebih dari 1,7 kali tinggi badan per detik, terus-menerus sekitar satu detik."""
+        tall = (t.box[3] - t.box[1]) * 9 / 16
+        old = [p for p in t.trail if 0.8 <= t.trail[-1][0] - p[0] <= 1.6]
+        if not old or tall < 0.03 or t.hits < 5:
+            return t.ran
+        ts, x, y = old[-1]
+        t2, x2, y2 = t.trail[-1]
+        if math.hypot(x2 - x, (y2 - y) * 9 / 16) / tall / (t2 - ts) > 1.7:
+            t.ran = True
+        return t.ran
+
+    def _pose(self, t: Track, frame, now: float):
+        """Orang yang tadinya berdiri lalu terbaring sedikitnya 4 detik."""
+        if not (cfg.detect_fall and self.pose) or t.fell or now - t.posed < 0.8 or t.box[3] - t.box[1] < 0.08:
+            return
+        t.posed = now
+        h, w = frame.shape[:2]
+        bw, bh = (t.box[2] - t.box[0]) * w, (t.box[3] - t.box[1]) * h
+        m = 0.15 * max(bw, bh)
+        crop = frame[max(0, int(t.box[1] * h - m)):int(t.box[3] * h + m), max(0, int(t.box[0] * w - m)):int(t.box[2] * w + m)]
+        r = self.pose.predict(crop, imgsz=320, conf=0.35, verbose=False)[0]
+        if r.keypoints is None or r.keypoints.conf is None or not len(r.keypoints.conf):
+            down = None
+        else:
+            k = max(range(len(r.boxes)), key=lambda n: float(r.boxes.xywh[n][2] * r.boxes.xywh[n][3]))
+            down = lying(r.keypoints.xy[k].tolist(), r.keypoints.conf[k].tolist(), (bw, bh))
+        if down is False:
+            t.stood, t.down = True, 0.0
+        elif down and t.stood:
+            t.down = t.down or now
+            t.fell = now - t.down >= 4
+
+    def _bag(self, t: Track, frame, now: float):
+        c = ((t.box[0] + t.box[2]) / 2, (t.box[1] + t.box[3]) / 2)
+        for p in self.tracker.tracks:
+            if p.kind == "orang" and now - p.last < 5:
+                size = p.box[3] - p.box[1]
+                if p.box[0] - size * .5 < c[0] < p.box[2] + size * .5 and p.box[1] - .1 < c[1] < p.box[3] + .15:
+                    t.near = now
+        if t.told or t.far > 0.4 or t.hits < 6 or now - max(t.first, t.near) < cfg.bag_seconds or self.event:
+            return
+        t.told = True
+        self._open("barang", f"{t.label} tertinggal", "waspada", ["barang tertinggal"], frame, now, t)
+
+    def _tamper(self, frame, now: float):
+        """Gambar yang mendadak kehilangan hampir semua detail berarti lensa ditutup, disemprot, atau diburamkan."""
+        import cv2
+        if not cfg.detect_tamper or now - self._tamper_at < 1:
+            return
+        self._tamper_at = now
+        sharp = float(cv2.Laplacian(cv2.cvtColor(cv2.resize(frame, (640, 360), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
+        if not self._sharp:
+            self._sharp = sharp
+        elif self._sharp > 20 and sharp < self._sharp * 0.12:
+            self._dim_since = self._dim_since or now
+            if now - self._dim_since > 8 and not self._dimmed:
+                self._dimmed = True
+                eid = db.add_event("sistem", "Kamera tertutup atau buram", "bahaya", ["kamera ditutup"], start=now)
+                rel = f"{time.strftime('%Y-%m')}/{eid}.jpg"
+                atomic_write(MEDIA / rel, self._photo(frame, None))
+                db.set_event(eid, photo=rel)
+                alerts.send("🚨 Kamera tertutup, dirusak, atau buram. Periksa sekarang.", MEDIA / rel, "photo", "bahaya", [[("📷 Foto sekarang", "photo"), ("🚨 Sirine", "siren:ask")]])
+            elif now - self._dim_since > 900:
+                self._sharp = sharp  # memang keadaan barunya, misalnya kabut atau lampu mati
+        else:
+            self._dim_since, self._dimmed = 0.0, False
+            self._sharp += (sharp - self._sharp) * 0.02
 
     # --- mengenali wajah & plat (di belakang layar, tidak menahan deteksi)
     def _identify(self, t: Track, frame):
@@ -431,7 +673,7 @@ class Detector:
         img = frame.copy()
         if t:
             h, w = img.shape[:2]
-            color = {"orang": (60, 90, 255), "kendaraan": (255, 170, 40), "hewan": (90, 200, 90)}.get(t.kind, (255, 255, 255))
+            color = {"orang": (60, 90, 255), "kendaraan": (255, 170, 40), "hewan": (90, 200, 90), "barang": (0, 200, 255)}.get(t.kind, (255, 255, 255))
             p1, p2 = (int(t.box[0] * w), int(t.box[1] * h)), (int(t.box[2] * w), int(t.box[3] * h))
             cv2.rectangle(img, p1, p2, color, 3)
         return cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 84])[1].tobytes()
@@ -485,7 +727,7 @@ class Detector:
             db.set_event(ev["id"], end=now, level=ev["level"], reasons=ev["reasons"], label=ev["label"], who=ev["who"], plate=ev["plate"])
 
     def caption(self, ev: dict) -> str:
-        icon = {"normal": {"orang": "🚶", "kendaraan": "🚗", "hewan": "🐈"}.get(ev["kind"], "👁"), "waspada": "⚠️", "bahaya": "🚨"}[ev["level"]]
+        icon = {"normal": {"orang": "🚶", "kendaraan": "🚗", "hewan": "🐈", "barang": "🎒"}.get(ev["kind"], "👁"), "waspada": "⚠️", "bahaya": "🚨"}[ev["level"]]
         who = ev["who"] or ev["label"]
         lines = [f"{icon} {who} · {time.strftime('%d/%m %H:%M:%S', time.localtime(ev['start']))}", cfg.camera_name]
         if ev["reasons"]:
@@ -533,3 +775,19 @@ class Detector:
 
 
 detector = Detector()
+
+
+def convert(pt: str, size: int, out: str):
+    """Ubah model ke OpenVINO dan coba sekali. Folder tujuan baru terisi bila semuanya berhasil."""
+    import numpy as np
+    from ultralytics import YOLO
+    task = "pose" if "-pose" in pathlib.Path(pt).name else "detect"
+    made = pathlib.Path(YOLO(pt, task=task).export(format="openvino", imgsz=size, verbose=False))
+    YOLO(str(made), task=task).predict(np.zeros((720, 1280, 3), np.uint8), imgsz=size, verbose=False)
+    shutil.rmtree(out, ignore_errors=True)
+    made.replace(out)
+    (pathlib.Path(out) / "siap").touch()
+
+
+if __name__ == "__main__" and "--ubah" in sys.argv:
+    convert(sys.argv[2], int(sys.argv[3]), sys.argv[4])

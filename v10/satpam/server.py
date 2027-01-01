@@ -287,6 +287,52 @@ def build() -> FastAPI:
         s_token = token_of(r)[0]
         return StreamingResponse(frames(), media_type="multipart/x-mixed-replace; boundary=x")
 
+    @a.get("/api/live.mp4")
+    async def live_mp4(r: Request, audio: int = 1, s=V):
+        no_privacy()
+        tok = token_of(r)[0]
+        try:
+            src = await run_in_threadpool(camera.hub.mp4, bool(audio))
+        except Exception:
+            raise HTTPException(503, "Siaran langsung belum siap") from None
+
+        async def parts():
+            began = checked = time.time()
+            try:
+                while not application.stop.is_set() and time.time() - began < 3600:
+                    raw = await run_in_threadpool(src.read1, 65536)
+                    if not raw:
+                        return
+                    yield raw
+                    if time.time() - checked > 3:
+                        checked = time.time()
+                        if cfg.mode == "privasi" or not auth.session(tok) or await r.is_disconnected():
+                            return
+            except OSError:
+                return
+            finally:
+                src.close()
+        return StreamingResponse(parts(), media_type="video/mp4", headers={"X-Accel-Buffering": "no"})
+
+    @a.get("/api/live/boxes")
+    async def live_boxes(r: Request, s=V):
+        """Kotak deteksi dikirim begitu jadi, tidak menunggu halaman bertanya."""
+        tok = token_of(r)[0]
+
+        async def lines():
+            seen, began, beat = -1, time.time(), time.time()
+            while not application.stop.is_set() and time.time() - began < 3600:
+                if detector.box_seq != seen:
+                    seen, beat = detector.box_seq, time.time()
+                    yield "data: " + json.dumps(detector.boxes if cfg.mode != "privasi" else []) + "\n\n"
+                elif time.time() - beat > 10:
+                    beat = time.time()
+                    if not auth.session(tok) or await r.is_disconnected():
+                        return
+                    yield ": ada\n\n"
+                await asyncio.sleep(0.05)
+        return StreamingResponse(lines(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+
     @a.post("/api/live/webrtc")
     async def webrtc(r: Request, s=V):
         no_privacy()

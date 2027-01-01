@@ -245,6 +245,13 @@ class Hub:
     def webrtc(self, offer: str) -> str:
         return self._call("webrtc", "POST", offer.encode(), timeout=12, src=STREAM).decode()
 
+    def mp4(self, audio: bool):
+        """Siaran fMP4 tanpa akhir untuk HP di luar rumah, yang tidak bisa disambungi WebRTC."""
+        q = urllib.parse.urlencode({"src": STREAM, "video": "h264", **({"audio": "opus"} if audio else {})})
+        req = urllib.request.Request(f"http://127.0.0.1:{API_PORT}/api/stream.mp4?{q}")
+        req.add_header("Authorization", "Basic " + base64.b64encode(f"satpam:{self.password}".encode()).decode())
+        return _direct.open(req, timeout=15)
+
     def play(self, url: str) -> tuple[bool, str]:
         """Putar suara di speaker kamera. url harus alamat lokal tanpa spasi."""
         err = ""
@@ -268,7 +275,7 @@ class Hub:
 class Reader:
     """Mengubah video menjadi gambar untuk pendeteksi. Dibaca lewat ffmpeg terpisah supaya macetnya kamera
     tidak pernah ikut memacetkan server."""
-    W, H, FPS = 1280, 720, 5
+    W, H, FPS = 1280, 720, 8
 
     def __init__(self):
         self.frame = None
@@ -315,7 +322,7 @@ class Reader:
                 continue
             vf = f"fps={self.FPS},scale={self.W}:{self.H}:force_original_aspect_ratio=decrease,pad={self.W}:{self.H}:(ow-iw)/2:(oh-ih)/2"
             p = self.proc = subprocess.Popen(
-                [ff, "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", hub.rtsp, "-an", "-vf", vf,
+                [ff, "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-rtsp_transport", "tcp", "-i", hub.rtsp, "-an", "-vf", vf,
                  "-pix_fmt", "bgr24", "-f", "rawvideo", "pipe:1"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW, bufsize=size)
             threading.Thread(target=self._errors, args=(p,), daemon=True).start()
