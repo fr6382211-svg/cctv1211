@@ -1,6 +1,7 @@
 """Pengiriman pesan. Semua masuk antrean di database, jadi tidak hilang saat internet atau laptop mati."""
 from __future__ import annotations
 
+import html
 import json
 import pathlib
 import threading
@@ -28,7 +29,7 @@ def channels() -> list[str]:
     return out
 
 
-def send(text: str, file: pathlib.Path | str = "", kind: str = "", level: str = "normal", buttons: list | None = None, only: str = ""):
+def send(text: str, file: pathlib.Path | str = "", kind: str = "", level: str = "normal", buttons: list | None = None, only: str = "", card: dict | None = None):
     """kind: '' (teks), photo, video, document. Saat jam tenang, pesan biasa dilewati."""
     if level == "normal" and kind in ("photo", "video") and not only and in_window(cfg.quiet_start, cfg.quiet_end):
         return
@@ -36,7 +37,7 @@ def send(text: str, file: pathlib.Path | str = "", kind: str = "", level: str = 
         if only and ch != only:
             continue
         db.x("INSERT INTO outbox(channel,kind,text,file,extra,created,next) VALUES(?,?,?,?,?,?,?)", ch, kind, text, str(file or ""),
-             json.dumps({"buttons": buttons or []}), time.time(), time.time())
+             json.dumps({"buttons": buttons or [], "level": level, "card": card}, ensure_ascii=False), time.time(), time.time())
         _wake[ch].set()
 
 
@@ -72,6 +73,35 @@ def keyboard(rows: list | None) -> dict | None:
     return {"inline_keyboard": [[key(t, str(d)) for t, d in row] for row in rows]} if rows else None
 
 
+COLORS = {"normal": 0x6CA0FF, "waspada": 0xF2A93B, "bahaya": 0xE5484D, "laporan": 0x4CB782}
+LEVEL_TEXT = {"waspada": "Waspada", "bahaya": "Bahaya"}
+
+
+def rich(text: str) -> str:
+    """Judul tebal untuk Telegram: baris pertama. Sisanya apa adanya, dengan tanda HTML dimatikan."""
+    head, sep, rest = text.partition("\n")
+    return f"<b>{html.escape(head, False)}</b>{sep}{html.escape(rest, False)}" if head.strip() else html.escape(text, False)
+
+
+def embed(text: str, extra: dict, created: float, photo: str = "") -> dict:
+    """Pesan Discord berwarna sesuai tingkat bahaya, dengan rincian yang dipilah."""
+    level, c = extra.get("level") or "normal", extra.get("card") or {}
+    late = next((x for x in text.split("\n") if x.startswith("(terlambat ")), "")
+    if c:
+        title, body = c["title"], "\n".join(x for x in (c.get("note") or "", late) if x)
+    else:
+        title, _, body = text.partition("\n")
+    out = {"title": title[:250] or "CCTV", "color": COLORS.get(level, COLORS["normal"]), "footer": {"text": " · ".join(x for x in (cfg.camera_name, LEVEL_TEXT.get(level, "")) if x)[:200]},
+           "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(c.get("at") or created))}
+    if body.strip():
+        out["description"] = body.strip()[:3900]
+    if c.get("rows"):
+        out["fields"] = [{"name": k[:250], "value": v[:1000], "inline": len(v) < 30} for k, v in c["rows"][:12]]
+    if photo:
+        out["image"] = {"url": f"attachment://{photo}"}
+    return out
+
+
 def _deliver(row: dict):
     text, kind = row["text"], row["kind"]
     late = time.time() - row["created"]
@@ -88,15 +118,17 @@ def _deliver(row: dict):
     if ch == "telegram":
         base = {"chat_id": cfg.telegram_chat.split(",")[0].strip(), "reply_markup": keyboard(extra.get("buttons"))}
         if kind:
-            tg({"photo": "sendPhoto", "video": "sendVideo"}.get(kind, "sendDocument"), file=(kind, path.name, raw), caption=text[:1000], **{k: v for k, v in base.items() if v})
+            tg({"photo": "sendPhoto", "video": "sendVideo"}.get(kind, "sendDocument"), file=(kind, path.name, raw), caption=rich(text[:1000]), parse_mode="HTML", **{k: v for k, v in base.items() if v})
         else:
-            tg("sendMessage", text=text[:4000], **base)
+            tg("sendMessage", text=rich(text[:4000]), parse_mode="HTML", **base)
     elif ch == "discord":
-        if raw and len(raw) < 9_500_000:
-            body, h = multipart({"payload_json": json.dumps({"content": text[:1900], "allowed_mentions": {"parse": []}})}, "file", path.name, raw)
+        small = raw and len(raw) < 9_500_000
+        msg = {"embeds": [embed(text, extra, row["created"], path.name if small and kind == "photo" else "")], "allowed_mentions": {"parse": []}}
+        if small:
+            body, h = multipart({"payload_json": json.dumps(msg)}, "files[0]", path.name, raw)
             http(cfg.discord_webhook, body, h, timeout=90)
         else:
-            http(cfg.discord_webhook, {"content": text[:1900], "allowed_mentions": {"parse": []}})
+            http(cfg.discord_webhook, msg)
     elif ch == "wa":
         if kind == "video":
             return  # Fonnte gratis tidak menerima video

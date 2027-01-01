@@ -20,7 +20,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import VERSION, ai, alerts, app as application, auth, benda, camera, cari, ciri, cuaca, ketelitian, komando, report, selfset, tunnel, updater, vault
+from . import VERSION, ai, alerts, app as application, auth, benda, camera, cari, ciri, cuaca, ketelitian, komando, ramai, report, selfset, tunnel, updater, vault
 from . import drive
 from .core import cfg, log, mask
 from .detect import detector
@@ -436,7 +436,28 @@ def build() -> FastAPI:
 
     @a.get("/api/search")
     def search(q: str = "", before: float = 0, s=V):
-        return {"items": cari.search(q[:120], 30, before)}
+        items, meant = cari.find(q[:160], 30, before, smart=True)
+        return {"items": items, "meant": meant}
+
+    @a.get("/api/today")
+    def today(s=V):
+        """Ringkasan hari ini untuk beranda: jumlah, jam ramai, dan jam yang terekam."""
+        t0 = report._day(time.time())
+        d = report.stats(t0, time.time())
+        hot = [0] * 24
+        for e in d["important"]:
+            hot[time.localtime(e["start"]).tm_hour] += 1
+        return {"start": t0, "counts": {k: v for k, v in d["counts"].items() if k != "sistem"}, "important": len(d["important"]), "hours": d["hours"], "hot": hot, "recorded": d["recorded"], "lost": d["lost"], "weather": cuaca.state["now"]}
+
+    @a.get("/api/heat")
+    def heat(days: int = 7, start: int = 0, end: int = 24, kind: str = "", s=V):
+        days, now = min(ramai.KEEP, max(1, days)), time.time()
+        g = ramai.cells(now - (days - 1) * 86400, now, start, end, kind)
+        return {**ramai.busy(report._day(now) - (days - 1) * 86400, now, kind), "total": sum(g), "place": ramai.place(g)}
+
+    @a.get("/api/heat.jpg")
+    def heat_jpg(days: int = 7, start: int = 0, end: int = 24, kind: str = "", s=V):
+        return Response(ramai.jpeg(min(ramai.KEEP, max(1, days)), start, end, kind), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @a.post("/api/find")
     async def find(r: Request, s=A):
@@ -501,7 +522,7 @@ def build() -> FastAPI:
         except (ValueError, OverflowError):
             raise HTTPException(400, "Tanggal salah") from None
         return {"days": days, "day": day, "start": t0, "items": vault.recordings(t0 - 1800, t0 + 86400),
-                "events": [{k: e[k] for k in ("id", "start", "kind", "level", "label")} for e in db.events(500, start=t0, end=t0 + 86400)]}
+                "events": [{**{k: e[k] for k in ("id", "start", "kind", "level", "label", "who", "text")}, "photo": bool(e["photo"])} for e in db.events(500, start=t0, end=t0 + 86400)]}
 
     @a.get("/api/recordings/{name}")
     def recording(name: str, r: Request, dl: int = 0, s=V):
@@ -788,7 +809,7 @@ def build_console() -> FastAPI:
 
     @c.get("/{name}")
     def files(name: str):
-        return page(name if name in ("laptop.js", "style.css", "icon.svg") else "-")
+        return page(name if name in ("laptop.js", "style.css", "icon.svg", "huruf.ttf") else "-")
     return c
 
 

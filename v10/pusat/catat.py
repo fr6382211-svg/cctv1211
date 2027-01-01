@@ -4,7 +4,8 @@ from __future__ import annotations
 import threading
 import time
 
-from . import alerts, ketelitian
+from . import alasan, alerts, ketelitian
+from . import profile
 from .core import MEDIA, atomic_write, blur_zones, cfg, log
 from .record import recorder
 from .store import db
@@ -14,6 +15,16 @@ def rating(eid: str, level: str) -> list:
     """Baris tombol penilaian. Kejadian penting sekaligus masuk ke penanganan."""
     way = "nilai" if level == "normal" else "inc"
     return [("✅ Benar", f"{way}:benar:{eid}"), ("❌ Salah", f"{way}:palsu:{eid}")]
+
+
+def card(e: dict, before: str = "", note: str = "") -> dict:
+    """Isi kejadian yang sudah dipilah, untuk pesan Discord yang rapi."""
+    x = alasan.explain(e)
+    p = e.get("profile") or {}
+    rows = [["Terlihat", x["seen"]], ["Keyakinan", x["sure"]], ["Skor ancaman", f"{p['score']}/100" if e["kind"] == "orang" and p.get("score") is not None else ""], ["Plat", e.get("plate") or ""],
+            ["Kenapa penting" if e["level"] != "normal" else "Catatan", "\n".join("• " + w for w in x["why"][:6])]]
+    rows += [[f"Orang {n}" + (f" ({o['who']})" if o.get("who") else ""), profile.describe(o)] for n, o in enumerate(p.get("others") or [], 2)]
+    return {"title": before + (e.get("who") or e["label"]), "rows": [r for r in rows if r[1]], "note": note, "at": e["start"]}
 
 
 def picture(frame, box=None) -> bytes:
@@ -37,7 +48,7 @@ def event(kind: str, label: str, level: str, reasons: list, text: str, frame=Non
     ketelitian.remember(eid, kind, label, box, ketelitian.look(frame, box) if frame is not None and box else [])
     if tell:
         alerts.send(f"{text}\n{time.strftime('%d/%m %H:%M:%S', time.localtime(at))} · {cfg.camera_name}", MEDIA / rel if rel else "", "photo" if rel else "", level,
-                    [rating(eid, level), *(buttons or []), [("🎬 Klip", f"clip:{eid}"), ("📷 Foto sekarang", "photo")], [("☰ Menu", "menu")]])
+                    [rating(eid, level), *(buttons or []), [("🎬 Klip", f"clip:{eid}"), ("📷 Foto sekarang", "photo")], [("☰ Menu", "menu")]], card={"title": label, "rows": [["Terlihat", text.lstrip("📦🔊🚪⚠️🚨 ")], *([["Kenapa penting", "\n".join("• " + alasan.why(r) for r in reasons)]] if reasons else [])], "note": "", "at": at})
     t = threading.Timer(14, _clip, (eid, at))
     t.daemon = True
     t.start()

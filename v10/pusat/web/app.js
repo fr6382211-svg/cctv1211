@@ -6,6 +6,7 @@ const ICON = {
   eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6', turn: 'M4 12a8 8 0 0 1 14-5l2 2M20 4v5h-5M20 12a8 8 0 0 1-14 5l-2-2M4 20v-5h5',
   light: 'M9 18h6M10 21h4M8 14a6 6 0 1 1 8 0v1H8z', cam: 'M4 8h4l2-3h4l2 3h4v11H4zM12 16a3 3 0 1 0 0-6 3 3 0 0 0 0 6', siren: 'M6 18v-5a6 6 0 0 1 12 0v5M4 21h16M12 2v2M3 7l2 1M21 7l-2 1', full: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5',
   mute: 'M4 9v6h4l5 4V5L8 9zM17 9l4 6M21 9l-4 6', sound: 'M4 9v6h4l5 4V5L8 9zM17 8a6 6 0 0 1 0 8', star: 'M12 4l2.5 5 5.5.8-4 3.9 1 5.5-5-2.6-5 2.6 1-5.5-4-3.9 5.5-.8z', zin: 'M5 12h14M12 5v14', zout: 'M5 12h14',
+  map: 'M4 6l5-2 6 2 5-2v14l-5 2-6-2-5 2zM9 4v14M15 6v14', line: 'M3 12h18M7 8v8M12 5v14M17 9v6',
   find: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16 16l5 5', shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM9 12l2 2 4-4',
 };
 const icon = n => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'i'); s.setAttribute('aria-hidden', 'true'); const p = document.createElementNS(s.namespaceURI, 'path'); p.setAttribute('d', ICON[n]); s.append(p); return s; };
@@ -29,7 +30,7 @@ function sheet(...kids) { const d = h('dialog', { onclick: e => e.target === d &
 const confirm = (text, yes, bad) => new Promise(done => { const d = h('dialog', { onclose: () => { d.remove(); done(d.returnValue === 'y'); } }, h('div.in', null, h('p', null, text), h('div.row', null, h('button' + (bad ? '.alarm' : '.main'), { onclick: () => d.close('y') }, yes), h('button', { onclick: () => d.close('') }, 'Batal')))); document.body.append(d); d.showModal(); });
 const jam = (t, d) => new Date(t * 1000).toLocaleString('id-ID', d ? { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' } : { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const LV = { waspada: 'Waspada', bahaya: 'Bahaya' }, KIND = { orang: 'Orang', kendaraan: 'Kendaraan', hewan: 'Hewan', gerakan: 'Gerakan', sistem: 'Sistem', barang: 'Barang', api: 'Api', darurat: 'Darurat', suara: 'Suara', paket: 'Paket', pintu: 'Pintu' };
-let me = null, st = null, view = 'live', poll = 0, clean = [];
+let me = null, st = null, view = 'live', poll = 0, jump = 0, clean = [];
 const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch { } };
 const theme = () => { const t = store('tampilan') || 'gelap'; document.documentElement.dataset.theme = t === 'hp' ? (matchMedia('(prefers-color-scheme:light)').matches ? 'terang' : 'gelap') : t; }; theme();
 const isAdmin = () => me?.role === 'admin', isOfficer = () => isAdmin() || me?.role === 'petugas';
@@ -46,10 +47,10 @@ function leave() { clean.splice(0).forEach(f => f()); }
 
 // ---------------------------------------------------------------- kerangka
 function shell() {
-  const tabs = [['live', 'Pantau', 'live'], ['events', 'Kejadian', 'bell'], ...(isOfficer() ? [['command', 'Komando', 'shield']] : []), ['rec', 'Rekaman', 'film'], ['set', 'Atur', 'gear']];
-  const main = h('main'), nav = h('nav', { 'aria-label': 'Menu utama', style: `--n:${tabs.length}` }, tabs.map(([id, t, ic]) => h('button', { onclick: () => go(id), 'data-id': id }, icon(ic), t)));
+  const tabs = [['live', 'Beranda', 'home'], ['events', 'Kejadian', 'bell'], ...(isOfficer() ? [['command', 'Komando', 'shield']] : []), ['rec', 'Garis waktu', 'line'], ['set', 'Atur', 'gear']];
+  const main = h('main'), nav = h('nav', { 'aria-label': 'Menu utama', style: `--n:${tabs.length}` }, h('div.name', null, 'CCTV Satpam'), tabs.map(([id, t, ic]) => h('button', { onclick: () => go(id), 'data-id': id }, icon(ic), t)));
   app.replaceChildren(h('div.shell', null, main), nav);
-  const go = id => { leave(); view = id; nav.querySelectorAll('button').forEach(b => b.toggleAttribute('aria-current', false) || (b.dataset.id === id && b.setAttribute('aria-current', 'page'))); main.replaceChildren(); main.className = ''; scrollTo(0, 0); ({ live, events, rec, set, command })[id](main); };
+  const go = (id, at) => { leave(); view = id; jump = at || 0; nav.querySelectorAll('button').forEach(b => b.toggleAttribute('aria-current', false) || (b.dataset.id === id && b.setAttribute('aria-current', 'page'))); main.replaceChildren(); main.className = ''; scrollTo(0, 0); ({ live, events, rec, set, command })[id](main); };
   const mark = h('b.num', { hidden: true }); nav.querySelector('[data-id=command]')?.append(mark); subs.clear(); subs.add(s => { mark.hidden = !s.open; mark.textContent = s.open > 99 ? '99+' : s.open || ''; mark.title = s.open + ' kejadian terbuka'; });
   shell.go = go; go(view); clearInterval(poll); poll = setInterval(refresh, 3000); refresh();
 }
@@ -126,13 +127,24 @@ function live(main) {
   const press = (to, ic, label) => h('button', { 'aria-label': label, onclick: run(() => api('move', 'POST', { to }).then(() => { })) }, icon(ic));
   const pad = h('div.pad', null, press('jauh', 'zout', 'Perkecil'), press('atas', 'up', 'Atas'), press('dekat', 'zin', 'Perbesar'), press('kiri', 'left', 'Kiri'), h('button', { 'aria-label': 'Posisi utama', onclick: run(() => { const p = st?.presets?.find(x => x.home); if (!p) throw new Error('Simpan dulu satu posisi utama'); return api(`presets/${p.id}/go`, 'POST').then(() => 'Menuju ' + p.name); }) }, icon('home')), press('kanan', 'right', 'Kanan'), h('span'), press('bawah', 'down', 'Bawah'));
   const talk = h('button', null, icon('mic'), 'Tahan untuk bicara'); hookTalk(talk);
-  main.append(h('section.card', null, stage, sir, prob, seg, mhelp, pass, isAdmin() && h('div.acts', null,
-      h('button.bad', { onclick: run(async () => { if (await confirm('Bunyikan sirine sekarang?', 'Bunyikan', true)) { await api('siren', 'POST', { on: true }); refresh(); } }) }, icon('siren'), 'Sirine'),
-      talk, h('button', { onclick: run(async () => (await api('light', 'POST', { on: true })).message) }, icon('light'), 'Lampu nyala'), h('button', { onclick: run(async () => (await api('light', 'POST', { on: false })).message) }, icon('light'), 'Lampu mati'),
-      h('button', { onclick: run(look) }, icon('eye'), 'Analisa'), h('button', { onclick: seekThing }, icon('find'), 'Cari benda'), h('button', { onclick: run(async () => { toast('Kamera berputar sambil merekam, sekitar 30 detik...'); return (await api('sweep', 'POST')).message; }) }, icon('turn'), 'Putaran 180°'),
-      h('button', { onclick: run(async () => { const b = await api('live.jpg'); save(b, `cctv-${Date.now()}.jpg`); }) }, icon('cam'), 'Simpan foto'))),
-    h('div', { style: 'display:grid;gap:14px;align-content:start' }, isAdmin() && h('section.card', null, h('h2', null, 'Gerakkan kamera'), pad, presets, h('button', { onclick: savePreset }, 'Simpan posisi ini')),
-      h('section.card', null, h('div.row.sp', null, h('h2', null, 'Kejadian terbaru'), h('button.plain', { onclick: () => shell.go('events') }, 'Lihat semua')), recent)));
+  const sums = h('div.sums'), bars = h('div.day', { role: 'group', 'aria-label': 'Kejadian per jam hari ini' }), sky = h('small');
+  const act = (ic, t, fn, cls) => h('button' + (cls || ''), { onclick: run(fn) }, icon(ic), t);
+  main.append(h('div.col', null, stage, sir, prob,
+      h('section.card.top', null, h('div.head', null, h('h2', null, 'Hari ini'), sky), sums, bars),
+      h('section.card', null, seg, mhelp, pass, isAdmin() && h('div.acts', null,
+        act('siren', 'Sirine', async () => { if (await confirm('Bunyikan sirine sekarang?', 'Bunyikan', true)) { await api('siren', 'POST', { on: true }); refresh(); } }, '.bad'), talk,
+        act('light', 'Lampu nyala', async () => (await api('light', 'POST', { on: true })).message), act('light', 'Lampu mati', async () => (await api('light', 'POST', { on: false })).message),
+        act('eye', 'Analisa', look), act('find', 'Cari benda', async () => seekThing()), act('turn', 'Putaran 180°', async () => { toast('Kamera berputar sambil merekam, sekitar 30 detik...'); return (await api('sweep', 'POST')).message; }),
+        act('cam', 'Simpan foto', async () => { const b = await api('live.jpg'); save(b, `cctv-${Date.now()}.jpg`); })))),
+    h('div.col', null, h('section.card', null, h('div.row.sp', null, h('h2', null, 'Kejadian terbaru'), h('button.plain', { onclick: () => shell.go('events') }, 'Lihat semua')), recent),
+      isAdmin() && h('section.card', null, h('h2', null, 'Gerakkan kamera'), pad, presets, h('button', { onclick: savePreset }, 'Simpan posisi ini'))));
+  const day = async () => { try {
+    const d = await api('today'), hi = Math.max(1, ...d.hours), at = new Date().getHours(), c = d.counts;
+    sky.textContent = [d.weather && `${d.weather.text}, ${String(d.weather.temp).replace('.', ',')}°C`, `terekam ${(d.recorded / 3600).toFixed(1).replace('.', ',')} jam`].filter(Boolean).join(' · ');
+    sums.replaceChildren(...[['orang', 'orang'], ['kendaraan', 'kendaraan'], ['hewan', 'hewan']].map(([k, t]) => h('span', null, h('b', null, String(c[k] || 0)), t)), h('span' + (d.important ? '.hot' : ''), null, h('b', null, String(d.important)), 'perlu perhatian'));
+    bars.replaceChildren(...d.hours.map((n, k) => h('button' + (k === at ? '.now' : k > at ? '.next' : ''), { disabled: k > at, 'aria-label': `Jam ${k}, ${n} kejadian`, title: `${String(k).padStart(2, '0')}.00: ${n} kejadian`, onclick: () => shell.go('rec', d.start + k * 3600) }, n > 0 && h('i', { style: `height:${Math.max(8, n / hi * 100)}%` }), d.hot[k] > 0 && h('u', { style: `height:${Math.max(8, d.hot[k] / hi * 100)}%` }), k % 6 === 0 && h('em', null, String(k).padStart(2, '0')))));
+  } catch { } };
+  day(); const dt = setInterval(() => document.hidden || day(), 30000); onLeave(() => clearInterval(dt));
   let sig = '', last = '';
   watch(s => {
     const on = !!s.camera?.online && !s.off, priv = s.mode === 'privasi';
@@ -194,6 +206,12 @@ function card(e) {
   return h('button.ev', { onclick: () => detail(e) }, e.photo ? h('img.ph', { src: `/api/media/${e.id}/photo`, alt: '', loading: 'lazy' }) : h('span.ph'),
     h('span.t', null, h('b', null, e.starred ? '★ ' : '', title(e)), h('small', null, jam(e.start, 1), e.plate ? ' · ' + e.plate : ''), e.text && h('small.two', null, e.text), LV[e.level] && h('span.lv.' + e.level, null, LV[e.level])));
 }
+/** Apa yang terlihat, seberapa yakin, dan kenapa dianggap penting. */
+function reason(e) {
+  const x = e.explain || {}, sc = e.kind === 'orang' && e.profile?.score != null;
+  return h('section', { style: 'display:grid;gap:10px' }, (x.sure || sc) && h('div.row', null, x.sure && h('span.ur', null, x.sure), sc && meter(e.profile.score)),
+    x.why?.length > 0 && [h('h3', null, e.level === 'normal' ? 'Catatan' : 'Kenapa dianggap penting'), h('ul.why.' + e.level, null, x.why.map(w => h('li', null, w)))]);
+}
 /** Kartu ciri satu orang. Yang tidak terbaca ditulis apa adanya, bukan ditebak. */
 function traits(e) {
   if (e.kind !== 'orang' || !e.profile?.activity) return e.text && h('p', null, e.text);
@@ -206,7 +224,7 @@ function traits(e) {
 const judge = e => h('div.row', null, h('span.grow', null, 'Apakah laporan ini benar?'), ...[[true, 'Benar'], [false, 'Salah']].map(([ok, t]) => h('button', { onclick: run(async () => { const s = await api(`events/${e.id}/rate`, 'POST', { ok }); return (ok ? 'Dicatat benar.' : 'Dicatat salah. Yang mirip di tempat yang sama akan ditahan.') + (s.rated >= 10 ? ` Ketelitian 7 hari: ${s.pct}%` : ''); }) }, t)));
 function detail(e, changed) {
   const d = sheet(h('h2', null, title(e)), e.clip ? h('video', { src: `/api/media/${e.id}/clip`, controls: true, playsInline: true, autoplay: true, muted: true, poster: e.photo ? `/api/media/${e.id}/photo` : '' }) : e.photo && h('img.big', { src: `/api/media/${e.id}/photo`, alt: 'Foto kejadian' }),
-    h('p', null, new Date(e.start * 1000).toLocaleString('id-ID', { dateStyle: 'full', timeStyle: 'medium' })), e.reasons.length > 0 && h('p', null, 'Alasan: ' + e.reasons.join(', ')), e.kind === 'orang' && e.profile?.score != null && h('p', null, meter(e.profile.score)), traits(e), e.plate && h('p', null, 'Plat: ' + e.plate + (e.profile?.doubt ? ' (masih ragu)' : '')), e.note && h('p', null, e.note),
+    h('p', null, new Date(e.start * 1000).toLocaleString('id-ID', { dateStyle: 'full', timeStyle: 'medium' })), reason(e), traits(e), e.plate && h('p', null, 'Plat: ' + e.plate + (e.profile?.doubt ? ' (masih ragu)' : '')), e.note && h('p', null, e.note),
     h('div.row', null, e.clip && h('a', { href: `/api/media/${e.id}/clip?dl=1` }, 'Unduh klip'), e.photo && h('a', { href: `/api/media/${e.id}/photo?dl=1` }, 'Unduh foto')),
     isOfficer() && !['gerakan', 'sistem', 'darurat'].includes(e.kind) && judge(e),
     isOfficer() && e.kind !== 'gerakan' && h('button.main', { onclick: () => { d.close(); incident(e.id); } }, icon('shield'), 'Periksa dan tangani'),
@@ -215,19 +233,40 @@ function detail(e, changed) {
 }
 function events(main) {
   let kind = '', level = '', items = [], busy = false, end = false, q = '';
-  const grid = h('div.grid'), more = h('button', { onclick: () => load() }, 'Muat lebih banyak');
+  const grid = h('div.grid'), more = h('button', { onclick: () => load() }, 'Muat lebih banyak'), meant = h('p.dim', { 'aria-live': 'polite', hidden: true });
   const opts = [['Semua', '', ''], ['Perlu perhatian', '', 'penting'], ['Orang', 'orang', ''], ['Kendaraan', 'kendaraan', ''], ['Hewan', 'hewan', ''], ['Barang', 'barang', ''], ['Suara', 'suara', ''], ['Paket', 'paket', ''], ['Pintu', 'pintu', ''], ['Gerakan', 'gerakan', '']];
   const chips = h('div.chips', null, opts.map(([t, k, l], i) => h('button', { 'aria-pressed': String(!i), onclick: e => { kind = k; level = l; chips.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b === e.currentTarget)); items = []; end = false; grid.replaceChildren(); load(); } }, t)));
-  const draw = () => { grid.replaceChildren(...items.map(card)); if (!items.length) grid.replaceChildren(h('p.empty', null, q ? 'Tidak ada yang cocok. Coba kata yang lebih sedikit.' : 'Belum ada kejadian di sini')); more.hidden = end; };
+  const draw = () => { grid.replaceChildren(...items.map(card)); if (!items.length) grid.replaceChildren(h('p.empty', null, q ? 'Tidak ada yang cocok. Coba kata yang lebih sedikit atau waktu yang lebih luas.' : 'Belum ada kejadian di sini')); more.hidden = end; };
   async function load() {
     if (busy) return; busy = true; const key = () => kind + level + '|' + q, want = key(), before = items.at(-1)?.start || 0;
-    try { const r = (await api(q ? `search?q=${encodeURIComponent(q)}&before=${before}` : `events?limit=40&kind=${kind}&level=${level}&before=${before}`)).items; if (want === key()) { items.push(...r); end = r.length < (q ? 30 : 40); draw(); } } catch (e) { toast(e.message); }
+    try { const a = await api(q ? `search?q=${encodeURIComponent(q)}&before=${before}` : `events?limit=40&kind=${kind}&level=${level}&before=${before}`), r = a.items; if (want === key()) { if (!before) { meant.textContent = a.meant ? 'Dicari: ' + a.meant : ''; meant.hidden = !a.meant; } items.push(...r); end = r.length < (q ? 30 : 40); draw(); } } catch (e) { toast(e.message); }
     busy = false; if (want !== key()) load();
   }
-  const word = h('input', { type: 'search', placeholder: 'Cari ciri, contoh: baju merah topi', maxLength: 100, 'aria-label': 'Cari ciri orang', enterKeyHint: 'search' }), seek = () => { if (q === word.value.trim()) return; q = word.value.trim(); chips.hidden = !!q; items = []; end = false; grid.replaceChildren(); load(); };
+  const word = h('input', { type: 'search', placeholder: 'motor merah kemarin sore', maxLength: 120, 'aria-label': 'Cari kejadian dengan kalimat', enterKeyHint: 'search' }), seek = () => { if (q === word.value.trim()) return; q = word.value.trim(); chips.hidden = !!q; items = []; end = false; grid.replaceChildren(); load(); };
   word.oninput = () => { if (!word.value) seek(); };
-  main.append(h('h1', null, 'Kejadian'), h('form.row', { onsubmit: e => { e.preventDefault(); seek(); } }, h('span.grow', null, word), h('button', { type: 'submit' }, 'Cari')), chips, grid, more); load();
-  const t = setInterval(async () => { if (document.hidden || busy || q || scrollY > 300) return; try { const r = (await api(`events?limit=40&kind=${kind}&level=${level}`)).items; const old = new Map(items.map(x => [x.id, x])); if (r.some(x => JSON.stringify(x) !== JSON.stringify(old.get(x.id))) || (r.length && items[0]?.id !== r[0].id)) { const ids = new Set(r.map(x => x.id)); items = [...r, ...items.filter(x => !ids.has(x.id) && x.start < r.at(-1).start)]; draw(); } } catch { } }, 10000); onLeave(() => clearInterval(t));
+  const list = h('div.col', null, h('form.find', { onsubmit: e => { e.preventDefault(); seek(); } }, word, h('button.main', { type: 'submit', 'aria-label': 'Cari' }, icon('find'))), meant, chips, grid, more), map = h('div.col', { hidden: true });
+  const tab = h('div.seg', { role: 'group', 'aria-label': 'Tampilan' }, [['Daftar', list], ['Peta ramai', map]].map(([t, b], i) => h('button', { 'aria-pressed': String(!i), onclick: e => { tab.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === e.currentTarget)); list.hidden = b !== list; map.hidden = b !== map; if (b === map && !map.firstChild) heat(map); } }, t)));
+  main.append(h('h1', null, 'Kejadian'), tab, list, map); load();
+  const t = setInterval(async () => { if (document.hidden || busy || q || scrollY > 300 || list.hidden) return; try { const r = (await api(`events?limit=40&kind=${kind}&level=${level}`)).items; const old = new Map(items.map(x => [x.id, x])); if (r.some(x => JSON.stringify(x) !== JSON.stringify(old.get(x.id))) || (r.length && items[0]?.id !== r[0].id)) { const ids = new Set(r.map(x => x.id)); items = [...r, ...items.filter(x => !ids.has(x.id) && x.start < r.at(-1).start)]; draw(); } } catch { } }, 10000); onLeave(() => clearInterval(t));
+}
+
+/** Peta ramai: bagian gambar yang paling sering dilewati. */
+function heat(box) {
+  let days = 7, part = 0, kind = ''; const PARTS = [['Sepanjang hari', 0, 24], ['Pagi, 05 sampai 11', 5, 11], ['Siang, 11 sampai 15', 11, 15], ['Sore, 15 sampai 18', 15, 18], ['Malam, 18 sampai 05', 18, 5]];
+  const img = h('img.heat', { alt: 'Peta bagian yang paling sering dilewati' }), say = h('p', { 'aria-live': 'polite' }), hours = h('div.day', { 'aria-hidden': 'true' }), week = h('div.week');
+  const seg = h('div.seg', { role: 'group', 'aria-label': 'Rentang' }, [[1, 'Hari ini'], [7, '7 hari'], [30, '30 hari']].map(([n, t]) => h('button', { 'aria-pressed': String(n === days), onclick: e => { days = n; seg.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b === e.currentTarget)); load(); } }, t)));
+  const pick = h('select', { 'aria-label': 'Jam', onchange: () => { part = +pick.value; load(); } }, PARTS.map(([t], i) => h('option', { value: i }, t))), who = h('select', { 'aria-label': 'Yang dihitung', onchange: () => { kind = who.value; load(); } }, [['', 'Orang dan kendaraan'], ['orang', 'Orang saja'], ['kendaraan', 'Kendaraan saja']].map(([v, t]) => h('option', { value: v }, t)));
+  async function load() {
+    const [, a, b] = PARTS[part], q = `days=${days}&start=${a}&end=${b}&kind=${kind}`;
+    try {
+      const d = await api('heat?' + q); img.src = `/api/heat.jpg?${q}&t=${Date.now()}`; const hi = Math.max(1, ...d.hours), dh = Math.max(1, ...d.days), top = d.hours.indexOf(hi);
+      say.textContent = d.total ? `Paling sering dilewati: bagian ${d.place} gambar.` + (top >= 0 ? ` Jam tersibuk ${String(top).padStart(2, '0')}.00.` : '') : 'Belum ada yang tercatat untuk pilihan ini. Peta terisi sendiri saat ada yang lewat di posisi utama kamera.';
+      hours.replaceChildren(...d.hours.map((n, k) => h('button', { disabled: true, tabIndex: -1, title: `${n} kejadian` }, n > 0 && h('i', { style: `height:${Math.max(8, n / hi * 100)}%` }), k % 6 === 0 && h('em', null, String(k).padStart(2, '0')))));
+      week.replaceChildren(...['Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab', 'Min'].map((t, k) => h('div', null, h('span', null, d.days[k] || ''), h('i', { style: `height:${d.days[k] / dh * 52}px` }), t)));
+    } catch (e) { toast(e.message); }
+  }
+  box.append(h('section.card', null, seg, h('div.row', null, h('span.grow', null, pick), h('span.grow', null, who)), img, h('div', { 'aria-hidden': 'true' }, h('div.scale'), h('div.row.sp', null, h('small', null, 'Jarang'), h('small', null, 'Sering'))), say),
+    h('section.card', null, h('h2', null, 'Per jam'), hours), h('section.card', null, h('h2', null, 'Per hari'), week)); load();
 }
 
 // ---------------------------------------------------------------- komando
@@ -298,29 +337,52 @@ function driveCard() {
   return box;
 }
 function rec(main) {
-  const video = h('video', { controls: true, playsInline: true, style: 'width:100%;background:#000;border-radius:10px;aspect-ratio:16/9' }), day = h('select', { 'aria-label': 'Tanggal', onchange: () => load(day.value) }), tl = h('div.tl', { role: 'slider', tabIndex: 0, 'aria-label': 'Garis waktu', 'aria-valuemin': 0, 'aria-valuemax': 86400 }), now = h('p', { 'aria-live': 'polite' }, 'Ketuk garis waktu untuk memutar'), dl = h('div.row'), list = h('div.grid'), cur = h('s', { hidden: true });
-  let data = null, idx = -1;
-  const pos = t => `${Math.max(0, Math.min(100, (t - data.start) / 864))}%`;
+  const video = h('video', { controls: true, playsInline: true, style: 'width:100%;background:#000;border-radius:14px;aspect-ratio:16/9' }), day = h('select', { 'aria-label': 'Tanggal', onchange: () => load(day.value) });
+  const tl = h('div.scrub', { role: 'slider', tabIndex: 0, 'aria-label': 'Garis waktu', 'aria-valuemin': 0, 'aria-valuemax': 86400 }), dl = h('div.row'), list = h('div.jump'), cur = h('s', { hidden: true });
+  const pic = h('span.ph'), clock = h('b', null, '--.--'), tell = h('small', { 'aria-live': 'polite' }, 'Geser garisnya untuk memilih jam'), peek = h('div.peek', null, pic, h('div', null, clock, tell));
+  let data = null, spans = [], idx = -1, wide = 24, left = 0, drag = false, here = 0, want = jump, shown = ''; jump = 0;
+  const pct = t => (t - data.start - left) / (wide * 36), hm = t => new Date(t * 1000).toLocaleTimeString('id-ID', wide > 1 ? { hour: '2-digit', minute: '2-digit' } : { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const far = (r, t) => t < r.start ? r.start - t : Math.max(0, t - r.start - r.seconds), edge = v => Math.max(0, Math.min(86400 - wide * 3600, v));
   function play(t) {
-    const far = r => t < r.start ? r.start - t : Math.max(0, t - r.start - r.seconds); // satu ketukan jari bisa meleset beberapa menit
-    const i = data.items.reduce((b, r, n) => b < 0 || far(r) < far(data.items[b]) ? n : b, -1); if (i < 0 || far(data.items[i]) > 900) return toast('Tidak ada rekaman pada jam itu');
-    const r = data.items[i]; t = Math.min(t, r.start + Math.max(0, r.seconds - 1)); const off = Math.max(0, t - r.start), start = () => { video.currentTime = off; video.play().catch(() => { }); };
-    if (i !== idx) { idx = i; now.textContent = 'Membuka rekaman...'; video.onerror = () => { now.textContent = 'Rekaman ini belum bisa dibuka. Kalau sudah di Google Drive, periksa internet di rumah.'; }; video.src = '/api/recordings/' + r.name; video.onloadedmetadata = start; dl.replaceChildren(h('a', { href: `/api/recordings/${r.name}?dl=1` }, `Unduh bagian ini (${(r.bytes / 1e6).toFixed(0)} MB)`), h('small', null, r.drive ? 'Tersimpan di Google Drive' : 'Masih di laptop, menunggu dikirim')); } else start();
+    const i = data.items.reduce((b, r, n) => b < 0 || far(r, t) < far(data.items[b], t) ? n : b, -1); if (i < 0 || far(data.items[i], t) > 900) { tell.textContent = 'Tidak ada rekaman pada jam itu'; return; }
+    const r = data.items[i]; t = Math.min(t, r.start + Math.max(0, r.seconds - 1)); const off = Math.max(0, t - r.start), start = () => { video.currentTime = off; video.play().catch(() => { }); }; here = t; mark();
+    if (i !== idx) { idx = i; tell.textContent = 'Membuka rekaman...'; video.onerror = () => { tell.textContent = 'Rekaman ini belum bisa dibuka. Kalau sudah di Google Drive, periksa internet di rumah.'; }; video.src = '/api/recordings/' + r.name; video.onloadedmetadata = start; dl.replaceChildren(h('a', { href: `/api/recordings/${r.name}?dl=1` }, `Unduh bagian ini (${(r.bytes / 1e6).toFixed(0)} MB)`), h('small', null, r.drive ? 'Tersimpan di Google Drive' : 'Masih di laptop, menunggu dikirim')); } else start();
   }
-  video.ontimeupdate = () => { const r = data?.items[idx]; if (!r) return; const t = r.start + video.currentTime; cur.hidden = false; cur.style.left = pos(t); now.textContent = 'Memutar ' + jam(t); tl.setAttribute('aria-valuenow', Math.round(t - data.start)); tl.setAttribute('aria-valuetext', jam(t)); };
+  /** Penanda, jam, dan kejadian terdekat dari titik yang sedang dipilih. */
+  function mark() {
+    const p = pct(here); cur.hidden = !here || p < 0 || p > 100; cur.style.left = p + '%'; if (!here) return; clock.textContent = new Date(here * 1000).toLocaleTimeString('id-ID'); tl.setAttribute('aria-valuenow', Math.round(here - data.start)); tl.setAttribute('aria-valuetext', jam(here));
+    const near = data.events.filter(e => e.kind !== 'sistem').reduce((b, e) => !b || Math.abs(e.start - here) < Math.abs(b.start - here) ? e : b, null), ok = near && Math.abs(near.start - here) < Math.max(45, wide * 30), id = ok ? near.id : '';
+    if (drag || video.readyState > 1) tell.textContent = ok ? `${near.who || near.label}, ${hm(near.start)}` : drag ? 'Lepas untuk memutar' : 'Memutar rekaman';
+    if (id !== shown) { shown = id; peek.firstChild.replaceWith(ok && near.photo ? h('img', { src: `/api/media/${id}/photo`, alt: '' }) : h('span.ph')); }
+  }
+  function draw() {
+    const step = wide === 24 ? 3 : wide === 6 ? 1 : 1 / 6, marks = []; for (let x = Math.ceil(left / 3600 / step) * step; x <= left / 3600 + wide + .001; x += step) { const p = (x * 3600 - left) / (wide * 36); if (p > 3 && p < 97) marks.push(h('em', { style: `left:${p}%` }, `${String(Math.floor(x + .001)).padStart(2, '0')}.${String(Math.round(x % 1 * 60) % 60).padStart(2, '0')}`)); }
+    const seen = (t, d = 0) => pct(t + d) >= 0 && pct(t) <= 100;
+    tl.replaceChildren(...spans.filter(([a, z]) => seen(a, z - a)).map(([a, z]) => h('i', { style: `left:${pct(a)}%;width:max(1px,${(z - a) / (wide * 36)}%)` })), ...data.events.filter(e => e.kind !== 'sistem' && seen(e.start)).map(e => h('u.' + e.level, { style: `left:${pct(e.start)}%` })), ...marks, cur); mark();
+  }
+  const at = e => { const b = tl.getBoundingClientRect(); return data.start + left + Math.max(0, Math.min(1, (e.clientX - b.left) / b.width)) * wide * 3600; };
+  tl.onpointerdown = e => { if (!data || e.button) return; drag = true; tl.setPointerCapture(e.pointerId); video.pause(); here = at(e); mark(); };
+  tl.onpointermove = e => { if (drag) { here = at(e); mark(); } };
+  tl.onpointerup = e => { if (!drag) return; here = at(e); drag = false; play(here); };
+  tl.onpointercancel = () => { drag = false; mark(); };
+  tl.onkeydown = e => { const d = { ArrowLeft: -60, ArrowRight: 60, PageUp: -3600, PageDown: 3600 }[e.key]; if (d && data && here) { e.preventDefault(); play(here + d); } };
+  const zoom = h('div.seg', { role: 'group', 'aria-label': 'Lebar garis waktu' }, [[24, '24 jam'], [6, '6 jam'], [1, '1 jam']].map(([n, t]) => h('button', { 'aria-pressed': String(n === wide), onclick: () => look(n) }, t)));
+  const look = (n, mid = here || (data.items.at(-1)?.start ?? data.start + 43200)) => { if (!data) return; wide = n; left = edge(mid - data.start - n * 1800); zoom.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', [24, 6, 1][i] === n)); pan.hidden = n === 24; draw(); };
+  const slide = d => { left = edge(left + d * wide * 1800); draw(); }, pan = h('div.row.sp', { hidden: true }, h('button', { onclick: () => slide(-1) }, icon('left'), 'Lebih awal'), h('button', { onclick: () => slide(1) }, 'Lebih akhir', icon('right')));
+  video.ontimeupdate = () => { const r = data?.items[idx]; if (!r || drag || video.seeking || video.readyState < 2) return; here = r.start + video.currentTime; if (wide < 24 && (pct(here) > 100 || pct(here) < 0) && !video.paused) { left = edge(here - data.start - wide * 360); draw(); } else mark(); };
   video.onended = () => { const n = data.items[idx + 1]; if (n) play(n.start); };
-  tl.onclick = e => { const b = tl.getBoundingClientRect(); play(data.start + (e.clientX - b.left) / b.width * 86400); };
-  tl.onkeydown = e => { const r = data?.items[idx], d = { ArrowLeft: -60, ArrowRight: 60 }[e.key]; if (d && r) { e.preventDefault(); play(r.start + video.currentTime + d); } };
   async function load(d = '') {
     try {
-      data = await api('recordings?day=' + d); idx = -1; day.replaceChildren(...(data.days.length ? data.days : [data.day]).map(x => h('option', { value: x, selected: x === data.day }, new Date(x + 'T12:00').toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long' }))));
-      tl.replaceChildren(...data.items.map(r => h('i', { style: `left:${pos(r.start)};width:max(1px,${r.seconds / 864}%)` })), ...data.events.filter(e => e.kind !== 'sistem').map(e => h('u.' + e.level, { style: `left:${pos(e.start)}`, title: `${e.label} ${jam(e.start)}` })), ...[3, 6, 9, 12, 15, 18, 21].map(x => h('em', { style: `left:${x / .24}%` }, String(x).padStart(2, '0'))), cur); cur.hidden = true;
-      list.replaceChildren(...data.events.filter(e => e.level !== 'normal' || e.kind === 'orang').slice(0, 24).map(e => h('button', { onclick: () => { play(e.start - 4); scrollTo({ top: 0, behavior: 'smooth' }); } }, jam(e.start), ' ', e.label)));
-      if (!data.items.length) now.textContent = 'Belum ada rekaman yang selesai. Rekaman muncul di sini beberapa menit setelah kamera menyala.'; else now.textContent = 'Ketuk garis waktu untuk memutar';
+      const r = await api('recordings?day=' + d); data = r; idx = -1; here = 0; spans = r.items.reduce((l, x) => { const p = l.at(-1); if (p && x.start - p[1] < 20) p[1] = Math.max(p[1], x.start + x.seconds); else l.push([x.start, x.start + x.seconds]); return l; }, []); day.replaceChildren(...(r.days.length ? r.days : [r.day]).map(x => h('option', { value: x, selected: x === r.day }, new Date(x + 'T12:00').toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long' }))));
+      clock.textContent = '--.--'; draw();
+      list.replaceChildren(...r.events.filter(e => e.level !== 'normal' || e.kind === 'orang').slice(0, 24).map(e => h('button.inc', { onclick: () => { play(e.start - 4); scrollTo({ top: 0, behavior: 'smooth' }); } }, e.photo ? h('img', { src: `/api/media/${e.id}/photo`, alt: '', loading: 'lazy' }) : h('span.ph', null, icon('film')), h('span.grow', null, h('b', null, e.who || e.label), h('small', null, jam(e.start))), LV[e.level] && h('span.lv.' + e.level, null, LV[e.level]))));
+      if (!list.firstChild) list.replaceChildren(h('p.dim', null, 'Belum ada kejadian di hari ini.'));
+      tell.textContent = r.items.length ? 'Geser garisnya untuk memilih jam' : 'Belum ada rekaman yang selesai. Rekaman muncul beberapa menit setelah kamera menyala.';
+      if (want) { const t = want; want = 0; if (t >= r.start && t < r.start + 86400) { look(6, t + 1800); play(t); } }
     } catch (e) { toast(e.message); }
   }
-  main.append(h('h1', null, 'Rekaman'), h('section.card', null, video, now, day, tl, dl), h('section.card', null, h('h2', null, 'Lompat ke kejadian'), list), driveCard(), isAdmin() && h('section.card', null, h('h2', null, 'Timelapse hari ini'), h('p.dim', null, 'Seluruh hari dalam sekitar satu menit.'), h('button', { onclick: run(async () => { toast('Sedang dibuat, sekitar satu menit...'); save(await api('flash', 'POST'), 'timelapse-cctv.mp4'); }) }, 'Buat dan unduh')));
-  load(); onLeave(() => { video.pause(); video.removeAttribute('src'); video.load(); });
+  main.append(h('h1', null, 'Garis waktu'), h('section.card', null, video, h('div.row.sp', null, peek, h('label', null, day)), tl, zoom, pan, dl), h('section.card', null, h('h2', null, 'Lompat ke kejadian'), list), driveCard(), isAdmin() && h('section.card', null, h('h2', null, 'Timelapse hari ini'), h('p.dim', null, 'Seluruh hari dalam sekitar satu menit.'), h('button', { onclick: run(async () => { toast('Sedang dibuat, sekitar satu menit...'); save(await api('flash', 'POST'), 'timelapse-cctv.mp4'); }) }, 'Buat dan unduh')));
+  load(want ? new Date(want * 1000).toLocaleDateString('sv-SE') : ''); onLeave(() => { video.onerror = null; video.pause(); video.removeAttribute('src'); video.load(); });
 }
 
 // ---------------------------------------------------------------- atur

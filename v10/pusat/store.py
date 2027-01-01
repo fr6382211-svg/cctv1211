@@ -9,6 +9,7 @@ import time
 import uuid
 
 from .core import DATA, OLD_DATA, log
+from .alasan import explain
 from .profile import describe
 
 SCHEMA = """
@@ -58,6 +59,7 @@ CREATE TABLE IF NOT EXISTS ratings(
 CREATE INDEX IF NOT EXISTS rat_ok ON ratings(ok, kind);
 CREATE TABLE IF NOT EXISTS visits(id INTEGER PRIMARY KEY, first REAL NOT NULL, last REAL NOT NULL, n INTEGER NOT NULL, sig TEXT NOT NULL, events TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS counts(day TEXT, what TEXT, n INTEGER NOT NULL, PRIMARY KEY(day, what));
+CREATE TABLE IF NOT EXISTS heat(day TEXT, hour INTEGER, kind TEXT, cell INTEGER, n INTEGER NOT NULL, PRIMARY KEY(day, hour, kind, cell)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 """
 
@@ -100,8 +102,10 @@ class Store:
             con.close()
             raise sqlite3.DatabaseError("quick_check gagal")
         con.executescript(SCHEMA)
-        if "profile" not in [r[1] for r in con.execute("PRAGMA table_info(events)")]:
-            con.execute("ALTER TABLE events ADD COLUMN profile TEXT NOT NULL DEFAULT ''")
+        have = [r[1] for r in con.execute("PRAGMA table_info(events)")]
+        for col, kind in (("profile", "TEXT NOT NULL DEFAULT ''"), ("sure", "REAL NOT NULL DEFAULT 0"), ("twice", "INTEGER NOT NULL DEFAULT 0")):
+            if col not in have:
+                con.execute(f"ALTER TABLE events ADD COLUMN {col} {kind}")
         return con
 
     def _open(self) -> sqlite3.Connection:
@@ -126,7 +130,7 @@ class Store:
             old = sqlite3.connect(bad, timeout=5)
         except sqlite3.Error:
             return
-        for t in ("users", "faces", "presets", "plates", "events", "recordings", "vault", "uploads", "audit", "meta", "incidents", "duty", "health", "counts", "ratings"):
+        for t in ("users", "faces", "presets", "plates", "events", "recordings", "vault", "uploads", "audit", "meta", "incidents", "duty", "health", "counts", "ratings", "heat"):
             try:
                 cur = old.execute(f"SELECT * FROM {t}")
                 names = [c[0] for c in cur.description]
@@ -175,7 +179,7 @@ class Store:
             kw["reasons"] = json.dumps(kw["reasons"], ensure_ascii=False)
         if "profile" in kw:
             kw["profile"] = json.dumps(kw["profile"], ensure_ascii=False) if kw["profile"] else ""
-        allowed = {"profile", "end", "label", "level", "reasons", "who", "plate", "photo", "clip", "note", "starred"}
+        allowed = {"sure", "twice", "profile", "end", "label", "level", "reasons", "who", "plate", "photo", "clip", "note", "starred"}
         cols = [k for k in kw if k in allowed]
         if cols:
             self.x(f"UPDATE events SET {','.join(f'{c}=?' for c in cols)} WHERE id=?", *[kw[c] for c in cols], eid)
@@ -195,6 +199,7 @@ class Store:
             except ValueError:
                 r["profile"] = {}
             r["text"] = describe(r["profile"])
+            r["explain"] = explain(r)
         return r
 
     def events(self, limit=40, before: float = 0, kind="", level="", start: float = 0, end: float = 0) -> list[dict]:
