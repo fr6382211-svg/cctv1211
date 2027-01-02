@@ -69,7 +69,7 @@ public class Langsung extends Activity implements TextureView.SurfaceTextureList
         Ui.add(top, state = Ui.text(this, "Mencari kamera di Wi-Fi...", 15, Ui.DIM, false), 4);
         Ui.add(page, top, 0);
         stage = new FrameLayout(this);
-        stage.setBackgroundColor(0xFF04143A);
+        stage.setBackgroundColor(0xFF0D1714);
         screen = new TextureView(this);
         screen.setSurfaceTextureListener(this);
         stage.addView(screen, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));

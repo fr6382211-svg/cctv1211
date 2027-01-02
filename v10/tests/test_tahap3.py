@@ -222,7 +222,7 @@ def uji_beranda():
     assert len(d["hours"]) == 24 and len(d["hot"]) == 24 and d["start"] <= time.time() and "sistem" not in d["counts"]
     r = app.get("/api/recordings").json()
     assert all("photo" in e for e in r["events"])
-    for f, jenis in (("huruf.ttf", "font"), ("app.js", "javascript"), ("style.css", "css")):
+    for f, jenis in (("huruf.ttf", "font"), ("judul.ttf", "font"), ("app.js", "javascript"), ("style.css", "css")):
         h = app.get("/" + f)
         assert h.status_code == 200 and jenis in h.headers["content-type"], h.headers
     for p in ("heat", "today", "heat.jpg", "search?q=a"):

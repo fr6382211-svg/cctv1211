@@ -32,7 +32,7 @@ def kit_taken() -> bool:
     return bool(db.meta("bekal_diambil") or db.one("SELECT 1 FROM audit WHERE action='siapkan kamera tanpa laptop' LIMIT 1"))
 
 
-UI = ("index.html", "app.js", "style.css", "icon.svg", "huruf.ttf")
+UI = ("index.html", "app.js", "style.css", "icon.svg", "huruf.ttf", "judul.ttf")
 UI_APP = 2               # kode aplikasi terendah yang mengerti tampilan ini; naikkan bila app.js memakai kemampuan HP yang baru
 _loading = threading.Lock()
 

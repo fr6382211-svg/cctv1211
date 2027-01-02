@@ -864,7 +864,7 @@ def build_console() -> FastAPI:
 
     @c.get("/{name}")
     def files(name: str):
-        return page(name if name in ("laptop.js", "style.css", "icon.svg", "huruf.ttf") else "-")
+        return page(name if name in ("laptop.js", "style.css", "icon.svg", "huruf.ttf", "judul.ttf") else "-")
     from . import aktivitas
     c.add_middleware(aktivitas.Recorder, place="layar laptop")
     return c
