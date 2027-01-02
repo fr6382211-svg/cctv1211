@@ -170,6 +170,15 @@ def uji_deepseek_cadangan_bawaan():
     assert ai.ask("x") == "halo" and "model not found" in ai.state["switched"]
 
 
+def uji_satu_permintaan_salah():
+    """Satu permintaan yang ditolak tidak boleh mengubah cara memanggil model itu seterusnya."""
+    d = deepseek()
+    jawab[d] = (400,)
+    assert ai.ask("x") == "halo" and not ai._plain and ai._rest[(d[0], d[1], "")][1] and ai._rest[(d[0], d[1], "")][0] < time.time() + 61
+    jawab.clear(), badan.clear(), catat.clear()
+    assert ai.ask("x", urgent=True) == "halo" and catat == [d] and "thinking" in badan[0]
+
+
 def uji_periksa_deepseek():
     d = deepseek()
     assert ai.check() == (True, "deepseek-hemat:v4-flash menjawab") and len(catat) == 1

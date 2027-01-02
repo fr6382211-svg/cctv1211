@@ -96,9 +96,9 @@ def _why(e: urllib.error.HTTPError, key: str) -> str:
     return f"HTTP {e.code}" + (f", {DENIED[e.code]}" if e.code in DENIED else "") + (f": {said}" if said else "")
 
 
-def _once(url: str, model: str, key: str, msgs: list, max_tokens: int, timeout: float) -> str:
+def _once(url: str, model: str, key: str, msgs: list, max_tokens: int, timeout: float, plain: bool = False) -> str:
     ask = {"model": model, "messages": msgs, "max_tokens": max_tokens, "stream": False}
-    if "deepseek" in model.lower() and (url, model) not in _plain:
+    if "deepseek" in model.lower() and not plain:
         ask["thinking"] = {"type": "disabled"}      # bawaannya berpikir dulu: lambat, dan jawabannya kosong bila jatahnya habis
     d = json.loads(http(url + "/chat/completions", ask, {"Authorization": f"Bearer {key}"}, timeout=timeout))
     if not isinstance(d, dict) or not d.get("choices"):      # sebagian layanan membalas 200 berisi pesan kesalahan
@@ -127,14 +127,16 @@ def _net(e: OSError) -> str:
 def _try(route: tuple[str, str, str], msgs: list, max_tokens: int, end: float, cap: float = 25) -> str:
     """Satu jalur, diulang bila gangguannya sesaat. Melempar _Stop bila harus pindah."""
     url, model, key = route
-    n, max_tokens = 0, max(max_tokens, LEAST)
+    n, max_tokens, plain = 0, max(max_tokens, LEAST), (url, model) in _plain
     while n < TRIES:
         left = end - time.time()
         if left < 2:
             raise _Stop("waktunya habis")
         wait = None
         try:
-            text = _once(url, model, key, msgs, max_tokens, min(cap, left))
+            text = _once(url, model, key, msgs, max_tokens, min(cap, left), plain)
+            if plain:      # terbukti diterima tanpa setelan itu
+                _plain.add((url, model))
             if text:
                 return text
             raise _Stop("menjawab kosong")
@@ -145,14 +147,15 @@ def _try(route: tuple[str, str, str], msgs: list, max_tokens: int, end: float, c
             continue
         except urllib.error.HTTPError as e:
             why = _why(e, key)
-            if e.code in (400, 422) and "deepseek" in model.lower() and (url, model) not in _plain:
-                _plain.add((url, model))
+            if e.code in (400, 422) and "deepseek" in model.lower() and not plain:
+                plain = True      # mungkin setelan "thinking" yang ditolak
                 continue
             if e.code in DENIED:
                 _pause((url, "", key), 600, False)
                 raise _Stop(why) from None
             if e.code not in RETRY:      # misalnya model tidak dikenal: kunci lain juga akan ditolak
-                _pause((url, model, ""), 900, False)
+                once = e.code in (400, 413, 422)      # bisa jadi hanya permintaan ini yang salah
+                _pause((url, model, ""), 60 if once else 900, once)
                 raise _Stop(why) from None
             wait = _after(e)
             if e.code == 429 and (wait is None or wait > 5):
