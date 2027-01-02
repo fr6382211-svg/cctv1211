@@ -12,34 +12,61 @@ import time
 
 from . import VERSION, core
 from .core import DATA, NO_WINDOW, WINDOWS, atomic_write, cfg, log
+from .pulih import Pulse
 from .store import db, import_old
 
 BOOT = time.time()
 stop = threading.Event()
 exit_code = 0
 _threads: dict[str, threading.Thread] = {}
+_parts: dict[str, tuple] = {}          # nama -> (fungsi, argumen)
+pulses: dict[str, Pulse] = {}          # nama -> tanda berhenti milik bagian itu
 
 
 def service(name: str, fn, *args):
     """Jalankan satu bagian sistem; bila berhenti karena kesalahan, dinyalakan lagi sendiri."""
+    halt = Pulse()
+    args = tuple(halt if a is stop else a for a in args)
+    _parts[name], pulses[name] = (fn, args), halt
+    if stop.is_set():
+        halt.set()
+
     def runner():
         pause = 2
-        while not stop.is_set():
+        while not halt.is_set():
             began = time.time()
             try:
                 fn(*args)
             except Exception:
                 log.exception("Bagian '%s' berhenti, dinyalakan lagi", name)
             pause = 2 if time.time() - began > 120 else min(60, pause * 2)
-            stop.wait(pause)
+            halt.wait(pause)
     _threads[name] = threading.Thread(target=runner, daemon=True, name=name)
     _threads[name].start()
+
+
+def restart_part(name: str) -> bool:
+    """Nyalakan lagi satu bagian. Yang lama berhenti begitu sempat menengok tandanya, yang baru langsung bekerja."""
+    if name not in _parts or stop.is_set():
+        return False
+    fn, args = _parts[name]
+    old = pulses[name]
+    old.set()
+    _threads[name].join(3)
+    service(name, fn, *(stop if a is old else a for a in args))
+    return True
+
+
+def halt_all():
+    stop.set()
+    for p in list(pulses.values()):
+        p.set()
 
 
 def shutdown(code: int = 0):
     global exit_code
     exit_code = code
-    stop.set()
+    halt_all()
 
 
 def reboot(who: str) -> str:
@@ -56,7 +83,7 @@ def autostart_ready() -> bool | None:
 
 
 def status() -> dict:
-    from . import ai, alerts, backup, deps, selfset, tunnel, updater, vault
+    from . import ai, alerts, backup, deps, pulih, selfset, tunnel, updater, vault
     from .bot import state as bot_state
     from .camera import hub, keeper, reader
     from .detect import detector
@@ -90,6 +117,8 @@ def status() -> dict:
     for ch, s in alerts.status().items():
         if s["error"]:
             problems.append(f"Notifikasi {ch} bermasalah: {s['error']}")
+    for x in pulih.report()["now"]:
+        problems.append(f"{x['part']} sedang dipulihkan: {x['why']}")
     if autostart_ready() is False:
         problems.append("CCTV menyala saat login Windows, belum sebelum login" + (f" ({selfset.state['error']})" if selfset.state["error"] else ""))
     return {
@@ -135,7 +164,7 @@ def note_pids(ev: threading.Event):
 
 
 def start_services():
-    from . import alerts, auth, backup, cuaca, deps, komando, report, selfset, suara, tunnel, updater, vault
+    from . import alerts, auth, backup, cuaca, deps, komando, periksa, pulih, report, selfset, suara, tunnel, updater, vault
     from .bot import bot
     from .camera import hub, keeper, reader
     from .detect import detector
@@ -170,6 +199,8 @@ def start_services():
     service("laptop", selfset.loop, stop)
     service("komando", komando.loop, stop)
     service("cuaca", cuaca.loop, stop)
+    service("pemulihan", pulih.loop, stop)
+    service("periksa", periksa.loop, stop)
     if not db.meta("salam"):
         db.set_meta("salam", "1")
         alerts.send("✅ Sistem CCTV baru sudah menyala. Tidak perlu mengetik apa pun di laptop server.\nTekan tombol di bawah untuk membuka aplikasi di HP ini tanpa password.",
@@ -191,6 +222,7 @@ def sweep() -> str:
     """Sapu 180 derajat sambil merekam, kirim videonya. Mengembalikan alasan bila gagal."""
     from . import alerts
     from .camera import ptz
+    from .detect import detector
     from .record import Shot
     if cfg.mode == "privasi":
         return "Mode privasi aktif"
@@ -198,14 +230,15 @@ def sweep() -> str:
         return "Kamera sedang berputar"
     try:
         (core.MEDIA / "putaran").mkdir(parents=True, exist_ok=True)
-        shot = Shot(core.MEDIA / "putaran" / f"{time.strftime('%Y-%m-%d_%H-%M-%S')}.mp4", 60)
-        ok, msg = ptz.patrol()
+        shot = Shot(core.MEDIA / "putaran" / f"{time.strftime('%Y-%m-%d_%H-%M-%S')}.mp4", 180)
+        ok, msg = ptz.patrol(detector.spot if cfg.patrol_follow and detector.model else None)
         video = shot.done(early=True)
         if not ok:
             return msg
         if not video:
             return "Kamera sudah berputar, tetapi videonya gagal direkam"
-        alerts.send(f"🔄 Putaran 180° · {time.strftime('%d/%m %H:%M')}. Kamera sudah kembali ke posisi semula.", video, "video")
+        alerts.send(f"🔄 Putaran 180° · {time.strftime('%d/%m %H:%M')}. " + (f"Ada orang, kamera berhenti dan mengikutinya {ptz.followed:.0f} detik, lalu kembali ke posisi semula." if ptz.followed else "Kamera sudah kembali ke posisi semula."),
+                    video, "video", level="waspada" if ptz.followed and core.in_window(cfg.night_start, cfg.night_end) else "normal")
         return ""
     except RuntimeError as e:
         return str(e)
@@ -261,10 +294,12 @@ def follow_supervisor():
 def main():
     from . import server
     if "--periksa" in sys.argv:  # dipakai sebelum memasang versi baru
-        from . import ai, alerts, auth, backup, bot, camera, cari, catat, cuaca, deps, detect, komando, record, report, selfset, siren, suara, tunnel, updater, vault  # noqa: F401
+        from . import ai, alerts, auth, backup, bot, camera, cari, catat, cuaca, deps, detect, komando, periksa, pulih, record, report, selfset, siren, suara, tunnel, updater, vault  # noqa: F401
         server.build()
         status()
         print("OK", VERSION)
+        if "--sambungan" in sys.argv:
+            print(json.dumps(periksa.links()))
         return
     core.setup_logging("server")
     with socket.socket() as probe:
@@ -279,7 +314,7 @@ def main():
     try:
         server.serve(stop)
     finally:
-        stop.set()
+        halt_all()
         from . import tunnel
         from .camera import hub, reader
         from .record import recorder

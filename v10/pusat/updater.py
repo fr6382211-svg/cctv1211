@@ -62,6 +62,45 @@ def _unpack(raw: bytes, dest: pathlib.Path):
             out.write_bytes(z.read(i))
 
 
+def _links_of(root: pathlib.Path) -> dict | None:
+    """Minta versi di folder itu mencoba kamera, Telegram, dan Drive dengan pengaturan laptop ini. None: versinya belum mengenal pemeriksaan ini."""
+    for old in DATA.glob("uji-*"):      # sisa bila listrik mati di tengah pemeriksaan
+        shutil.rmtree(old, ignore_errors=True)
+    with tempfile.TemporaryDirectory(dir=DATA, prefix="uji-") as td:      # berisi salinan token, jadi dihapus begitu selesai
+        home = pathlib.Path(td)
+        (home / "satpam").mkdir()
+        try:
+            shutil.copyfile(cfg.path, home / "satpam" / "config.json")
+        except OSError:
+            return None
+        env = {**os.environ, "SATPAM_HOME": td, "V10_DATA_DIR": td, "V10_ENV_FILE": str(home / ".env"), "PYTHONPATH": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
+        r = subprocess.run([sys.executable, "-m", "v10.satpam.app", "--periksa", "--sambungan"], stdin=subprocess.DEVNULL, cwd=root, env=env, capture_output=True, text=True, errors="ignore", timeout=240, creationflags=NO_WINDOW)
+    for line in reversed(r.stdout.splitlines()):
+        if line.startswith("{"):
+            try:
+                return dict(json.loads(line))
+            except ValueError:
+                return None
+    return None
+
+
+def _check_links(root: pathlib.Path):
+    """Tolak versi yang tidak bisa menyambung padahal versi sekarang bisa. Internet yang mati tidak dianggap salah versi baru."""
+    from . import periksa
+    for attempt in range(2):
+        try:
+            got = _links_of(root)
+        except subprocess.TimeoutExpired:
+            got = None
+        if got is None or all(got.values()):
+            return
+        mine = periksa.links()
+        lost = [k for k, ok in got.items() if not ok and mine.get(k)]
+        if not lost:
+            return
+    raise OSError("versi baru tidak bisa menyambung ke " + ", ".join(lost) + ", padahal versi sekarang bisa")
+
+
 def install(sha: str) -> str:
     """Unduh, uji, lalu jadikan versi berikutnya. Server tidak dihentikan bila ada yang gagal."""
     dest = release_dir(sha)
@@ -75,6 +114,7 @@ def install(sha: str) -> str:
             r = subprocess.run([sys.executable, "-m", "v10.satpam.app", "--periksa"], stdin=subprocess.DEVNULL, cwd=tmp, env=env, capture_output=True, text=True, errors="ignore", timeout=180, creationflags=NO_WINDOW)
         if r.returncode:
             raise OSError("versi baru tidak lolos pemeriksaan: " + (r.stderr.strip().splitlines() or ["?"])[-1][:120])
+        _check_links(tmp)
         shutil.rmtree(dest, ignore_errors=True)
         dest.parent.mkdir(exist_ok=True)
         tmp.replace(dest)
@@ -121,8 +161,17 @@ def announce():
         alerts.send(f"⚠️ Versi baru {st['failed'][:7]} gagal menyala. Saya kembali ke versi sebelumnya dan CCTV tetap bekerja.", level="waspada")
         save_state(failed="", announce="")
     elif st.get("announce") and st["announce"] == st.get("good"):
-        alerts.send(f"✅ Sistem CCTV diperbarui ke versi {VERSION}.")
+        from .app import BOOT
+        if time.time() - BOOT < 180:      # beri waktu kamera dan deteksi siap, supaya hasil periksanya jujur
+            return
         save_state(announce="")
+        try:
+            from . import periksa
+            result = "\n" + periksa.text(periksa.run(repair=True))
+        except Exception:
+            log.exception("Periksa diri sesudah pembaruan gagal")
+            result = ""
+        alerts.send(f"✅ Sistem CCTV diperbarui ke versi {VERSION}.{result}")
 
 
 def loop(stop: threading.Event):

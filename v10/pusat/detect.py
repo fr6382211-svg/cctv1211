@@ -365,6 +365,25 @@ class Detector:
                 log.warning(self.error)
         threading.Thread(target=go, daemon=True, name="muat-yolo").start()
 
+    def reload(self):
+        """Muat ulang model, dipakai pemulihan bila analisa macet."""
+        self.model = self.pose = self.second = None
+        self._retry, self._next_ai = 0.0, 0.0
+
+    def spot(self, wait: float = 4) -> float | None:
+        """Letak mendatar orang terbesar di gambar terbaru, atau None. Dipakai kamera untuk mengikuti orang."""
+        began = time.time()
+        while time.time() - began < wait:
+            self._want = time.time()
+            if self._seen_at > began:
+                break
+            time.sleep(.1)
+        seen = [t for t in self.tracker.tracks if t.kind == "orang" and t.last > began]
+        if not seen:
+            return None
+        b = max(seen, key=lambda t: (t.box[2] - t.box[0]) * (t.box[3] - t.box[1])).box
+        return (b[0] + b[2]) / 2
+
     def strong(self) -> bool:
         """Apakah laptop masih punya sisa tenaga untuk pemeriksaan tambahan?"""
         return self._slow < .3

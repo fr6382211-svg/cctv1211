@@ -242,6 +242,8 @@ FIELDS: tuple[Field, ...] = (
     F("morning_brief", "bool", True, "Notifikasi", "Kabar pagi", "Kejadian semalam, kondisi kamera, sisa Drive, dan cuaca. Bila laporan PDF harian menyala, keduanya jadi satu pesan."),
     F("report_time", "time", "06:00", "Notifikasi", "Jam laporan dan kabar pagi", "", "DAILY_REPORT_TIME"),
 
+    F("daily_check", "bool", True, "Notifikasi", "Periksa diri harian", "Kamera, suara, sirine, Telegram, Discord, dan Drive dicoba tiap hari. Sirine dicoba tanpa bunyi. Yang gagal dipulihkan dulu, lalu dikabarkan."),
+    F("check_time", "time", "05:30", "Notifikasi", "Jam periksa diri"),
     F("weekly_report", "bool", True, "Notifikasi", "Laporan mingguan dan bulanan PDF", "Dikirim tiap Senin dan tanggal 1."),
 
     F("city", "text", "", "Pusat komando", "Kota atau kecamatan rumah", "Untuk cuaca dan gempa. Hanya nama ini yang dikirim ke layanan cuaca Open-Meteo."),
@@ -275,6 +277,7 @@ FIELDS: tuple[Field, ...] = (
     F("patrol", "bool", True, "Gerak kamera", "Putaran 180° otomatis", "Kamera menyapu kiri dan kanan, mengirim videonya, lalu kembali ke posisi semula.", "SWEEP_180_ENABLED"),
     F("patrol_minutes", "int", 45, "Gerak kamera", "Jeda putaran (menit)", "", "SWEEP_180_INTERVAL_MIN", 5, 720),
     F("patrol_turn", "float", 2.6, "Gerak kamera", "Lama menengok (detik)", "", "SWEEP_180_HALF_SEC", 0.3, 8),
+    F("patrol_follow", "bool", True, "Gerak kamera", "Ikuti orang saat putaran", "Kamera berhenti bila melihat orang, mengikutinya paling lama satu menit, lalu kembali ke posisi utama."),
     F("ptz_speed", "float", 0.45, "Gerak kamera", "Kecepatan gerak", "", "PTZ_SPEED", 0.1, 1),
     F("ptz_step", "float", 0.35, "Gerak kamera", "Lama sekali geser (detik)", "", "PTZ_STEP_SEC", 0.15, 2.5),
     F("ezviz_account", "text", "", "Gerak kamera", "Akun EZVIZ (untuk lampu kamera)", "", "EZVIZ_ACCOUNT"),

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from . import cuaca, vault
+from . import cuaca, periksa, vault
 from .core import cfg
 from .store import db
 
@@ -36,6 +36,8 @@ def text(now: float | None = None) -> str:
         lines.append("☁️ Drive: " + (f"bermasalah, {s['error']}" if s["error"] else ", ".join(x for x in (f"sisa {gb(s['free'])}" if s["limit"] else "tersambung", f"{s['waiting']} file menunggu dikirim" if s["waiting"] else "semua sudah terkirim", f"muat sekitar {s['days']:.0f} hari" if s["days"] >= 1 else "") if x)) + ".")
     else:
         lines.append("☁️ Drive belum diatur, rekaman masih di laptop.")
+    if periksa.line():
+        lines.append(periksa.line())
     if cuaca.state["now"] and time.time() - cuaca.state["at"] < 6 * 3600:
         c, d = cuaca.state["now"], cuaca.state["today"]
         lines.append(f"🌦 {c['text']}, {c['temp']:g}°C. Peluang hujan {d['chance']:g}%." + (" Siapkan payung." if d["chance"] >= 60 else ""))
