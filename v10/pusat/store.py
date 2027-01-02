@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 
-from .core import DATA, OLD_DATA, log, move
+from .core import DATA, OLD_DATA, log, make_room, move
 from .alasan import explain
 from .profile import describe
 
@@ -83,6 +83,10 @@ def _keep(folder: pathlib.Path, pattern: str, n: int = 2):
                 pass
 
 
+class _Full(Exception):
+    """Tempat habis selagi menyelamatkan catatan."""
+
+
 class Store:
     def __init__(self, path: pathlib.Path | None = None):
         self.path = path or DATA / "satpam.db"
@@ -127,8 +131,8 @@ class Store:
         finally:
             out.close()
 
-    def _connect(self) -> sqlite3.Connection:
-        con = sqlite3.connect(self.path, timeout=15, check_same_thread=False, isolation_level=None)
+    def _connect(self, path: pathlib.Path | None = None) -> sqlite3.Connection:
+        con = sqlite3.connect(path or self.path, timeout=15, check_same_thread=False, isolation_level=None)
         try:
             return self._prepare(con)
         except BaseException:
@@ -159,15 +163,33 @@ class Store:
         except sqlite3.DatabaseError as e:
             bad = self.path.with_name(f"satpam.rusak-{int(time.time())}.db")
             log.error("Database rusak (%s), disimpan sebagai %s", e, bad.name)
+            self._rescue()      # selesai dulu di file lain. Bila listrik mati di tengah jalan, diulang saat menyala lagi
             for suf in ("", "-wal", "-shm"):
                 p = pathlib.Path(f"{self.path}{suf}")
                 if p.exists():
                     move(p, pathlib.Path(f"{bad}{suf}"))
+            move(pathlib.Path(f"{self.path}.selamat"), self.path)
             con = self._connect()
-            self._salvage(con, bad)
             self.flag.unlink(missing_ok=True)
             _keep(self.path.parent, "satpam.rusak-*.db")
             return con
+
+    def _rescue(self):
+        new = pathlib.Path(f"{self.path}.selamat")
+        self.flag.unlink(missing_ok=True)
+        for attempt in range(2):
+            for suf in ("", "-wal", "-shm"):
+                pathlib.Path(f"{new}{suf}").unlink(missing_ok=True)
+            con = self._connect(new)
+            try:
+                self._salvage(con, self.path)
+                return
+            except _Full:
+                log.error("Disk penuh saat menyelamatkan catatan")      # percobaan kedua: yang paling penting sudah disalin lebih dulu, jadi dipakai seadanya
+                if not attempt:
+                    make_room(DATA, 2 * self.path.stat().st_size + 300e6)
+            finally:
+                con.close()      # sekaligus memindahkan isi -wal ke filenya
 
     @staticmethod
     def _salvage(con, bad: pathlib.Path):
@@ -189,6 +211,11 @@ class Store:
                             con.execute(sql, [row[i] for i in use])
                         except sqlite3.IntegrityError:
                             continue
+                        except sqlite3.OperationalError as e:
+                            if con.in_transaction:
+                                con.execute("COMMIT")
+                            old.close()
+                            raise _Full from e
                     break
                 except sqlite3.DatabaseError:
                     continue

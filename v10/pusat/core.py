@@ -587,6 +587,23 @@ class Config:
                 log.exception("Gagal menerapkan pengaturan")
         return changed
 
+    def retry(self):
+        """Dipanggil berkala: pengaturan yang terkunci saat menyala dibaca lagi begitu bisa."""
+        if not self._unread:
+            return
+        with self._lock:
+            old = self._v
+            self.load()
+            if self._unread:
+                return
+            changed = [k for k in {*old, *self._v} if old.get(k) != self._v.get(k)]
+        log.info("Pengaturan sudah bisa dibaca lagi")
+        for fn in self._listeners if changed else ():
+            try:
+                fn(changed)
+            except Exception:
+                log.exception("Gagal menerapkan pengaturan")
+
     def on_change(self, fn):
         self._listeners.append(fn)
 

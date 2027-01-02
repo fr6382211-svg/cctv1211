@@ -328,11 +328,11 @@ class Reader:
                  "-pix_fmt", "bgr24", "-f", "rawvideo", "pipe:1"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW, bufsize=size)
             threading.Thread(target=self._errors, args=(p,), daemon=True).start()
-            began = last = time.time()
+            began, fresh = time.time(), [time.monotonic()]      # bukan jam dinding, yang bisa dibetulkan mundur
 
-            def guard():  # pembacaan pipa bisa menunggu selamanya; penjaga ini yang memutusnya
+            def guard(p=p, fresh=fresh):  # pembacaan pipa bisa menunggu selamanya; penjaga ini yang memutusnya
                 while p.poll() is None and not stop.is_set():
-                    if abs(time.time() - max(last, self.ts)) > 20:
+                    if time.monotonic() - fresh[0] > 20:
                         p.kill()
                         return
                     time.sleep(1)
@@ -345,7 +345,7 @@ class Reader:
                     break
                 with self.cond:
                     self.frame = np.frombuffer(buf, np.uint8).reshape(self.H, self.W, 3)
-                    self.ts = time.time()
+                    self.ts, fresh[0] = time.time(), time.monotonic()
                     self.seq += 1
                     self.error = ""
                     self.cond.notify_all()

@@ -17,7 +17,7 @@ from .core import cfg, in_window, log, mask
 from .store import db
 
 MAX_AGE = 24 * 3600
-_done: set[int] = set()      # sudah terkirim tetapi belum bisa dihapus dari antrean
+_done: set[tuple] = set()      # sudah terkirim tetapi belum bisa dihapus dari antrean
 _wake = {c: threading.Event() for c in ("telegram", "discord", "wa")}
 
 
@@ -177,9 +177,10 @@ def _wa_down(row: dict, err: str):
 
 
 def _sent(row: dict, ch: str):
-    _done.add(row["id"])
+    key = (row["id"], row["created"], ch)
+    _done.add(key)
     db.x("DELETE FROM outbox WHERE id=?", row["id"])
-    _done.discard(row["id"])
+    _done.discard(key)
     db.set_meta(f"ok_{ch}", str(time.time()))
     db.set_meta(f"err_{ch}", "")
 
@@ -197,9 +198,9 @@ def _plain(row: dict, err: str) -> bool:
 
 def worker(ch: str, stop: threading.Event):
     while not stop.is_set():
-        for i in list(_done):      # disk penuh: hapus dulu yang sudah terkirim, supaya tidak terkirim dua kali
-            db.x("DELETE FROM outbox WHERE id=?", i)
-            _done.discard(i)
+        for i, at, c in [x for x in _done if x[2] == ch]:      # disk penuh: hapus dulu yang sudah terkirim, supaya tidak terkirim dua kali
+            db.x("DELETE FROM outbox WHERE id=? AND created=?", i, at)
+            _done.discard((i, at, c))
         row = db.one("SELECT * FROM outbox WHERE channel=? AND next<=? ORDER BY id LIMIT 1", ch, time.time())
         if not row:
             _wake[ch].wait(5)

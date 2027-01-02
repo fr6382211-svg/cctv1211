@@ -748,6 +748,83 @@ def uji_data_setahun():
     assert not lambat, lambat
 
 
+# ---------------------------------------------------------------- temuan pemeriksaan kedua
+def uji_gambar_pulih_sesudah_jam_mundur():
+    import threading
+    from v10.pusat import camera
+    d = tmp()
+    ff = d / "ffmpeg"
+    ff.write_text("#!/bin/sh\nsleep 1.5\nhead -c 30000000 /dev/zero\nsleep 20\n")
+    ff.chmod(0o755)
+    r, stop = camera.Reader(), threading.Event()
+    r.ts = time.time() + 3600      # gambar terakhir diterima sebelum jam laptop dibetulkan
+    with ganti(camera, find_tool=lambda n: str(ff)), ganti(camera.hub, up=lambda: True), ganti(cfg, _v={**cfg._v, "rtsp_url": "rtsp://a:b@127.0.0.1/x"}):
+        t = threading.Thread(target=r.loop, args=(stop,), daemon=True)
+        t.start()
+        time.sleep(4)
+        stop.set()
+        t.join(4)
+    assert r.seq > 0, "pembaca gambar dimatikan terus"
+
+
+def uji_bot_tidak_tuli_sesudah_sepi():
+    """Sesudah seminggu tanpa pesan, Telegram boleh memulai urutan baru yang lebih kecil."""
+    from v10.pusat import bot
+    now = time.time()
+    with ganti(cfg, _v={**cfg._v, "telegram_token": "77:a"}):
+        b = bot.Bot()
+        db.set_meta("bot_urutan", f"77:501:{now}:{now - 6 * 86400}")
+        b.recall()
+        assert b.offset == 0 and not b.stale
+        b.offset, b.got = 900, now - 6 * 86400
+        assert b.next_offset() == 0
+        b.remember(12, True)
+        assert b.next_offset() == 12
+
+
+def uji_selamatkan_saat_disk_penuh():
+    d = tmp()
+    p = d / "satpam.db"
+    s = store.Store(p)
+    for i in range(3000):
+        s.x("INSERT INTO events(id,start,kind,label) VALUES(?,?,?,?)", f"e{i}", i, "orang", "Orang " + "x" * 200)
+    s._con.close()
+    raw = bytearray(p.read_bytes())
+    raw[-4096 * 3:-4096 * 2] = b"\xff" * 4096
+    p.write_bytes(raw)
+    asli, n, lega = store.Store._prepare, [], []
+
+    def sempit(self, con):
+        con = asli(self, con)
+        n.append(1)
+        if len(n) == 1:
+            con.execute("PRAGMA max_page_count=90")
+        return con
+    with ganti(store.Store, _prepare=sempit), ganti(store, make_room=lambda *a, **k: lega.append(1)):
+        s = store.Store(p)
+    assert lega and s.one("SELECT count(*) n FROM events")["n"] > 2500, "sisa catatan hilang karena disk penuh saat diselamatkan"
+    assert len(list(d.glob("satpam.rusak-*.db"))) == 1 and not list(d.glob("*.selamat*"))
+
+
+def uji_pengaturan_terkunci_dibaca_lagi():
+    p = tmp() / "config.json"
+    c = Config(p)
+    c.update({"camera_name": "Rumah Fathur"})
+    asli = pathlib.Path.read_text
+
+    def kunci(self, *a, **k):
+        if self.name in ("config.json", "config.bak"):
+            raise PermissionError(13, "x")
+        return asli(self, *a, **k)
+    with ganti(pathlib.Path, read_text=kunci):
+        c = Config(p)
+    ganti_apa = []
+    c.on_change(ganti_apa.extend)
+    assert c.camera_name != "Rumah Fathur"
+    c.retry()
+    assert c.camera_name == "Rumah Fathur" and "camera_name" in ganti_apa
+
+
 if __name__ == "__main__":
     pilih, gagal = sys.argv[1:], 0
     for n, f in [(n, f) for n, f in list(globals().items()) if n.startswith("uji_") and (not pilih or any(p in n for p in pilih))]:

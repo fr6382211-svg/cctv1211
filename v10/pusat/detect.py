@@ -637,7 +637,7 @@ class Detector:
         """Jam laptop dimundurkan. Semua tenggat yang dihitung dari jam lama akan menahan deteksi selama selisihnya."""
         log.warning("Jam laptop mundur %.0f detik, deteksi dimulai dari awal", self._clock - now)
         self.tracker, self._calm, self._bg = Tracker(), None, None
-        self._next_ai = self._retry = self._motion_last = self._motion_since = self._tamper_at = self._dim_since = self._seen_at = self.last_person = 0.0
+        self._next_ai = self._retry = self._motion_last = self._motion_since = self._tamper_at = self._dim_since = self._seen_at = self.last_person = self._zoomed = self._story_at = self._fire_at = self._fire_told = 0.0
         self._last_sent.clear()
         if self.event:
             self.event["start"], self.event["seen"] = min(self.event["start"], now), min(self.event["seen"], now)

@@ -348,7 +348,7 @@ def empty_bin(stop: threading.Event):
 def make_room(stop: threading.Event):
     """Jaga sisa tempat di Drive. Yang dihapus hanya rekaman biasa yang paling lama, yang dulu dikirim sistem ini sendiri."""
     if cfg.keep_days:
-        db.x("UPDATE vault SET dead=1 WHERE kind IN ('rekaman','putaran') AND start<?", time.time() - cfg.keep_days * 86400)
+        db.x("UPDATE vault SET dead=1 WHERE dead=0 AND kind IN ('rekaman','putaran') AND start<?", time.time() - cfg.keep_days * 86400)
     q = drive.quota()
     state.update(used=q["used"], limit=q["limit"], free=q["free"], checked=time.time())
     daily = db.one("SELECT coalesce(sum(bytes),0) b, min(start) a FROM vault WHERE dead=0 AND start>?", time.time() - 3 * 86400)

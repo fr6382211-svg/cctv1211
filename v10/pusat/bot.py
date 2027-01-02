@@ -196,11 +196,15 @@ def live_button() -> dict | None:
     return {"text": "📺 Buka live", "web_app": {"url": url + "/"}} if url.startswith("https://") else None
 
 
+QUIET = 5 * 86400
+
+
 class Bot:
     def __init__(self):
         self.offset = 0
         self.stale = False      # laptop lama tidak tersambung: tombol yang ditekan waktu itu tidak dijalankan belakangan
         self._noted = 0.0
+        self.got = time.time()      # kapan terakhir ada perintah masuk
         self.told: dict = {}
         self.ctx, self.lock = threading.local(), threading.Lock()
         self.wait: dict[str, tuple] = {}   # chat -> (waktu, yang ditunggu, isinya): jawaban ketikan berikutnya
@@ -850,19 +854,26 @@ class Bot:
         elif note:
             self.say(chat, note, group_keys(g) if g else home_keys())
 
-    def remember(self, offset: int):
+    def next_offset(self) -> int:
+        """Sesudah sekitar seminggu tanpa pesan, Telegram boleh memulai urutan baru yang lebih kecil. Urutan lama akan membuat bot tuli selamanya."""
+        return 0 if time.time() - self.got > QUIET else self.offset
+
+    def remember(self, offset: int, got: bool = False):
         """Urutan perintah disimpan, supaya perintah seperti mulai ulang tidak dijalankan lagi sesudah server menyala."""
         self.offset, self._noted = offset, time.time()
+        self.got = time.time() if got else self.got
         try:
-            db.set_meta("bot_urutan", f"{cfg.telegram_token.split(':')[0]}:{offset}:{time.time()}")
+            db.set_meta("bot_urutan", f"{cfg.telegram_token.split(':')[0]}:{offset}:{time.time()}:{self.got}")
         except sqlite3.Error as e:
             log.warning("Urutan perintah bot belum tersimpan: %s", e)
 
     def recall(self):
         who, _, rest = (db.meta("bot_urutan") or "").partition(":")
-        offset, _, at = rest.partition(":")
+        offset, at, got = (rest.split(":") + ["", "", ""])[:3]
         mine = who == cfg.telegram_token.split(":")[0] and offset.isdigit()
+        self.got = float(got or time.time()) if mine else time.time()
         self.offset = int(offset) if mine else 0
+        self.offset = self.next_offset()
         self.stale = bool(mine) and time.time() - float(at or 0) > 300
 
     def loop(self, stop: threading.Event):
@@ -891,13 +902,13 @@ class Bot:
                         tg("setChatMenuButton", menu_button={"type": "web_app", "text": "Live", "web_app": b["web_app"]})
                     except Exception as e:
                         log.info("Tombol Live Telegram belum terpasang: %s", mask(e)[:120])
-                body = {"offset": self.offset, "timeout": 30, "limit": 20, "allowed_updates": ["message", "callback_query"]}
+                body = {"offset": self.next_offset(), "timeout": 30, "limit": 20, "allowed_updates": ["message", "callback_query"]}
                 r = json.loads(alerts.http(f"https://api.telegram.org/bot{cfg.telegram_token}/getUpdates", body, timeout=45))
                 old = self.stale or 0 < state["ok"] < time.time() - 300
                 state.update(ok=time.time(), error="")
                 self.stale, late = False, None
                 if r["result"] or time.time() - self._noted > 60:
-                    self.remember(r["result"][-1]["update_id"] + 1 if r["result"] else self.offset)
+                    self.remember(r["result"][-1]["update_id"] + 1 if r["result"] else self.offset, bool(r["result"]))
                 for u in r["result"]:
                     if old and u.get("callback_query"):
                         late = ((u["callback_query"].get("message") or {}).get("chat") or {}).get("id")

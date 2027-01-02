@@ -11,7 +11,7 @@ import threading
 import time
 
 from . import VERSION, core
-from .core import DATA, NO_WINDOW, WINDOWS, atomic_write, cfg, log
+from .core import DATA, NO_WINDOW, WINDOWS, cfg, log
 from .pulih import Pulse
 from .store import db, import_old
 
@@ -158,7 +158,8 @@ def note_pids(ev: threading.Event):
     from .record import recorder
     while True:
         pids = [p.pid for p in (hub.proc, reader.proc, recorder.proc, tunnel.proc) if p and p.poll() is None]
-        atomic_write(DATA / "pids.json", json.dumps(pids).encode())
+        core.try_write(DATA / "pids.json", json.dumps(pids).encode())
+        cfg.retry()
         if ev.wait(15):
             return
 
@@ -356,7 +357,10 @@ def main():
             if p and p.poll() is None:
                 p.kill()
         hub.stop()
-        db.set_meta("running", "")
+        try:
+            db.set_meta("running", "")
+        except Exception as e:      # catatan rusak atau disk penuh: kode keluarnya tetap harus sampai ke pengawas
+            log.error("Tanda berhenti belum tercatat: %s", e)
         log.info("Server berhenti")
         logging_flush()
         os._exit(exit_code)  # thread yang menunggu jaringan tidak boleh menahan proses
