@@ -163,7 +163,7 @@ class Recorder:
                 db.set_meta("ingat_disk", str(time.time()))
                 from . import diagnosa
                 wait = "\n\nRekaman yang menunggu dihapus sendiri begitu sudah ada di Google Drive." if vault.on() else ""
-                alerts.send(f"⚠️ Disk laptop hampir penuh.\n{diagnosa.usage_text()}{diagnosa.big_text()}{wait}", level="waspada", buttons=[[("☁️ Google Drive", "drive"), ("💾 Isi disk", "disk")]])
+                alerts.send(f"⚠️ Disk laptop hampir penuh.\n{diagnosa.usage_text()}{wait}", level="waspada", buttons=[[("☁️ Google Drive", "drive"), ("💾 Isi disk", "disk")]])
         for e in db.q("SELECT id,photo,clip FROM events WHERE start<? AND starred=0 AND id NOT LIKE 'lama-%' AND id NOT IN (SELECT id FROM incidents WHERE evidence!='{}')", time.time() - cfg.keep_event_days * 86400):
             remove_event(e)
         for p in TMP.iterdir():

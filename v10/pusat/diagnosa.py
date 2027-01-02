@@ -63,12 +63,12 @@ def logs() -> str:
         release = (DATA / "release.json").read_text(encoding="utf-8")
     except OSError:
         release = "-"
-    parts = (("Versi", [f"{VERSION}, {time.strftime('%d/%m/%Y %H:%M:%S')}", release]), ("Disk dan memori", [*usage_text().splitlines(), memory()]), ("Pengawas", guard[-80:]), ("Server di sekitar kegagalan terakhir", near[-260:]),
+    parts = (("Versi", [f"{VERSION}, {time.strftime('%d/%m/%Y %H:%M:%S')}", release]), ("Disk dan memori", [*usage_text().splitlines(), memory()]), ("Isi laptop", big_text(last_scan()).splitlines()), ("Pengawas", guard[-80:]), ("Server di sekitar kegagalan terakhir", near[-260:]),
              ("Akhir tiap kali server berhenti", ends), ("Server terbaru", server[-60:]))
     return clean("\n".join("\n".join([f"===== {t} =====", *(x[:600] for x in rows), ""]) for t, rows in parts))
 
 
-def size(p: pathlib.Path, until: float) -> int:
+def size(p: pathlib.Path, until: float, skip: tuple = ()) -> int:
     """Ukuran isi folder. Pintasan folder Windows tidak diikuti, dan file OneDrive yang hanya ada di internet tidak dihitung."""
     total, todo = 0, [str(p)]
     while todo and time.time() < until:
@@ -80,7 +80,8 @@ def size(p: pathlib.Path, until: float) -> int:
                         if e.is_symlink() or getattr(st, "st_file_attributes", 0) & 0x400:
                             continue
                         if e.is_dir(follow_symlinks=False):
-                            todo.append(e.path)
+                            if e.path not in skip:
+                                todo.append(e.path)
                         else:
                             total += st.st_size
                     except OSError:
@@ -90,41 +91,96 @@ def size(p: pathlib.Path, until: float) -> int:
     return total
 
 
-def big(root: pathlib.Path | None = None, seconds: float = 90) -> list[tuple[str, int]]:
-    """Folder dan file terbesar di disk ini. Hanya ukurannya yang dibaca, tidak ada yang dibuka atau dihapus."""
+SCAN = DATA / "isi-laptop.json"
+SCAN_MAX = 20 * 60            # laptop lama dengan ratusan ribu file butuh beberapa menit
+_scanning = threading.Lock()
+
+
+def big(root: pathlib.Path | None = None, seconds: float = SCAN_MAX) -> dict:
+    """Folder dan file terbesar di disk ini, selain data CCTV. Hanya ukurannya yang dibaca, tidak ada yang dibuka atau dihapus."""
     root = root or pathlib.Path(DATA.anchor)
-    end, got = time.time() + seconds, []
+    end, rows, tops = time.time() + seconds, [], {}
     def inside(p: pathlib.Path) -> list[pathlib.Path]:
         try:
             return [x for x in p.iterdir() if not x.is_symlink()]
         except OSError:
             return []
-    spots = []
-    for p in inside(root):
-        if p.name.lower() == "users":
+    spots: list[tuple[str, str, pathlib.Path]] = []      # (kelompok, nama, alamat)
+    order = {"users": 0, "windows": 1, "programdata": 2}
+    for p in sorted(inside(root), key=lambda p: (order.get(p.name.lower(), 3), p.name)):
+        low = p.name.lower()
+        if low == "users":
             for home in inside(p):
                 for x in inside(home):
-                    spots += inside(x / "Local") + [x / "Roaming", x / "LocalLow"] if x.name.lower() == "appdata" else [x]
+                    deep = [(f"AppData/{y.name}/{z.name}", z) for y in inside(x) for z in inside(y)] if x.name.lower() == "appdata" else [(f"{x.name}/{z.name}", z) for z in inside(x)] if x in HOME.parents else [(x.name, x)]
+                    spots += [(p.name, n, z) for n, z in deep]
+        elif low in ("windows", "programdata") or low.startswith("program files"):
+            spots += [(p.name, f"{p.name}/{x.name}", x) for x in inside(p)]
         else:
-            spots.append(p)
-    for p in spots:
+            spots.append((p.name, p.name, p))
+    done = True
+    mine = (str(HOME), str(OLD_DATA))      # data CCTV sudah dirinci di usage()
+    for top, name, p in spots:
+        if str(p) in mine:
+            continue
+        if time.time() > end:
+            done = False
+            break
         try:
             st = p.lstat()
             if getattr(st, "st_file_attributes", 0) & 0x400:
                 continue
-            n = size(p, end) if p.is_dir() else st.st_size
+            n = size(p, end, mine) if p.is_dir() else st.st_size
         except OSError:
             continue
+        tops[top] = tops.get(top, 0) + n
         if n > 300e6:
-            name = p.relative_to(root)
-            got.append((str(pathlib.Path(*name.parts[2:]) if name.parts[0].lower() == "users" else name), n))
-    return sorted(got, key=lambda x: -x[1])
+            rows.append([name, n])
+    return {"at": time.time(), "done": done and time.time() <= end, "tops": sorted(tops.items(), key=lambda x: -x[1]), "rows": sorted(rows, key=lambda x: -x[1])}
 
 
-def big_text(seconds: float = 90) -> str:
-    """Delapan yang terbesar, atau kosong bila tidak ada yang berarti."""
-    rows = big(seconds=seconds)[:8]
-    return "\n\n📂 Yang terbesar di laptop (perkiraan)\n" + "\n".join(f"• {n}: " + f"{b / 1e9:.1f} GB".replace(".", ",") for n, b in rows) if rows else ""
+def big_text(d: dict | None) -> str:
+    """Kelompok besar dulu, lalu rinciannya. Kosong bila belum pernah dihitung."""
+    if not d:
+        return ""
+    gb = lambda n: f"{n / 1e9:.1f} GB".replace(".", ",")
+    used = shutil.disk_usage(DATA)
+    tops = [(n, b) for n, b in d["tops"] if b > 300e6]
+    alone = {n for n, _ in tops}
+    rest = used.total - used.free - sum(b for _, b in d["tops"])
+    lines = [f"📂 Isi laptop selain CCTV, dihitung {time.strftime('%d/%m %H:%M', time.localtime(d['at']))}", *(f"• {n}: {gb(b)}" for n, b in tops)]
+    lines += [f"• Data CCTV dan yang tidak bisa dibaca: {gb(rest)}"] if rest > 300e6 else []
+    lines += ["", "Rincian terbesar", *(f"• {n}: {gb(b)}" for n, b in [x for x in d["rows"] if x[0] not in alone][:15])]
+    return "\n".join(lines + ([] if d["done"] else ["", "(Waktunya habis, jadi belum semua terhitung)"]))
+
+
+def last_scan(days: float = 7) -> dict | None:
+    d = _read(SCAN)
+    return d if d.get("rows") is not None and time.time() - d.get("at", 0) < days * 86400 else None
+
+
+def scan(tell=None) -> bool:
+    """Hitung di belakang layar, lalu kirim hasilnya lewat tell. False bila hitungan lain masih berjalan."""
+    if not _scanning.acquire(blocking=False):
+        return False
+
+    def go():
+        try:
+            d = big()
+            _write(SCAN, d)
+            for wait in (5, 60, 0) if tell else ():
+                try:
+                    tell(big_text(d))
+                    break
+                except Exception as e:      # internet putus sebentar
+                    log.warning("Isi laptop belum terkirim: %s", mask(e)[:120])
+                    time.sleep(wait)
+        except Exception:
+            log.exception("Isi laptop belum bisa dihitung")
+        finally:
+            _scanning.release()
+    threading.Thread(target=go, daemon=True, name="isi-laptop").start()
+    return True
 
 
 def memory() -> str:

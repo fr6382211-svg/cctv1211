@@ -542,8 +542,31 @@ def uji_folder_terbesar():
             with (r / p).open("wb") as f:
                 f.truncate(mb * 1_000_000)
         (r / "Putar").symlink_to(r)
-        got = [(n.replace("\\", "/"), b // 1_000_000) for n, b in diagnosa.big(r)]
-    assert got == [("Videos", 900), ("AppData/Local/Permainan", 700), ("hiberfil.sys", 500)], got
+        (r / "Windows/Installer").mkdir(parents=True)
+        with (r / "Windows/Installer/x.msi").open("wb") as f:
+            f.truncate(800_000_000)
+        d = diagnosa.big(r)
+        assert d["done"] and [(n, b // 1_000_000) for n, b in d["rows"]] == [("Videos", 900), ("Windows/Installer", 800), ("AppData/Local/Permainan", 700), ("hiberfil.sys", 500)], d
+        assert [n for n, _ in d["tops"]][:3] == ["Users", "Windows", "hiberfil.sys"]
+        s = diagnosa.big_text(d)
+        assert "Users: 1,6 GB" in s and "Windows/Installer: 0,8 GB" in s and s.count("hiberfil") == 1, s
+        with Ganti((diagnosa, "HOME", r / "Users/win10/Videos/cctv (2)/cctv")):
+            diagnosa.HOME.mkdir(parents=True)
+            with (diagnosa.HOME / "data.bin").open("wb") as f:
+                f.truncate(5_000_000_000)
+            assert diagnosa.big(r)["rows"][0] == ["Videos/a.mp4", 900_000_000], "data CCTV tidak dihitung dua kali"
+        habis = diagnosa.big(r, 0)
+        assert not habis["done"] and "belum semua" in diagnosa.big_text(habis)
+        got, selesai = [], threading.Event()
+        with Ganti((diagnosa, "big", lambda: (selesai.wait(5), d)[1])):
+            assert diagnosa.scan(got.append) and not diagnosa.scan(got.append)
+            selesai.set()
+            for _ in range(50):
+                if not diagnosa._scanning.locked():
+                    break
+                time.sleep(.05)
+        assert got == [s] and diagnosa.last_scan()["rows"][0][0] == "Videos", got
+        diagnosa.SCAN.unlink()
 
 
 def uji_sehat_saat_catatan_sibuk():
