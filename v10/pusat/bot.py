@@ -559,8 +559,8 @@ class Bot:
             fixes = [f"🛠 {time.strftime('%d/%m %H:%M', time.localtime(x['at']))} {x['part']} dipulihkan sendiri, {x['minutes']} menit" for x in pulih.report()["last"]]
             self.say(chat, "\n".join([periksa.text(r), *fixes]), [[("🩺 Periksa lagi", "check"), ("📊 Status", "status")], [("💾 Isi disk", "disk"), ("🧾 Catatan sistem", "log")], BACK])
         elif cmd == "disk":
-            self.say(chat, diagnosa.usage_text() + "\n\n" + drive_text() + "\n\nFolder terbesar di laptop sedang dihitung, sampai satu setengah menit.")
-            self.say(chat, (diagnosa.big_text() or "Tidak ada folder besar yang bisa dibaca.").strip(), [[("☁️ Kirim sekarang", "sync"), ("🧹 Rapikan disk", "clean")], BACK])
+            self.say(chat, diagnosa.usage_text() + "\n\n" + drive_text() + "\n\nIsi laptop selain CCTV sedang dihitung sampai selesai. Hasilnya dikirim ke sini, bisa sampai 20 menit.")
+            diagnosa.scan(lambda text: self.say(chat, text, [[("☁️ Kirim sekarang", "sync"), ("🧹 Rapikan disk", "clean")], BACK]))      # False: hitungan sebelumnya masih jalan dan hasilnya tetap dikirim
         elif cmd == "log":
             tg("sendDocument", file=("document", f"catatan-cctv-{time.strftime('%Y%m%d-%H%M')}.txt", diagnosa.logs().encode()), chat_id=chat, caption="🧾 Catatan sistem. Token dan password sudah dibuang.", reply_markup=keyboard([BACK]))
         elif cmd == "brief":
