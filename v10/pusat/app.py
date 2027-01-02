@@ -295,6 +295,19 @@ def follow_supervisor():
         shutdown(0)
 
 
+def port_free(port: int, patience: float = 20) -> bool:
+    """Server yang baru dihentikan butuh beberapa detik untuk melepas portnya. Jangan langsung menyerah."""
+    end = time.time() + patience
+    while True:
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            if probe.connect_ex(("127.0.0.1", port)):
+                return True
+        if time.time() > end:
+            return False
+        time.sleep(.5)
+
+
 def main():
     from . import server
     if "--periksa" in sys.argv:  # dipakai sebelum memasang versi baru
@@ -306,12 +319,11 @@ def main():
             print(json.dumps(periksa.links()))
         return
     core.setup_logging("server")
-    with socket.socket() as probe:
-        probe.settimeout(2)
-        if probe.connect_ex(("127.0.0.1", cfg.web_port)) == 0:
-            # Dihentikan sebelum bot dan kamera menyala: dua server sekaligus saling merebut perintah Telegram.
-            log.error("Port %s masih dipakai server lain", cfg.web_port)
-            sys.exit(1)
+    if not port_free(cfg.web_port):
+        # Dihentikan sebelum bot dan kamera menyala: dua server sekaligus saling merebut perintah Telegram.
+        log.error("Port %s masih dipakai server lain", cfg.web_port)
+        sys.exit(1)
+    db.on_broken = lambda: shutdown(10)
     if sys.stderr:
         import faulthandler
         faulthandler.enable()      # program yang mati mendadak meninggalkan jejak di server-keluaran.log

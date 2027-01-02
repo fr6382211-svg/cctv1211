@@ -8,7 +8,7 @@ import threading
 import time
 import uuid
 
-from .core import DATA, OLD_DATA, log
+from .core import DATA, OLD_DATA, log, move
 from .alasan import explain
 from .profile import describe
 
@@ -65,11 +65,29 @@ CREATE TABLE IF NOT EXISTS counts(day TEXT, what TEXT, n INTEGER NOT NULL, PRIMA
 CREATE TABLE IF NOT EXISTS heat(day TEXT, hour INTEGER, kind TEXT, cell INTEGER, n INTEGER NOT NULL, PRIMARY KEY(day, hour, kind, cell)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 """
+# Yang diselamatkan dari catatan rusak, dari yang paling penting. Antrean kirim (outbox) tidak ikut, supaya pesan lama tidak terkirim dua kali.
+SALVAGE = ("users", "sessions", "meta", "faces", "presets", "plates", "incidents", "duty", "events", "recordings", "vault", "uploads", "ratings", "health", "counts", "audit", "activity", "visits", "heat")
+
+
+def _quick(con: sqlite3.Connection, full: bool = False) -> bool:
+    return con.execute(f"PRAGMA {'integrity' if full else 'quick'}_check(1)").fetchone()[0] == "ok"
+
+
+def _keep(folder: pathlib.Path, pattern: str, n: int = 2):
+    """Sisakan n salinan terakhir, karena satu salinan bisa ratusan MB."""
+    for p in sorted(folder.glob(pattern), key=lambda p: p.name)[:-n]:
+        for suf in ("", "-wal", "-shm"):
+            try:
+                pathlib.Path(f"{p}{suf}").unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 class Store:
     def __init__(self, path: pathlib.Path | None = None):
         self.path = path or DATA / "satpam.db"
+        self.flag = pathlib.Path(f"{self.path}.periksa")      # ditulis bila catatan rusak saat berjalan
+        self.on_broken = None      # dipasang app.py: nyalakan ulang server supaya catatannya diperbaiki
         self._lock = threading.RLock()
         self._con = self._open()
         self._restore(self._con)
@@ -79,6 +97,18 @@ class Store:
         new = pathlib.Path(f"{self.path}.pulih")
         if not new.is_file():
             return
+        try:
+            src = sqlite3.connect(new)
+            try:
+                good = _quick(src) and src.execute("SELECT count(*) FROM sqlite_master WHERE name='events'").fetchone()[0]
+            finally:
+                src.close()
+        except sqlite3.DatabaseError:
+            good = False
+        if not good:
+            log.error("Salinan catatan dari Google Drive rusak, tidak dipasang")
+            move(new, pathlib.Path(f"{new}-rusak"))
+            return
         keep = self.path.with_name(f"satpam.sebelum-pulih-{int(time.time())}.db")
         for src, dst in ((con, sqlite3.connect(keep)), (sqlite3.connect(new), con)):
             src.backup(dst)
@@ -87,6 +117,7 @@ class Store:
         con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA)
         log.info("Catatan dari Google Drive dipasang, yang lama disimpan sebagai %s", keep.name)
+        _keep(self.path.parent, "satpam.sebelum-pulih-*.db")
 
     def copy_to(self, dest: pathlib.Path):
         out = sqlite3.connect(dest)
@@ -98,12 +129,21 @@ class Store:
 
     def _connect(self) -> sqlite3.Connection:
         con = sqlite3.connect(self.path, timeout=15, check_same_thread=False, isolation_level=None)
+        try:
+            return self._prepare(con)
+        except BaseException:
+            con.close()      # di Windows file yang masih dibuka tidak bisa disingkirkan
+            raise
+
+    def _prepare(self, con: sqlite3.Connection) -> sqlite3.Connection:
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA journal_mode=WAL")
         con.execute("PRAGMA synchronous=NORMAL")
-        if con.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
-            con.close()
+        asked = self.flag.is_file() and self.flag.stat().st_size == 0
+        if not _quick(con, full=asked):
             raise sqlite3.DatabaseError("quick_check gagal")
+        if asked:
+            self.flag.write_text("sudah diperiksa")      # pemeriksaan penuh lambat, jadi cukup sekali
         con.executescript(SCHEMA)
         have = [r[1] for r in con.execute("PRAGMA table_info(events)")]
         for col, kind in (("profile", "TEXT NOT NULL DEFAULT ''"), ("sure", "REAL NOT NULL DEFAULT 0"), ("twice", "INTEGER NOT NULL DEFAULT 0")):
@@ -122,9 +162,11 @@ class Store:
             for suf in ("", "-wal", "-shm"):
                 p = pathlib.Path(f"{self.path}{suf}")
                 if p.exists():
-                    p.rename(f"{bad}{suf}")
+                    move(p, pathlib.Path(f"{bad}{suf}"))
             con = self._connect()
             self._salvage(con, bad)
+            self.flag.unlink(missing_ok=True)
+            _keep(self.path.parent, "satpam.rusak-*.db")
             return con
 
     @staticmethod
@@ -133,19 +175,47 @@ class Store:
             old = sqlite3.connect(bad, timeout=5)
         except sqlite3.Error:
             return
-        for t in ("users", "faces", "presets", "plates", "events", "recordings", "vault", "uploads", "audit", "meta", "incidents", "duty", "health", "counts", "ratings", "heat"):
-            try:
-                cur = old.execute(f"SELECT * FROM {t}")
-                names = [c[0] for c in cur.description]
-                for row in cur:
-                    con.execute(f"INSERT OR IGNORE INTO {t}({','.join(names)}) VALUES({','.join('?' * len(row))})", row)
-            except sqlite3.DatabaseError:
-                continue
+        for t in SALVAGE:
+            have = {r[1] for r in con.execute(f"PRAGMA table_info({t})")}
+            con.execute("BEGIN")
+            for order in ("", " ORDER BY rowid DESC"):      # bagian yang rusak menghentikan pembacaan, jadi sisanya dibaca dari ujung lain
+                try:
+                    cur = old.execute(f"SELECT * FROM {t}{order}")
+                    names = [c[0] for c in cur.description]
+                    use = [i for i, n in enumerate(names) if n in have]
+                    sql = f"INSERT OR IGNORE INTO {t}({','.join(names[i] for i in use)}) VALUES({','.join('?' * len(use))})"
+                    for row in cur:
+                        try:
+                            con.execute(sql, [row[i] for i in use])
+                        except sqlite3.IntegrityError:
+                            continue
+                    break
+                except sqlite3.DatabaseError:
+                    continue
+            con.execute("COMMIT")
         old.close()
+
+    def _guard(self, e: sqlite3.Error):
+        """Catatan rusak saat berjalan hanya bisa diperbaiki saat menyala. Paling sering sekali dalam enam jam, supaya tidak menyala ulang terus."""
+        if not (type(e) is sqlite3.DatabaseError and ("malformed" in str(e) or "not a database" in str(e))):
+            return
+        try:
+            if self.flag.is_file() and time.time() - self.flag.stat().st_mtime < 6 * 3600:
+                return
+            self.flag.write_bytes(b"")
+        except OSError:
+            return
+        log.error("Catatan rusak saat berjalan (%s), server dinyalakan ulang untuk memperbaikinya", e)
+        if self.on_broken:
+            self.on_broken()
 
     def q(self, sql: str, *args) -> list[dict]:
         with self._lock:
-            return [dict(r) for r in self._con.execute(sql, args).fetchall()]
+            try:
+                return [dict(r) for r in self._con.execute(sql, args).fetchall()]
+            except sqlite3.DatabaseError as e:
+                self._guard(e)
+                raise
 
     def one(self, sql: str, *args) -> dict | None:
         rows = self.q(sql, *args)
@@ -153,7 +223,11 @@ class Store:
 
     def x(self, sql: str, *args) -> int:
         with self._lock:
-            cur = self._con.execute(sql, args)
+            try:
+                cur = self._con.execute(sql, args)
+            except sqlite3.DatabaseError as e:
+                self._guard(e)
+                raise
             return cur.lastrowid if sql.lstrip()[:6].upper() == "INSERT" else cur.rowcount
 
     def meta(self, k: str, default: str = "") -> str:
@@ -164,7 +238,11 @@ class Store:
         self.x("INSERT INTO meta VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", k, v)
 
     def audit(self, who: str, action: str, detail: str = "", ip: str = ""):
-        self.x("INSERT INTO audit(at,who,action,detail,ip) VALUES(?,?,?,?,?)", time.time(), who, action, detail[:300], ip)
+        """Jejak tindakan. Disk penuh tidak boleh menggagalkan tindakannya sendiri, misalnya mematikan sirine."""
+        try:
+            self.x("INSERT INTO audit(at,who,action,detail,ip) VALUES(?,?,?,?,?)", time.time(), who, action, detail[:300], ip)
+        except sqlite3.Error as e:
+            log.error("Jejak tindakan belum tercatat: %s", e)
 
     def tally(self, what: str, n: int = 1):
         self.x("INSERT INTO counts VALUES(?,?,?) ON CONFLICT(day,what) DO UPDATE SET n=n+excluded.n", time.strftime("%Y-%m-%d"), what, n)

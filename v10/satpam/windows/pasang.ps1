@@ -2,7 +2,7 @@
 # Dibuka lewat tombol di layar laptop atau PASANG_CCTV.bat. Aman dijalankan berulang kali.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
-if ($PSScriptRoot -match '\\releases\\[0-9a-f]{40}\\') { $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..\..\..\..')).Path }
+if ($PSScriptRoot -match '\\releases\\[0-9a-f]{16,64}\\') { $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..\..\..\..')).Path }
 
 $me = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {

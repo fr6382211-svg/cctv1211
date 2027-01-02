@@ -14,9 +14,9 @@ import time
 import zipfile
 
 from . import VERSION, alerts
-from .core import DATA, NO_WINDOW, OLD_DATA, cfg, log, mask
+from .core import DATA, NO_WINDOW, OLD_DATA, cfg, log, mask, move
 from .store import db
-from .supervisor import UPDATE, load_state, release_dir, release_root, save_state, valid_sha
+from .supervisor import UPDATE, load_state, note_state, release_dir, release_root, save_state, valid_sha
 
 state = {"checked": 0.0, "error": "", "available": "", "message": "", "busy": False, "fails": 0}
 _lock = threading.Lock()
@@ -47,6 +47,28 @@ def check() -> str:
         have = sha
     state["available"] = sha if sha != have else ""
     return state["available"]
+
+
+def due(sha: str, now: float) -> bool:
+    """Versi yang baru saja gagal diunduh atau diuji tidak diulang tiap lima menit, supaya internet dan laptop tidak habis untuk itu."""
+    t = load_state().get("tunda") or {}
+    return t.get("sha") != sha or not now < t.get("next", 0) <= now + 7 * 3600
+
+
+def failed(sha: str, now: float):
+    t = load_state().get("tunda") or {}
+    n = t.get("n", 0) + 1 if t.get("sha") == sha else 1
+    note_state(tunda={"sha": sha, "n": n, "next": now + min(6 * 3600, 300 * 2 ** n)})
+
+
+def sweep_leftovers():
+    """Sisa unduhan bila listrik mati di tengah jalan."""
+    for p in DATA.glob("unduh-*"):
+        try:
+            if time.time() - p.stat().st_mtime > 3600:
+                shutil.rmtree(p, ignore_errors=True)
+        except OSError:
+            continue
 
 
 def _unpack(raw: bytes, dest: pathlib.Path):
@@ -103,6 +125,7 @@ def _check_links(root: pathlib.Path):
 
 def install(sha: str) -> str:
     """Unduh, uji, lalu jadikan versi berikutnya. Server tidak dihentikan bila ada yang gagal."""
+    sweep_leftovers()
     dest = release_dir(sha)
     tmp = pathlib.Path(tempfile.mkdtemp(dir=DATA, prefix="unduh-"))
     try:
@@ -117,7 +140,7 @@ def install(sha: str) -> str:
         _check_links(tmp)
         shutil.rmtree(dest, ignore_errors=True)
         dest.parent.mkdir(exist_ok=True)
-        tmp.replace(dest)
+        move(tmp, dest)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if not release_root(sha):
@@ -140,7 +163,11 @@ def apply(force: bool = False) -> str:
             if not force:
                 return "Versi terbaru pernah gagal menyala, jadi dilewati"
             save_state(bad=[b for b in load_state()["bad"] if b != sha])
-        install(sha)
+        try:
+            install(sha)
+        except Exception:
+            failed(sha, time.time())
+            raise
         db.audit("sistem", "pembaruan", sha[:7])
         from .app import shutdown
         threading.Timer(2, shutdown, (UPDATE,)).start()
@@ -184,7 +211,7 @@ def loop(stop: threading.Event):
             continue
         try:
             sha = check()
-            if not sha or sha in load_state().get("bad", []):
+            if not sha or sha in load_state().get("bad", []) or not due(sha, time.time()):
                 continue
             if cfg.update_mode == "otomatis":
                 apply()
