@@ -398,10 +398,34 @@ def uji_file_kosong_tidak_menahan_kiriman():
                 raise AssertionError("internet putus harus menghentikan kiriman")
             except drive.DriveError as e:
                 assert e.why == "internet" and not vault._rest
+    assert vault.state["empty"]["lama/foto"][0] == 1
     for n in nama:
         (d / n).unlink(missing_ok=True)
     db.x("DELETE FROM vault WHERE path LIKE 'lama/foto/uji-%'")
     vault.state.update(skipped=0, streak=0)
+
+
+def uji_isi_disk_dan_video_lama():
+    from v10.pusat import bot, diagnosa
+    import shutil
+    d = core.OLD_DATA / "sweep180"
+    d.mkdir(parents=True, exist_ok=True)
+    with (d / "putar_20261201.mp4").open("wb") as f:
+        f.truncate(60_000_000)
+    with (d / "aneh.txt").open("wb") as f:
+        f.write(b"x")
+    try:
+        assert "Video putaran sistem lama: 0,1 GB" in diagnosa.usage_text()
+        got = [(k, j) for _, k, j in vault.local_files() if "sweep180" in k]
+        assert got == [("lama/sweep180/putar_20261201.mp4", "putaran")] and vault.local(got[0][0]) and not vault.local("lama/models/x.onnx"), got
+        vault.state["empty"] = {"lama/foto": [7, 0, 86400 * 30]}
+        vault.state["skipped"] = 9
+        with Ganti((vault, "on", lambda: True)):
+            s = bot.drive_text()
+        assert "7 file di data/foto" in s and "dicoba lagi: 2 file" in s, s
+    finally:
+        vault.state.update(empty={}, skipped=0)
+        shutil.rmtree(d)
 
 
 def uji_model_kedua_menunggu_memori():
