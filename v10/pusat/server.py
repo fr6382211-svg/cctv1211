@@ -780,9 +780,20 @@ def build_console() -> FastAPI:
             return JSONResponse({"detail": "Muat ulang halaman ini"}, 403)
         return await nxt(r)
 
+    busy = {"since": 0.0}
+
     @c.get("/healthz")
     def health():
-        db.one("SELECT 1")
+        if db._lock.acquire(timeout=4):      # catatan yang sedang sibuk sebentar (misalnya disalin) bukan berarti server macet
+            try:
+                db.one("SELECT 1")
+                busy["since"] = 0.0
+            finally:
+                db._lock.release()
+        else:
+            busy["since"] = busy["since"] or time.time()
+            if time.time() - busy["since"] > 120:
+                raise HTTPException(503, "Catatan terkunci")
         return {"ok": True, "version": VERSION, "uptime": int(time.time() - application.BOOT)}
 
     @c.get("/suara/{name}")

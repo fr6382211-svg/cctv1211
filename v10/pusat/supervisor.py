@@ -214,7 +214,7 @@ class Supervisor:
             return False
 
     def loop(self):
-        never, pause = 0, 2.0
+        never, crashed, pause = 0, 0, 2.0
         while not self.stop.is_set():
             sha, root = choose()
             began = time.time()
@@ -223,14 +223,15 @@ class Supervisor:
             if why == "stop":
                 return
             if why in ("restart", "update"):
-                never, pause = 0, 2.0
+                never, crashed, pause = 0, 0, 2.0
                 continue
             never = never + 1 if why == "never" else 0
-            if sha and load_state().get("good") != sha and (never >= 2 or why == "crash"):
+            crashed = crashed + 1 if why == "crash" else crashed
+            if sha and load_state().get("good") != sha and (never >= 2 or crashed >= 2):      # satu kali jatuh bisa kebetulan, dua kali tidak
                 st = load_state()
                 save_state(current=st.get("good", ""), bad=[*st.get("bad", []), sha][-20:], failed=sha)
                 log.error("Versi %s gagal, kembali ke versi sebelumnya", sha[:7])
-                never, pause = 0, 2.0
+                never, crashed, pause = 0, 0, 2.0
                 continue
             if never >= 3:
                 if sha != SEBELUMNYA and self.step_back():
