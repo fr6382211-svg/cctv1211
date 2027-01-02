@@ -11,7 +11,7 @@ import socket
 import threading
 import time
 
-from . import alerts, ketelitian
+from . import alerts, hidup, ketelitian
 from .core import WINDOWS, cfg, log
 from .record import media_path
 from .store import db
@@ -339,32 +339,42 @@ class Watch:
     """Menghitung waktu hidup dan melaporkan listrik serta internet yang putus."""
 
     def __init__(self):
-        self.last = time.time()
+        self.last, self.mono = time.time(), time.monotonic()
         self.net_lost = self.ac_lost = 0.0
         self.net_bad = 0
-        self.low = False
+        self.low = self.cam_ok = self.cam_used = False
 
     def tick(self, now: float, cam: bool, camw: bool, rec: bool, recw: bool, net: bool, ac: bool | None, bat: int | None):
+        before, mono = self.last, time.monotonic()
         dt, self.last = now - self.last, now
+        if min(dt, mono - self.mono) > hidup.TIDUR:      # kedua jam melompat: bukan sekadar jam laptop yang dibetulkan
+            hidup.slept(before, now)
+        self.mono = mono
         if not 0 < dt < 120:   # laptop baru bangun dari tidur: waktu tidurnya tidak dihitung hidup
             dt = 0
         day = time.strftime("%Y-%m-%d", time.localtime(now))
         db.x("INSERT OR IGNORE INTO health(day,since) VALUES(?,?)", day, now)
         db.x("UPDATE health SET up=up+?,cam=cam+?,camw=camw+?,rec=rec+?,recw=recw+?,net=net+?,netw=netw+? WHERE day=?", dt, dt * (cam and camw), dt * camw, dt * (rec and recw), dt * recw, dt * net, dt, day)
         state.update(power=ac, battery=bat, net=net)
-        self._net(net, now)
+        self._net(net, now, cam, camw)
         self._power(ac, bat, now)
+        hidup.breathe(now, net, ac, bat, self.ac_lost)
 
-    def _net(self, ok: bool, now: float):
+    def _net(self, ok: bool, now: float, cam: bool = False, camw: bool = False):
         if not ok:
             self.net_bad += 1
             if self.net_bad == 3:
                 self.net_lost = now
+                self.cam_ok = self.cam_used = False
                 db.add_event("sistem", "Internet terputus", "waspada", start=now)
+            elif self.net_bad > 5:      # beberapa putaran kemudian kamera yang ikut mati sudah ketahuan
+                self.cam_used |= camw
+                self.cam_ok |= cam and camw
         else:
             if self.net_lost:
                 db.add_event("sistem", "Internet tersambung lagi", start=now)
-                alerts.send(f"🌐 Internet rumah tersambung lagi setelah {max(1, round((now - self.net_lost) / 60))} menit. Rekaman di laptop tetap berjalan selama itu.")
+                clue = "" if not self.cam_used else "\nKamera tetap tersambung, jadi router menyala dan gangguannya kemungkinan dari penyedia internet. Rekaman di laptop tetap berjalan." if self.cam_ok else "\nKamera ikut terputus, jadi kemungkinan router mati atau kehilangan listrik."
+                alerts.send(f"🌐 Internet rumah tersambung lagi setelah {hidup.span(now - self.net_lost)}, putus sejak sekitar {hidup.at(self.net_lost)}.{clue}")
             self.net_bad, self.net_lost = 0, 0.0
 
     def _power(self, ac: bool | None, bat: int | None, now: float):

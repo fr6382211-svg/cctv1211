@@ -3,4 +3,4 @@
 Alur: kamera -> go2rtc (satu koneksi) -> perekam, pendeteksi, dan siaran langsung.
 Semua kejadian disimpan di SQLite, lalu dikirim lewat antrean yang tahan internet putus.
 """
-VERSION = "35.1"
+VERSION = "35.2"

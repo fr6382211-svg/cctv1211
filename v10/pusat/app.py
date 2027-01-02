@@ -164,7 +164,7 @@ def note_pids(ev: threading.Event):
 
 
 def start_services():
-    from . import aktivitas, alerts, auth, backup, cuaca, deps, komando, lama, periksa, pulih, report, selfset, suara, tunnel, updater, vault
+    from . import aktivitas, alerts, auth, backup, cuaca, deps, hidup, komando, lama, periksa, pulih, report, selfset, suara, tunnel, updater, vault
     from .bot import bot
     from .camera import hub, keeper, reader
     from .detect import detector
@@ -177,8 +177,10 @@ def start_services():
     for ch in ("telegram", "discord", "wa"):
         service(f"kirim-{ch}", alerts.worker, ch, stop)
     service("aktivitas", aktivitas.loop, stop)
-    if last_stop == "ya":
-        alerts.send("🔌 CCTV menyala lagi setelah berhenti mendadak (listrik mati atau laptop dimulai ulang).")
+    try:
+        hidup.started(last_stop == "ya")
+    except Exception:      # kabar ini tidak boleh menggagalkan CCTV menyala
+        log.exception("Kabar menyala lagi gagal dibuat")
     service("penjaga", keeper.loop, stop)
     hub.start()
     service("gambar", reader.loop, stop)

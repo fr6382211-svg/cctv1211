@@ -144,6 +144,15 @@ def assistant():
     return ai.check()
 
 
+def watchers():
+    """Laptop yang mati tidak bisa memberi kabar sendiri. Yang melakukannya aplikasi di HP Android."""
+    from . import hp
+    n = hp.guards()
+    if not n:
+        return None, "belum ada HP Android yang menjaga, ketik /aplikasi untuk memasangnya"
+    return (True, f"dijaga {n} HP, kabarnya juga masuk Telegram") if hp.kit_taken() else (None, f"dijaga {n} HP, tetapi belum bisa mengirim ke Telegram. Di aplikasi buka Lainnya > Aplikasi di HP ini > Siapkan kamera tanpa laptop")
+
+
 def notes():
     return (True, "utuh") if db.one("PRAGMA quick_check(1)")["quick_check"] == "ok" else (False, "rusak, pulihkan dari Google Drive lewat /pulihkan")
 
@@ -198,7 +207,7 @@ def _laptop(siren) -> tuple[bool, str]:
         return False, str(e)[:60] or "tidak bisa dipakai"
 
 
-CHECKS = (("Kamera", camera_), ("Suara", sound), ("Deteksi", detection), ("Rekaman", recording), ("Google Drive", drive_), ("Telegram", telegram), ("Discord", discord), ("Asisten AI", assistant), ("Catatan", notes), ("Disk", disk), ("Sirine", siren_))
+CHECKS = (("Kamera", camera_), ("Suara", sound), ("Deteksi", detection), ("Rekaman", recording), ("Google Drive", drive_), ("Telegram", telegram), ("Discord", discord), ("Asisten AI", assistant), ("Kabar laptop mati", watchers), ("Catatan", notes), ("Disk", disk), ("Sirine", siren_))
 
 
 def _one(name: str, fn) -> dict:

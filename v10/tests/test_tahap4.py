@@ -152,7 +152,7 @@ def uji_periksa_diri():
             r = periksa.run()
         hasil = {x["name"]: x for x in r["rows"]}
         assert r["bad"] == 0, r
-        assert len(hasil) == 11 and "tanpa bunyi" in hasil["Sirine"]["text"] and sorted(tg) == ["getChat", "getMe"]
+        assert len(hasil) == 12 and "tanpa bunyi" in hasil["Sirine"]["text"] and sorted(tg) == ["getChat", "getMe"]
         import wave
         w = wave.open(io.BytesIO(putar[0]))
         assert set(w.readframes(w.getnframes())) == {0}, "uji sirine benar-benar hening"

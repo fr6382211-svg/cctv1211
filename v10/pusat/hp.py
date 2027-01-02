@@ -20,6 +20,15 @@ from .siren import siren
 from .store import db
 
 KEEP = 7 * 86400
+_guard: dict[str, float] = {}      # HP yang sedang menunggu kabar, untuk tahu siapa yang akan berbunyi bila laptop mati
+
+
+def guards() -> int:
+    return sum(time.time() - t < 900 for t in list(_guard.values()))
+
+
+def kit_taken() -> bool:
+    return bool(db.meta("bekal_diambil") or db.one("SELECT 1 FROM audit WHERE action='siapkan kamera tanpa laptop' LIMIT 1"))
 
 
 UI = ("index.html", "app.js", "style.css", "icon.svg", "huruf.ttf")
@@ -148,6 +157,7 @@ def mount(a: FastAPI):
             raise HTTPException(403, "Hanya bisa lewat link luar rumah yang terkunci (https)")
         if not cfg.rtsp_url:
             raise HTTPException(409, "Kamera belum diatur di laptop")
+        db.set_meta("bekal_diambil", str(time.time()))
         db.audit(s["name"], "siapkan kamera tanpa laptop", s["device"][:80])
         return {"rtsp": cfg.rtsp_url, "telegram_token": cfg.telegram_token, "telegram_chat": cfg.telegram_chat.split(",")[0].strip()}
 
@@ -162,6 +172,7 @@ def mount(a: FastAPI):
     async def feed(r: Request, since: float = 0, seen: str = "", siren_was: int = 0, wait: int = 0, s=V):
         """Ditahan sampai ada kejadian penting atau sirine berubah, supaya HP tidak perlu bertanya terus."""
         since, known = since or time.time(), set(seen[:4000].split(","))
+        _guard[hashlib.sha256(token_of(r)[0].encode()).hexdigest()] = time.time()
         tok, end = token_of(r)[0], time.time() + min(50, max(0, wait))
         while True:
             d = await run_in_threadpool(news, since, known)
