@@ -555,7 +555,7 @@ def uji_ringkasan_ai():
     from v10.pusat import ai, detect
     d, tanya, asli = detect.Detector(), [], ai.ask
     ev = {"kind": "orang", "level": "waspada", "label": "Orang", "who": "", "plate": "", "owner": "", "reasons": ["jam rawan"], "start": time.time() - 20, "seen": time.time(), "profile": {"activity": "berjalan", "top": "merah", "score": 45}}
-    ai.ask = lambda prompt, *a: tanya.append(prompt) or "Ringkas."
+    ai.ask = lambda prompt, *a, **k: tanya.append(prompt) or "Ringkas."
     try:
         cfg.update({"ai_keys": ""})
         assert d._story(ev) == ""

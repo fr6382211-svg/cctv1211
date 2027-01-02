@@ -146,7 +146,7 @@ def ask_ai(q: str) -> dict | None:
         return None
     got = ai.ask(f"Sekarang {time.strftime('%Y-%m-%d %H:%M')}. Kalimat pencarian: {q[:160]}",
                  'Ubah kalimat pencarian kejadian CCTV rumah menjadi kata kunci. Balas hanya JSON: {"waktu":"","kata":""}. waktu memakai bentuk seperti: kemarin sore, 3 hari lalu, tanggal 5 januari malam, jam 14 sampai 16; kosong bila tidak disebut. '
-                 'kata hanya dari daftar ini: orang, tidak dikenal, mobil, motor, sepeda, bus, truk, kucing, anjing, paket, suara, pintu, baju/celana diikuti warna, topi, helm, kacamata, tas, anak, remaja, dewasa, lansia, berlari, mondar-mandir, jongkok, jatuh, memanjat, penting, nama orang atau plat bila disebut.', 200)
+                 'kata hanya dari daftar ini: orang, tidak dikenal, mobil, motor, sepeda, bus, truk, kucing, anjing, paket, suara, pintu, baju/celana diikuti warna, topi, helm, kacamata, tas, anak, remaja, dewasa, lansia, berlari, mondar-mandir, jongkok, jatuh, memanjat, penting, nama orang atau plat bila disebut.', 200, budget=15, urgent=True)
     m = re.search(r"\{.*?\}", got, re.S)
     try:
         d = json.loads(m[0]) if m else {}
