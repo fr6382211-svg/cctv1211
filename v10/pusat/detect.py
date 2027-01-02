@@ -31,6 +31,7 @@ COCO = {0: ("orang", "Orang"), 1: ("kendaraan", "Sepeda"), 2: ("kendaraan", "Mob
         24: ("barang", "Ransel"), 26: ("barang", "Tas"), 28: ("barang", "Koper"),
         34: ("benda", "Tongkat"), 43: ("benda", "Pisau"), 76: ("benda", "Gunting"), 25: ("benda", "Payung"), 67: ("benda", "HP")}
 LEVELS = ("normal", "waspada", "bahaya")
+SECOND_RAM = 1.5   # GB kosong yang harus ada sebelum model kedua dimuat
 GAP = 12  # detik tanpa kemunculan sebelum kejadian ditutup
 
 
@@ -302,6 +303,7 @@ class Detector:
         self._twice = ThreadPoolExecutor(1, thread_name_prefix="periksa")
         self._deep = ThreadPoolExecutor(1, thread_name_prefix="teliti")
         self.second = None                  # model yang lebih teliti
+        self.second_why = ""                # kenapa model itu belum dimuat
         self._calm: tuple | None = None     # (waktu, gambar tanpa orang, hitungan gerak kamera, malam)
         self._zoomed = 0.0
         self._scene = (0.0, True)
@@ -393,23 +395,50 @@ class Detector:
         for want, name in ((cfg.detect_look or cfg.detect_package, "yoloe-26s-seg-pf.pt"), (cfg.detect_age, "fairface.onnx")):
             if want:
                 models.get(name)
-        if cfg.double_check and self.strong() and models.free_ram() > .9 and models.get("yolo26s.pt"):
+        threading.Thread(target=self._load_second, args=(self.model,), daemon=True, name="muat-kedua").start()
+
+    def _load_second(self, mine):
+        """Model kedua berat dimuat. Ditunggu sampai server stabil dan memori cukup, supaya laptop tidak macet karenanya."""
+        from .app import BOOT, stop
+        mark = DATA / "models" / "yolo26s.sedang-dimuat"
+        while not stop.is_set() and self.model is mine and not self.second:
+            wait = 240 - (time.time() - BOOT)
             try:
-                m = self._open_model("yolo26s", 480, True)
-                t = time.time()
-                import numpy as np
-                for _ in range(2):
-                    m.predict(np.zeros((480, 480, 3), np.uint8), imgsz=480, verbose=False)
-                if (time.time() - t) / 2 < .6:
-                    self.second = m
-            except Exception as e:
-                log.warning("Pemeriksa kedua belum siap: %s", str(e)[:200])
+                if time.time() - mark.stat().st_mtime < 86400:      # server mati saat memuatnya: sehari tanpa model ini
+                    self.second_why = "dihentikan sehari karena membuat laptop macet"
+                    wait = max(wait, 900)
+            except OSError:
+                self.second_why = ""
+            if wait <= 0 and cfg.double_check and not self.event and self.strong():
+                free = models.free_ram()
+                if free > SECOND_RAM and models.get("yolo26s.pt"):
+                    log.info("Memuat pemeriksa kedua, memori kosong %.1f GB", free)
+                    mark.touch()
+                    self._open_second()
+                    mark.unlink(missing_ok=True)
+                    return
+                self.second_why = f"memori kosong tinggal {free:.1f} GB".replace(".", ",") if free <= SECOND_RAM else ""
+            stop.wait(max(30, wait))
+
+    def _open_second(self):
+        import numpy as np
+        try:
+            m = self._open_model("yolo26s", 480, True)
+            t = time.time()
+            for _ in range(2):
+                m.predict(np.zeros((480, 480, 3), np.uint8), imgsz=480, verbose=False)
+            if (time.time() - t) / 2 < .6:
+                self.second = m
+            else:
+                self.second_why = "laptop terlalu lambat untuk ini"
+        except Exception as e:
+            log.warning("Pemeriksa kedua belum siap: %s", str(e)[:200])
 
     def extras(self) -> dict:
         """Keadaan kemampuan tambahan, untuk halaman Sistem."""
         from . import suara
         wait = lambda f, on: "mati" if not on else "aktif" if models.have(f) else "gagal diunduh, dicoba lagi" if f in models.errors else "sedang disiapkan"
-        return {"Periksa dua kali": "mati" if not cfg.double_check else "aktif" if self.second and self.strong() else "berhenti, laptop sedang berat" if self.second or (self.model and not self.strong()) else "sedang disiapkan",
+        return {"Periksa dua kali": "mati" if not cfg.double_check else "aktif" if self.second and self.strong() else self.second_why if self.second_why and not self.second else "berhenti, laptop sedang berat" if self.second or (self.model and not self.strong()) else "sedang disiapkan",
                 "Ciri pakaian dan pencari benda": wait("yoloe-26s-seg-pf.pt", True), "Perkiraan umur": wait("fairface.onnx", cfg.detect_age),
                 "Ukur tinggi": "aktif" if ciri.calibration() else "belum diukur", "Deteksi suara": "mati" if not cfg.detect_sound else "aktif" if suara.state["ready"] else suara.state["error"] or "sedang disiapkan"}
 
@@ -491,21 +520,25 @@ class Detector:
 
     def _closer(self, frame, dets: list[tuple], now: float) -> list[tuple]:
         """Gerakan kecil di kejauhan dilihat lagi dengan pembesaran tiga kali, paling sering sekali sedetik."""
-        if not cfg.zoom_far or not self.strong() or now - self._zoomed < 1:
+        if not cfg.zoom_far or self._slow > .6 or now - self._zoomed < max(1, self._slow * 4):
             return dets
         mid = lambda b: ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
         seen = lambda p: any(d[2][0] - .02 < p[0] < d[2][2] + .02 and d[2][1] - .02 < p[1] < d[2][3] + .02 for d in dets)
         spots = [mid(t.box) for t in self.tracker.tracks if t.kind != "barang" and now - t.last < 3 and t.box[3] - t.box[1] < .16 and not t.parked]   # yang tadi terlihat kecil
-        spots += [mid(r["box"]) for r in getattr(self, "_regions", []) if (r["box"][2] - r["box"][0]) * (r["box"][3] - r["box"][1]) < .035]
-        spot = next((p for p in spots if not seen(p)), None)
+        spots = [(p, 3) for p in spots]
+        for r in getattr(self, "_regions", []):      # yang besar tetapi belum dikenali, misalnya orang di balik pagar, diperbesar dua kali
+            bw, bh = r["box"][2] - r["box"][0], r["box"][3] - r["box"][1]
+            if bw * bh < .2:
+                spots.append((mid(r["box"]), 3 if max(bw, bh) < .28 else 2))
+        spot, k = next(((p, k) for p, k in spots if not seen(p)), (None, 3))
         if not spot or now - self._motion_last > 2:
             return dets
         self._zoomed = now
-        x, y = min(max(0.0, spot[0] - 1 / 6), 2 / 3), min(max(0.0, spot[1] - 1 / 6), 2 / 3)
+        x, y = min(max(0.0, spot[0] - .5 / k), 1 - 1 / k), min(max(0.0, spot[1] - .5 / k), 1 - 1 / k)
         h, w = frame.shape[:2]
-        part = frame[int(y * h):int(y * h) + h // 3, int(x * w):int(x * w) + w // 3]
+        part = frame[int(y * h):int(y * h) + h // k, int(x * w):int(x * w) + w // k]
         for kind, label, b, conf in self.predict(part.copy()):
-            box = (x + b[0] / 3, y + b[1] / 3, x + b[2] / 3, y + b[3] / 3)
+            box = (x + b[0] / k, y + b[1] / k, x + b[2] / k, y + b[3] / k)
             cut = b[0] < .01 or b[2] > .99 or b[1] < .01 or b[3] > .99
             if kind != "benda" and not cut and not zone_hit((box[0] + box[2]) / 2, box[3], "abaikan") and not any(d[0] == kind and iou(d[2], box) > .3 for d in dets):
                 dets = dets + [(kind, label, box, conf)]
@@ -626,8 +659,9 @@ class Detector:
         if self.model and now >= self._next_ai and (busy or self._want or now >= self._next_ai + 8):
             t = time.time()
             self._want = 0.0
-            dets = self._closer(frame, self.predict(frame), now)
-            self._slow = 0.8 * self._slow + 0.2 * (time.time() - t)
+            dets = self.predict(frame)
+            self._slow = 0.8 * self._slow + 0.2 * (time.time() - t)      # kecepatan satu kali lihat, tanpa pembesaran
+            dets = self._closer(frame, dets, now)
             self._next_ai = now + max(0.12, self._slow * 2)  # laptop lama: sisakan waktu untuk pekerjaan lain
             self._gray = profile.colorless(frame)
             self._tracks(frame, self.tracker.update([d for d in dets if d[0] != "benda"], now), now, [d for d in dets if d[0] == "benda"])
@@ -635,7 +669,7 @@ class Detector:
             self._quiet(frame, now, moving)
         elif now - self._next_ai > 2:
             self.boxes = []
-        if moving and cfg.notify_motion and not self.event and now - self._motion_since > (1.0 if self.model else 0.4) and now - self.last_person > GAP:
+        if moving and cfg.notify_motion and not self.event and now - self._motion_since > (1.6 if self.model else 0.4) and now - self.last_person > GAP:
             if not any(now - t.last < 5 for t in self.tracker.tracks if t.kind != "kendaraan" or t.moved > 0.3):
                 self._open("gerakan", "Gerakan", "normal", [], frame, now)  # kotak gerakannya ikut digambar di foto
         if self.event and self.event["kind"] == "gerakan" and moving:

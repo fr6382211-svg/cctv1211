@@ -63,22 +63,73 @@ def logs() -> str:
         release = (DATA / "release.json").read_text(encoding="utf-8")
     except OSError:
         release = "-"
-    parts = (("Versi", [f"{VERSION}, {time.strftime('%d/%m/%Y %H:%M:%S')}", release]), ("Disk", usage_text().splitlines()), ("Pengawas", guard[-80:]), ("Server di sekitar kegagalan terakhir", near[-260:]),
+    parts = (("Versi", [f"{VERSION}, {time.strftime('%d/%m/%Y %H:%M:%S')}", release]), ("Disk dan memori", [*usage_text().splitlines(), memory()]), ("Pengawas", guard[-80:]), ("Server di sekitar kegagalan terakhir", near[-260:]),
              ("Akhir tiap kali server berhenti", ends), ("Server terbaru", server[-60:]))
     return clean("\n".join("\n".join([f"===== {t} =====", *(x[:600] for x in rows), ""]) for t, rows in parts))
 
 
 def size(p: pathlib.Path, until: float) -> int:
-    total = 0
-    for base, _, files in os.walk(p):
-        if time.time() > until:
-            break
-        for f in files:
-            try:
-                total += os.lstat(os.path.join(base, f)).st_size
-            except OSError:
-                pass
+    """Ukuran isi folder. Pintasan folder Windows tidak diikuti, dan file OneDrive yang hanya ada di internet tidak dihitung."""
+    total, todo = 0, [str(p)]
+    while todo and time.time() < until:
+        try:
+            with os.scandir(todo.pop()) as it:
+                for e in it:
+                    try:
+                        st = e.stat(follow_symlinks=False)
+                        if e.is_symlink() or getattr(st, "st_file_attributes", 0) & 0x400:
+                            continue
+                        if e.is_dir(follow_symlinks=False):
+                            todo.append(e.path)
+                        else:
+                            total += st.st_size
+                    except OSError:
+                        pass
+        except OSError:
+            pass
     return total
+
+
+def big(root: pathlib.Path | None = None, seconds: float = 90) -> list[tuple[str, int]]:
+    """Folder dan file terbesar di disk ini. Hanya ukurannya yang dibaca, tidak ada yang dibuka atau dihapus."""
+    root = root or pathlib.Path(DATA.anchor)
+    end, got = time.time() + seconds, []
+    def inside(p: pathlib.Path) -> list[pathlib.Path]:
+        try:
+            return [x for x in p.iterdir() if not x.is_symlink()]
+        except OSError:
+            return []
+    spots = []
+    for p in inside(root):
+        if p.name.lower() == "users":
+            for home in inside(p):
+                for x in inside(home):
+                    spots += inside(x / "Local") + [x / "Roaming", x / "LocalLow"] if x.name.lower() == "appdata" else [x]
+        else:
+            spots.append(p)
+    for p in spots:
+        try:
+            st = p.lstat()
+            if getattr(st, "st_file_attributes", 0) & 0x400:
+                continue
+            n = size(p, end) if p.is_dir() else st.st_size
+        except OSError:
+            continue
+        if n > 300e6:
+            name = p.relative_to(root)
+            got.append((str(pathlib.Path(*name.parts[2:]) if name.parts[0].lower() == "users" else name), n))
+    return sorted(got, key=lambda x: -x[1])
+
+
+def big_text(seconds: float = 90) -> str:
+    """Delapan yang terbesar, atau kosong bila tidak ada yang berarti."""
+    rows = big(seconds=seconds)[:8]
+    return "\n\n📂 Yang terbesar di laptop (perkiraan)\n" + "\n".join(f"• {n}: " + f"{b / 1e9:.1f} GB".replace(".", ",") for n, b in rows) if rows else ""
+
+
+def memory() -> str:
+    from .models import free_ram
+    return f"🧠 Memori kosong: {free_ram():.1f} GB".replace(".", ",")
 
 
 def usage(seconds: float = 12) -> list[tuple[str, int]]:

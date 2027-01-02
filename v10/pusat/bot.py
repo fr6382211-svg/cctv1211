@@ -99,6 +99,7 @@ def drive_text() -> str:
     lines += [f"Sisa tempat: {gb(s['free'])} dari {gb(s['limit'])}"] if s["limit"] else []
     lines += [f"Rekaman bisa disimpan sekitar {s['days']:.0f} hari"] if s["days"] >= 1 else []
     lines += [f"Menunggu dikirim: {s['waiting']} file, {gb(s['waiting_bytes'])}" if s["waiting"] else "Semua sudah terkirim"]
+    lines += [f"Dilewati karena kosong atau rusak: {s['skipped']} file"] if s["skipped"] else []
     lines += [f"Terakhir mengirim {time.strftime('%d/%m %H:%M', time.localtime(s['last']))}"] if s["last"] else []
     return "\n".join(lines + ([f"Cloudflare R2: {backup.state['error'] or 'aktif'}"] if backup.r2_ready() else []))
 
@@ -556,7 +557,8 @@ class Bot:
             fixes = [f"🛠 {time.strftime('%d/%m %H:%M', time.localtime(x['at']))} {x['part']} dipulihkan sendiri, {x['minutes']} menit" for x in pulih.report()["last"]]
             self.say(chat, "\n".join([periksa.text(r), *fixes]), [[("🩺 Periksa lagi", "check"), ("📊 Status", "status")], [("💾 Isi disk", "disk"), ("🧾 Catatan sistem", "log")], BACK])
         elif cmd == "disk":
-            self.say(chat, diagnosa.usage_text() + "\n\n" + drive_text(), [[("☁️ Kirim sekarang", "sync"), ("🧹 Rapikan disk", "clean")], BACK])
+            self.say(chat, diagnosa.usage_text() + "\n\n" + drive_text() + "\n\nFolder terbesar di laptop sedang dihitung, sampai satu setengah menit.")
+            self.say(chat, (diagnosa.big_text() or "Tidak ada folder besar yang bisa dibaca.").strip(), [[("☁️ Kirim sekarang", "sync"), ("🧹 Rapikan disk", "clean")], BACK])
         elif cmd == "log":
             tg("sendDocument", file=("document", f"catatan-cctv-{time.strftime('%Y%m%d-%H%M')}.txt", diagnosa.logs().encode()), chat_id=chat, caption="🧾 Catatan sistem. Token dan password sudah dibuang.", reply_markup=keyboard([BACK]))
         elif cmd == "brief":

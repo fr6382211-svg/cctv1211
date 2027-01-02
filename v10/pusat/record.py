@@ -106,6 +106,8 @@ class Recorder:
         files = sorted(p for p in RECORDINGS.glob("*.mp4") if NAME.match(p.name))
         known = {r["name"] for r in db.q("SELECT name FROM recordings")}
         busy = files[-1:] if self.proc and self.proc.poll() is None and not everything else []
+        if busy and time.time() - started(files[-1]) < 8:
+            busy = files[-2:]      # file sebelumnya baru saja ditutup, di Windows bisa masih terkunci
         for p in files:
             if p.name in known or p in busy:
                 continue
@@ -119,6 +121,8 @@ class Recorder:
                     tmp.replace(p)
                 sec = duration(p)
                 db.x("INSERT OR REPLACE INTO recordings(name,start,seconds,bytes) VALUES(?,?,?,?)", p.name, started(p), sec, p.stat().st_size)
+            except PermissionError:
+                log.info("Segmen %s sedang dipakai, dirapikan pada putaran berikutnya", p.name)
             except Exception as e:
                 log.warning("Segmen %s belum bisa dirapikan: %s", p.name, e)
             finally:
@@ -159,7 +163,7 @@ class Recorder:
                 db.set_meta("ingat_disk", str(time.time()))
                 from . import diagnosa
                 wait = "\n\nRekaman yang menunggu dihapus sendiri begitu sudah ada di Google Drive." if vault.on() else ""
-                alerts.send(f"⚠️ Disk laptop hampir penuh.\n{diagnosa.usage_text()}{wait}", level="waspada", buttons=[[("☁️ Google Drive", "drive"), ("💾 Isi disk", "disk")]])
+                alerts.send(f"⚠️ Disk laptop hampir penuh.\n{diagnosa.usage_text()}{diagnosa.big_text()}{wait}", level="waspada", buttons=[[("☁️ Google Drive", "drive"), ("💾 Isi disk", "disk")]])
         for e in db.q("SELECT id,photo,clip FROM events WHERE start<? AND starred=0 AND id NOT LIKE 'lama-%' AND id NOT IN (SELECT id FROM incidents WHERE evidence!='{}')", time.time() - cfg.keep_event_days * 86400):
             remove_event(e)
         for p in TMP.iterdir():

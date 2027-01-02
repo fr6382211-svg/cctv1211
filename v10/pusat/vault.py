@@ -23,7 +23,9 @@ HOLD = 600                    # file terbaru tetap di laptop sebentar: bahan kli
 BOOT = time.time()
 SEGMENT = re.compile(r"^(\d{4}-\d\d-\d\d)_\d\d-\d\d-\d\d\.mp4$")
 SKIP = (".part.mp4", ".tmp")
-state = {"last": 0.0, "error": "", "why": "", "waiting": 0, "waiting_bytes": 0, "oldest": 0.0, "used": 0, "limit": 0, "free": 0, "checked": 0.0, "moving": "", "days": 0.0, "backup": 0.0}
+REST = 600                    # file yang gagal karena isinya sendiri dicoba lagi sepuluh menit kemudian
+_rest: dict[str, float] = {}
+state = {"skipped": 0, "streak": 0, "last": 0.0, "error": "", "why": "", "waiting": 0, "waiting_bytes": 0, "oldest": 0.0, "used": 0, "limit": 0, "free": 0, "checked": 0.0, "moving": "", "days": 0.0, "backup": 0.0}
 wake = threading.Event()
 _locks: dict[str, threading.Lock] = {}
 _guard = threading.Lock()
@@ -180,7 +182,9 @@ def release(p: pathlib.Path, key: str, kind: str) -> bool:
 
 
 def sync(stop: threading.Event):
-    now, queue, seen = time.time(), [], {}
+    now, queue, seen, empty = time.time(), [], {}, 0
+    for k in [k for k, t in _rest.items() if t <= now]:
+        del _rest[k]
     full = cfg.gdrive_mode == "semua"
     for p, key, kind in local_files():
         try:
@@ -190,6 +194,10 @@ def sync(stop: threading.Event):
             st = p.stat()
             if had and had["bytes"] == st.st_size and st.st_mtime <= had["at"]:
                 release(p, key, kind)   # sudah aman di Drive dan tidak berubah sesudahnya
+            elif not st.st_size:
+                empty += now - st.st_mtime > 3600   # file kosong sisa listrik mati: tidak ada isinya untuk dikirim, dan tidak boleh menahan yang lain
+            elif key in _rest:
+                continue
             elif _settled(p, key, kind, now):
                 queue.append((p, key, kind))
                 seen[key] = (st.st_size, st.st_mtime)
@@ -199,6 +207,7 @@ def sync(stop: threading.Event):
         v = list(seen.values())
         state.update(waiting=len(v), waiting_bytes=sum(s for s, _ in v), oldest=min((t for _, t in v), default=0.0))
     left()
+    state["skipped"] = empty + len(_rest)
     for p, key, kind in queue:
         if stop.is_set():
             return
@@ -208,8 +217,20 @@ def sync(stop: threading.Event):
         state["moving"] = p.name
         try:
             send(p, key, kind, stop)
+            state["streak"] = 0
         except FileNotFoundError:
             pass
+        except Exception as e:
+            x = drive.explain(e)
+            if x.why != "lain" or stop.is_set() or state["streak"] >= 4:      # bukan salah satu file: seluruh kiriman berhenti dulu
+                raise
+            state["streak"] += 1      # gagal berturut-turut, juga antar putaran, berarti bukan salah filenya
+            _rest[key] = time.time() + REST
+            state["skipped"] = empty + len(_rest)
+            log.warning("Google Drive: %s dilewati dulu, %s", key, x)
+            seen.pop(key, None)
+            left()
+            continue
         finally:
             state["moving"] = ""
         seen.pop(key, None)

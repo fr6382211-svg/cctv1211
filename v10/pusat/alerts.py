@@ -137,6 +137,22 @@ def _deliver(row: dict):
             raise ValueError(str(r.get("reason") or "ditolak Fonnte"))
 
 
+def _cut_off(err: str) -> bool:
+    """Nomor WhatsApp terputus dari Fonnte: semua kiriman ditolak sampai orang menyambungkannya lagi."""
+    return "disconnected device" in err.lower()
+
+
+def _wa_down(row: dict, err: str):
+    """Cukup diberi tahu sekali seminggu. Pesannya sendiri sudah sampai lewat Telegram dan Discord."""
+    db.x("DELETE FROM outbox WHERE id=?", row["id"])
+    db.set_meta("err_wa", "nomor WhatsApp terputus dari Fonnte, sambungkan lagi di fonnte.com")
+    db.set_meta("wa_putus", str(time.time()))
+    if time.time() - float(db.meta("ingat_wa") or 0) > 7 * 86400:
+        db.set_meta("ingat_wa", str(time.time()))
+        log.warning("WhatsApp: %s", err)
+        send("📵 Nomor WhatsApp terputus dari Fonnte, jadi notifikasi WhatsApp berhenti. Telegram tetap jalan.\nBuka fonnte.com, masuk, pilih Device lalu Connect, dan pindai kode QR dari WhatsApp di HP.", only="telegram" if "telegram" in channels() else "discord")
+
+
 def worker(ch: str, stop: threading.Event):
     while not stop.is_set():
         row = db.one("SELECT * FROM outbox WHERE channel=? AND next<=? ORDER BY id LIMIT 1", ch, time.time())
@@ -145,6 +161,9 @@ def worker(ch: str, stop: threading.Event):
             _wake[ch].clear()
             continue
         if ch not in channels():
+            db.x("DELETE FROM outbox WHERE id=?", row["id"])
+            continue
+        if ch == "wa" and time.time() - float(db.meta("wa_putus") or 0) < 1800:      # dicoba lagi tiap setengah jam
             db.x("DELETE FROM outbox WHERE id=?", row["id"])
             continue
         try:
@@ -166,6 +185,9 @@ def worker(ch: str, stop: threading.Event):
                         wait = 30
                 else:
                     final = e.code in (400, 403, 404, 413)  # mengulang tidak akan membantu
+            elif ch == "wa" and _cut_off(err):
+                _wa_down(row, err)
+                continue
             elif isinstance(e, (ValueError, KeyError)):
                 final = row["tries"] >= 3
             db.set_meta(f"err_{ch}", err)
