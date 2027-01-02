@@ -1,0 +1,4 @@
+Aplikasi ini memakai LibVLC 3.7.8 dari VideoLAN untuk membuka kamera langsung.
+LibVLC berlisensi GNU Lesser General Public License 2.1 atau lebih baru: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+Kode sumber: https://code.videolan.org/videolan/vlc dan https://code.videolan.org/videolan/libvlcjni
+Pustakanya tidak diubah, hanya simbol debug-nya dibuang, dan bisa diganti dengan merakit ulang aplikasi memakai v10/android/bangun.py.

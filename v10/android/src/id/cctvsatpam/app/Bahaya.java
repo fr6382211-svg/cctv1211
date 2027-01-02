@@ -34,7 +34,7 @@ public class Bahaya extends Activity {
     private void draw(Intent i) {
         LinearLayout l = Ui.col(this, 22);
         l.setGravity(Gravity.CENTER);
-        l.setBackgroundColor(0xFF2A1216);
+        l.setBackgroundColor(0xFF5A0F16);
         Ui.add(l, Ui.text(this, i.getStringExtra("title"), 28, 0xFFFFFFFF, true), 0);
         Ui.add(l, Ui.text(this, i.getStringExtra("text"), 17, 0xFFF3C9C7, false), 6);
         if (picture != null) {

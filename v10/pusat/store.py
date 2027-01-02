@@ -205,7 +205,7 @@ class Store:
             r["explain"] = explain(r)
         return r
 
-    def events(self, limit=40, before: float = 0, kind="", level="", start: float = 0, end: float = 0) -> list[dict]:
+    def events(self, limit=40, before: float = 0, kind="", level="", start: float = 0, end: float = 0, starred: bool = False) -> list[dict]:
         cond, args = ["1"], []
         for sql, v in (("start<?", before), ("kind=?", kind), ("start>=?", start), ("start<?", end)):
             if v:
@@ -213,6 +213,8 @@ class Store:
                 args.append(v)
         if level == "penting":
             cond.append("level!='normal'")
+        if starred:
+            cond.append("starred=1")
         rows = self.q(f"SELECT * FROM events WHERE {' AND '.join(cond)} ORDER BY start DESC LIMIT ?", *args, max(1, min(500, int(limit))))
         return [self._ev(r) for r in rows]
 

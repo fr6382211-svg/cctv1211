@@ -15,10 +15,13 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <queries>
+        <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH" /></intent>
+    </queries>
 
     <!-- Alamat di Wi-Fi rumah memakai http biasa, jadi http harus diizinkan. Net.clean() membatasinya ke alamat rumah. -->
-    <application android:label="CCTV Satpam" android:icon="@mipmap/ikon" android:theme="@style/Tema" android:allowBackup="false" android:usesCleartextTraffic="true" android:supportsRtl="false">
-        <activity android:name=".Main" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize"
+    <application android:label="CCTV Satpam" android:icon="@mipmap/ikon" android:theme="@style/Tema" android:allowBackup="false" android:extractNativeLibs="true" android:largeHeap="true" android:usesCleartextTraffic="true" android:supportsRtl="false">
+        <activity android:name=".Main" android:exported="true" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize" android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode|density|fontScale">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -37,7 +40,7 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/pintasan" />
         </activity>
-        <activity android:name=".Atur" android:exported="false" android:label="Pengaturan aplikasi" />
+        <activity android:name=".Langsung" android:exported="false" android:label="Kamera tanpa laptop" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode" />
         <activity android:name=".Bahaya" android:exported="false" android:showWhenLocked="true" android:turnScreenOn="true" android:launchMode="singleInstance" android:excludeFromRecents="true" android:taskAffinity="" />
         <service android:name=".Jaga" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Menjaga sambungan ke kamera rumah supaya alarm bahaya berbunyi" />
@@ -54,5 +57,12 @@
             </intent-filter>
         </receiver>
         <receiver android:name=".Pasang" android:exported="false" />
+        <receiver android:name=".Layar" android:exported="true" android:label="Kamera rumah">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget" />
+        </receiver>
+        <provider android:name=".Berkas" android:authorities="id.cctvsatpam.app.berkas" android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>

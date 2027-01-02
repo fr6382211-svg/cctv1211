@@ -13,7 +13,7 @@ import android.widget.TextView;
 
 /** Bentuk dasar layar, warnanya sama dengan aplikasi webnya. */
 final class Ui {
-    static final int BG = 0xFF0E1320, CARD = 0xFF171E2F, INK = 0xFFEEF1F8, DIM = 0xFF9DA8C0, LINE = 0xFF28314A, BRAND = 0xFF8FB4FF, ON = 0xFF0C1730, BAD = 0xFFFF8B86;
+    static final int BG = 0xFF0A3FC4, CARD = 0xFF0F2A63, INK = 0xFFFFFFFF, DIM = 0xFFBFD3FF, LINE = 0xFF2C55B0, BRAND = 0xFF5AA2FF, ON = 0xFF04143A, BAD = 0xFFFF8B86;
 
     private Ui() { }
 
@@ -40,7 +40,7 @@ final class Ui {
     static GradientDrawable shape(Context c, int fill, int line) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(fill);
-        g.setCornerRadius(dp(c, 12));
+        g.setCornerRadius(dp(c, 18));
         if (line != 0) g.setStroke(dp(c, 1), line);
         return g;
     }
