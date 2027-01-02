@@ -12,17 +12,24 @@ import urllib.parse
 from email.utils import parsedate_to_datetime
 
 from .alerts import http
-from .core import cfg, log
+from .core import cfg, log, mask
 from .profile import describe
 from .store import db
 
 RETRY = (408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529)      # gangguan sesaat; selain ini mengulang tidak akan membantu
-DENIED = (401, 402, 403)
+DENIED = {401: "API key ditolak", 402: "saldo atau kuotanya habis", 403: "akses ditolak"}
+HEMAT = ("deepseek-hemat:v4-flash", "deepseek-hemat:flash", "deepseek-hemat", "deepseek-hemat:fast", "deepseek-hemat:night")      # kelompok model di layanan bawaan, saling menggantikan
+LEAST = 600                        # jatah kata terkecil: model yang berpikir dulu menghabiskannya sebelum menjawab
+_plain: set[tuple] = set()         # (alamat, model) yang menolak setelan "thinking"
 TRIES = 2                          # per model dan kunci, lalu pindah ke cadangan
 _rest: dict[tuple, tuple[float, bool]] = {}      # (alamat, model atau '', kunci atau '') -> (sampai kapan, hanya gangguan sesaat)
 _lock = threading.Lock()
 last_error = ""
 state = {"model": "", "at": 0.0, "switched": "", "calls": 0, "failed": 0}
+
+
+class _Short(Exception):
+    """Jatah katanya habis sebelum ada jawaban."""
 
 
 class _Stop(Exception):
@@ -39,7 +46,8 @@ def _list(text: str) -> list[str]:
 
 def routes() -> list[tuple[str, str, str]]:
     """(alamat, model, kunci) menurut urutan dicoba: model utama, model cadangan, lalu layanan cadangan bila diisi."""
-    out = [(cfg.ai_url.rstrip("/"), m, k) for m in dict.fromkeys(_list(cfg.ai_model)[:1] + _list(cfg.ai_backup)) for k in _list(cfg.ai_keys)]
+    main = _list(cfg.ai_model)[:1]
+    out = [(cfg.ai_url.rstrip("/"), m, k) for m in dict.fromkeys(main + (_list(cfg.ai_backup) or [m for m in HEMAT if main and main[0] in HEMAT])) for k in _list(cfg.ai_keys)]
     if cfg.ai2_url:
         out += [(cfg.ai2_url.rstrip("/"), m, k) for m in _list(cfg.ai2_model) for k in _list(cfg.ai2_keys)]
     return out
@@ -67,31 +75,66 @@ def _after(e: urllib.error.HTTPError) -> float | None:
             return None
 
 
+def _said(raw: bytes | str, key: str) -> str:
+    """Kalimat kesalahan dari layanan, tanpa kunci dan tanpa halaman web."""
+    try:
+        d = json.loads(raw)
+        d = d.get("error") or d.get("message") or d.get("detail") or ""
+        d = d.get("message") or "" if isinstance(d, dict) else d
+    except (ValueError, AttributeError):
+        return ""
+    return mask(str(d).replace(key, "***"))[:120].strip() if d else ""
+
+
+def _why(e: urllib.error.HTTPError, key: str) -> str:
+    try:
+        said = _said(e.read(4000), key)
+    except Exception:      # isi jawabannya putus di tengah
+        said = ""
+    return f"HTTP {e.code}" + (f", {DENIED[e.code]}" if e.code in DENIED else "") + (f": {said}" if said else "")
+
+
 def _once(url: str, model: str, key: str, msgs: list, max_tokens: int, timeout: float) -> str:
-    d = json.loads(http(url + "/chat/completions", {"model": model, "messages": msgs, "max_tokens": max_tokens}, {"Authorization": f"Bearer {key}"}, timeout=timeout))
+    ask = {"model": model, "messages": msgs, "max_tokens": max_tokens, "stream": False}
+    if "deepseek" in model.lower() and (url, model) not in _plain:
+        ask["thinking"] = {"type": "disabled"}      # bawaannya berpikir dulu: lambat, dan jawabannya kosong bila jatahnya habis
+    d = json.loads(http(url + "/chat/completions", ask, {"Authorization": f"Bearer {key}"}, timeout=timeout))
     if not isinstance(d, dict) or not d.get("choices"):      # sebagian layanan membalas 200 berisi pesan kesalahan
-        raise ValueError("jawaban tidak dikenal")
-    return re.sub(r"<think>.*?(</think>|$)", "", str((d["choices"][0].get("message") or {}).get("content") or ""), flags=re.S).strip()
+        raise ValueError(_said(json.dumps(d), key) or "jawaban tidak dikenal")
+    c = d["choices"][0]
+    text = re.sub(r"<think>.*?(</think>|$)", "", str((c.get("message") or {}).get("content") or ""), flags=re.S).strip()
+    if not text and c.get("finish_reason") == "length":
+        raise _Short
+    return text
 
 
 def _try(route: tuple[str, str, str], msgs: list, max_tokens: int, end: float) -> str:
     """Satu jalur, diulang bila gangguannya sesaat. Melempar _Stop bila harus pindah."""
     url, model, key = route
-    for n in range(TRIES):
+    n, max_tokens = 0, max(max_tokens, LEAST)
+    while n < TRIES:
         left = end - time.time()
         if left < 2:
             raise _Stop("waktunya habis")
         wait = None
         try:
-            text = _once(url, model, key, msgs, max_tokens, min(25, left))
+            text = _once(url, model, key, msgs, max_tokens, min(18 if left > 20 else 25, left))
             if text:
                 return text
             raise _Stop("menjawab kosong")
+        except _Short:
+            if max_tokens >= 4000:
+                raise _Stop("jawabannya habis di pikirannya") from None
+            max_tokens = 4000
+            continue
         except urllib.error.HTTPError as e:
-            why = f"HTTP {e.code}"
+            why = _why(e, key)
+            if e.code in (400, 422) and "deepseek" in model.lower() and (url, model) not in _plain:
+                _plain.add((url, model))
+                continue
             if e.code in DENIED:
                 _pause((url, "", key), 600, False)
-                raise _Stop(why + ", kunci ditolak atau saldonya habis") from None
+                raise _Stop(why) from None
             if e.code not in RETRY:      # misalnya model tidak dikenal: kunci lain juga akan ditolak
                 _pause((url, model, ""), 900, False)
                 raise _Stop(why) from None
@@ -102,9 +145,10 @@ def _try(route: tuple[str, str, str], msgs: list, max_tokens: int, end: float) -
         except _Stop:
             raise
         except (OSError, ValueError, KeyError, TypeError, AttributeError, http_client.HTTPException) as e:
-            why = "tidak terjangkau" if isinstance(e, OSError) else "jawabannya rusak"
+            why = "tidak terjangkau" if isinstance(e, OSError) else "jawabannya rusak" + (f": {e}" if type(e) is ValueError else "")
         pause = wait if wait is not None else 2 ** n * random.uniform(.5, 1)
-        if n + 1 == TRIES or time.time() + pause + 2 > end:
+        n += 1
+        if n == TRIES or time.time() + pause + 2 > end:
             _pause(route, 60, True)
             raise _Stop(why)
         time.sleep(pause)
@@ -117,8 +161,9 @@ def ask(prompt: str, system: str = "", max_tokens: int = 700, budget: float = 40
     global last_error
     msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
     end, failed = time.time() + budget, []
-    for route in routes():
-        if _resting(*route, urgent):
+    todo = [r for r in routes() if not _resting(*r, urgent)]
+    for route in todo or (routes() if urgent else []):      # ditunggu orang dan semuanya istirahat: dicoba saja, siapa tahu saldonya baru diisi
+        if todo and _resting(*route, urgent):      # kuncinya baru saja ditolak di model sebelumnya
             continue
         if end - time.time() < 2:
             break
@@ -147,12 +192,14 @@ def check() -> tuple[bool | None, str]:
     """Coba tiap model sekali, untuk periksa diri."""
     if not ready():
         return None, "belum diatur"
-    good, bad = [], []
+    good, bad, end = [], [], time.time() + 60
     for url, model in dict.fromkeys((u, m) for u, m, _ in routes()):
-        why = ""
+        if good and not cfg.ai_backup and url == cfg.ai_url.rstrip("/"):      # cadangan bawaan cukup satu yang menjawab
+            continue
+        why = "belum sempat dicoba"
         for key in (k for u, m, k in routes() if (u, m) == (url, model)):
             try:
-                _try((url, model, key), [{"role": "user", "content": "Balas satu kata: siap"}], 200, time.time() + 20)
+                _try((url, model, key), [{"role": "user", "content": "Balas satu kata: siap"}], 200, min(end, time.time() + 20))
                 break
             except _Stop as e:
                 why = str(e)
