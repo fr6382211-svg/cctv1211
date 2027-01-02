@@ -349,7 +349,7 @@ FIELDS: tuple[Field, ...] = (
     F("ai_keys", "secret", "", "Asisten AI", "API key (pisahkan dengan koma)"),
     F("ai_url", "text", "https://tokenai.lingkarmaya.id/v1", "Asisten AI", "Alamat layanan AI", "", "DEEPSEEK_BASE_URL"),
     F("ai_model", "text", "deepseek-hemat:v4-flash", "Asisten AI", "Model", "", "DEEPSEEK_MODEL"),
-    F("ai_backup", "text", "", "Asisten AI", "Model cadangan", "Dipakai bila model utama gagal. Nama model di layanan yang sama, pisahkan dengan koma."),
+    F("ai_backup", "text", "", "Asisten AI", "Model cadangan", "Dipakai bila model utama gagal. Nama model di layanan yang sama, pisahkan dengan koma. Kosong: model deepseek-hemat lain dipakai sendiri."),
     F("ai2_url", "text", "", "Asisten AI", "Layanan cadangan: alamat", "Boleh kosong. Isi hanya bila kamu punya akun di layanan AI lain yang cocok dengan format OpenAI."),
     F("ai2_model", "text", "", "Asisten AI", "Layanan cadangan: model"),
     F("ai2_keys", "secret", "", "Asisten AI", "Layanan cadangan: API key"),

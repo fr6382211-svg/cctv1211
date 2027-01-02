@@ -1,6 +1,9 @@
 """Uji ketahanan panggilan AI dengan layanan tiruan. Jalankan: python -m v10.tests.test_ai. Tidak butuh internet."""
 import email.message
+import io
 import json
+import socket
+import ssl
 import sys
 import time
 import urllib.error
@@ -10,12 +13,13 @@ from v10.pusat import ai
 
 A, B = "https://satu.contoh/v1", "https://dua.contoh/v1"
 URL = "/chat/completions"
-catat, tidur, jawab = [], [], {}
+catat, tidur, jawab, badan = [], [], {}, []
 
 
 def tiruan(url, body=None, headers=None, timeout=25):
     kunci = headers["Authorization"].split()[1]
     jalur = (url.removesuffix(URL), body["model"], kunci)
+    badan.append(body)
     catat.append(jalur)
     assert timeout <= 25
     isi = jawab.get(jalur, "halo")
@@ -23,15 +27,17 @@ def tiruan(url, body=None, headers=None, timeout=25):
     if isinstance(isi, tuple):
         h = email.message.Message()
         if len(isi) > 1:
-            h["Retry-After"] = str(isi[1])
-        raise urllib.error.HTTPError(url, isi[0], "x", h, None)
+            h["Retry-After"] = str(isi[1] or "")
+        raise urllib.error.HTTPError(url, isi[0], "x", h, io.BytesIO(isi[2].encode()) if len(isi) > 2 else None)
+    if callable(isi):
+        isi = isi(body)
     if isinstance(isi, Exception):
         raise isi
     return isi if isinstance(isi, bytes) else json.dumps({"choices": [{"message": {"content": isi}}]}).encode()
 
 
 def mulai(**j):
-    catat.clear(), tidur.clear(), jawab.clear(), ai._rest.clear()
+    catat.clear(), tidur.clear(), jawab.clear(), badan.clear(), ai._rest.clear(), ai._plain.clear()
     ai.last_error = ""
     cfg.update({"ai_keys": "k1,k2", "ai_url": A, "ai_model": "utama", "ai_backup": "cadang", "ai2_url": B, "ai2_model": "lain", "ai2_keys": "k9"})
 
@@ -47,7 +53,7 @@ def uji_urutan():
 
 
 def uji_gangguan_sesaat_diulang():
-    for e in ((500,), (503,), (529,), TimeoutError("lambat"), ConnectionResetError()):
+    for e in ((500,), (503,), (529,), ConnectionResetError()):
         mulai()
         jawab[U1] = [e, "pulih"]
         assert ai.ask("x") == "pulih" and catat == [U1, U1] and len(tidur) == 1, (e, catat)
@@ -126,9 +132,81 @@ def uji_batas_waktu():
         raise TimeoutError
     ai.time, was, ai.http = Jam, ai.http, lambat
     try:
-        assert ai.ask("x", budget=40) == "" and jam[0] - 1000 <= 40 and len(catat) == 2, (jam, catat)
+        assert ai.ask("x", budget=40) == "" and jam[0] - 1000 <= 40 and len(catat) >= 3, (jam, catat)
     finally:
         ai.time, ai.http = asli, was
+
+
+def deepseek():
+    mulai()
+    cfg.update({"ai_keys": "k1", "ai_model": "deepseek-hemat:v4-flash", "ai_backup": "", "ai2_url": ""})
+    return A, "deepseek-hemat:v4-flash", "k1"
+
+
+def uji_deepseek_berpikir():
+    """DeepSeek V4 berpikir dulu secara bawaan. Jatah katanya habis untuk berpikir, lalu jawabannya kosong."""
+    d = deepseek()
+    def layanan(body):
+        mikir = (body.get("thinking") or {}).get("type") != "disabled"
+        habis = mikir and body["max_tokens"] < 2000
+        return json.dumps({"choices": [{"finish_reason": "length" if habis else "stop", "message": {"content": "" if habis else "mobil", "reasoning_content": "hmm" if mikir else None}}]}).encode()
+    jawab[d] = layanan
+    assert ai.ask("x", max_tokens=40) == "mobil" and catat == [d], "cukup satu panggilan"
+    # layanan yang tidak kenal setelan itu: diulang tanpa setelan, lalu diberi jatah lebih besar, dan diingat
+    deepseek()
+    jawab[d] = lambda b: urllib.error.HTTPError("", 400, "x", None, None) if "thinking" in b else layanan(b)
+    assert ai.ask("x", max_tokens=40) == "mobil" and catat == [d] * 3, catat
+    badan.clear()
+    assert ai.ask("x", max_tokens=40) == "mobil" and "thinking" not in badan[0]
+    mulai()
+    ai.ask("x")
+    assert "thinking" not in badan[0], "model lain tidak dikirimi setelan DeepSeek"
+
+
+def uji_deepseek_cadangan_bawaan():
+    d = deepseek()
+    assert [m for _, m, _ in ai.routes()] == ["deepseek-hemat:v4-flash", "deepseek-hemat:flash", "deepseek-hemat", "deepseek-hemat:fast", "deepseek-hemat:night"]
+    jawab[d] = (404, None, '{"error":{"message":"model not found"}}')
+    assert ai.ask("x") == "halo" and "model not found" in ai.state["switched"]
+
+
+def uji_satu_permintaan_salah():
+    """Satu permintaan yang ditolak tidak boleh mengubah cara memanggil model itu seterusnya."""
+    d = deepseek()
+    jawab[d] = (400,)
+    assert ai.ask("x") == "halo" and not ai._plain and ai._rest[(d[0], d[1], "")][1] and ai._rest[(d[0], d[1], "")][0] < time.time() + 61
+    jawab.clear(), badan.clear(), catat.clear()
+    assert ai.ask("x", urgent=True) == "halo" and catat == [d] and "thinking" in badan[0]
+
+
+def uji_periksa_deepseek():
+    d = deepseek()
+    assert ai.check() == (True, "deepseek-hemat:v4-flash menjawab") and len(catat) == 1
+    jawab[d] = (402, None, '{"error":{"message":"saldo 0"}}')
+    ok, teks = ai.check()
+    assert ok and "saldo 0" in teks and "deepseek-hemat:flash menjawab" in teks, teks
+
+
+def uji_lambat_pindah():
+    """Seperti di laptop: model utama tidak menjawab sampai batas waktunya."""
+    for e in (TimeoutError("timed out"), urllib.error.URLError(TimeoutError("timed out"))):
+        d = deepseek()
+        jawab[d] = e
+        assert ai.ask("x", budget=15) == "halo" and catat == [d, (A, "deepseek-hemat:flash", "k1")] and "terlalu lama" in ai.state["switched"]
+    for e, kata in ((socket.gaierror(11001, "x"), "tidak ditemukan"), (ssl.SSLCertVerificationError("x"), "jam laptop"), (ConnectionRefusedError(), "ditolak"), (ConnectionResetError(), "putus")):
+        assert kata in ai._net(urllib.error.URLError(e))
+
+
+def uji_sebab_jelas():
+    d = deepseek()
+    cfg.update({"ai_backup": d[1]})
+    for kode, isi, kata in ((401, '{"error":{"message":"bad key k1"}}', "API key ditolak"), (402, '{"error":"Insufficient Balance"}', "saldo"), (403, "<html>blocked</html>", "akses ditolak")):
+        ai._rest.clear()
+        jawab[d] = (kode, None, isi)
+        assert ai.ask("x") == "" and kata in ai.last_error and "k1" not in ai.last_error and "<html" not in ai.last_error, ai.last_error
+    jawab.clear()
+    assert ai.ask("x") == "", "pekerjaan latar menunggu"
+    assert ai.ask("x", urgent=True) == "halo", "sesudah saldo diisi, pertanyaan orang langsung dicoba lagi"
 
 
 def uji_periksa():
