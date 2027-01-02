@@ -11,7 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 
-from . import VERSION, ai, alerts, auth, backup, benda, berkas, camera, cari, ciri, core, cuaca, diagnosa, ketelitian, komando, pagi, periksa, pulih, ramai, report, tunnel, updater, vault
+from . import VERSION, ai, aktivitas, alerts, auth, backup, benda, berkas, camera, cari, ciri, core, cuaca, diagnosa, hp, ketelitian, komando, pagi, periksa, pulih, ramai, report, tunnel, updater, vault
 from .alerts import keyboard, tg
 from .core import cfg, log, mask
 from .detect import detector
@@ -31,7 +31,7 @@ GROUPS = {
 GROUP_OF = {**dict.fromkeys(("photo", "video", "listen", "analyze", "clip", "flash", "live", "find"), "lihat"), **dict.fromkeys(("ptz", "presets", "preset", "savepos", "droppos", "sweep"), "kamera"),
             **dict.fromkeys(("mode", "flip", "siren", "light", "sos", "contacts"), "aman"), **dict.fromkeys(("events", "ev", "command", "inc", "kpi", "duty", "nilai", "acc", "who", "seek"), "kejadian"),
             **dict.fromkeys(("report", "stats", "recap", "brief", "heat"), "laporan"), **dict.fromkeys(("faces", "plates", "weather", "city", "ai", "tall", "doors", "pintu"), "rumah"),
-            **dict.fromkeys(("status", "settings", "set", "patrol", "auto", "drive", "sync", "pulih", "clean", "hunt", "audit", "audio", "hud", "ezviz", "help", "check", "disk", "log", "motion", "reset", "link", "update", "restart"), "sistem")}
+            **dict.fromkeys(("status", "settings", "set", "patrol", "auto", "drive", "sync", "pulih", "clean", "hunt", "audit", "audio", "hud", "ezviz", "help", "check", "disk", "log", "motion", "reset", "link", "apk", "update", "restart"), "sistem")}
 
 
 def group_keys(g: str) -> list:
@@ -51,7 +51,7 @@ def group_keys(g: str) -> list:
     if g == "rumah":
         return [[("👪 Keluarga", "faces"), ("🚗 Plat", "plates")], [("🌦 Cuaca & gempa", "weather"), ("🤖 Tanya AI", "ai:")], [("🚪 Pintu & pagar", "doors"), ("📏 Ukur tinggi", "tall")]]
     return [[("📊 Status lengkap", "status"), ("🔗 Buka aplikasi", "link")], [("🎚 Saklar fitur", "settings"), ("👁 Sensor gerak", "motion:")], [("☁️ Google Drive", "drive"), ("🔍 Cari kamera", "hunt")], [("🩺 Periksa diri", "check")],
-            [("⬆️ Perbarui", "update:yes"), ("♻️ Mulai ulang", "restart:ask")], [("📜 Riwayat", "audit"), ("❔ Bantuan", "help")]]
+            [("⬆️ Perbarui", "update:yes"), ("♻️ Mulai ulang", "restart:ask")], [("📲 Aplikasi Android", "apk")], [("📜 Riwayat", "audit"), ("❔ Bantuan", "help")]]
 
 
 HOME_KEY = ("🏠 Beranda", "menu")
@@ -109,10 +109,10 @@ def drive_text() -> str:
 COMMANDS = (("menu", "Semua tombol"), ("live", "Live video di dalam Telegram"), ("foto", "Foto sekarang"), ("analisa", "Siapa dan sedang apa sekarang"), ("video", "Video 6 detik"), ("dengar", "Dengar suara sekitar kamera"),
             ("klip", "Klip kejadian terakhir"), ("kejadian", "Kejadian terbaru"), ("siaga", "Mode siaga"), ("normal", "Mode normal"), ("privasi", "Mode privasi"), ("sirine", "Nyalakan sirine"), ("komando", "Kejadian yang belum ditangani dan kondisi sistem"), ("darurat", "Tombol darurat"), ("kinerja", "Angka kinerja 7 hari"), ("jaga", "Mulai jaga: /jaga Budi"), ("serah", "Selesai jaga dan serah terima"), ("cuaca", "Cuaca dan gempa"), ("kota", "Kota rumah: /kota Bandung"), ("kontak", "Nomor darurat"), ("mingguan", "Laporan 7 hari"), ("bulanan", "Laporan 30 hari"), ("stop", "Matikan sirine"),
             ("lampu", "Lampu kamera: /lampu atau /lampu mati"), ("ptz", "Geser kamera: /ptz kiri"), ("preset", "Posisi tersimpan"), ("sweep", "Putaran 180° sambil merekam"), ("keluarga", "Wajah yang dikenal"), ("plat", "Plat yang terlihat"),
-            ("motion", "Sensor gerak: on, off, sensitif, normal"), ("pdf", "Laporan PDF hari ini"), ("timelapse", "Hari ini dalam video singkat"), ("status", "Keadaan CCTV"), ("periksa", "Periksa semua bagian sekarang"), ("disk", "Apa yang memenuhi disk laptop"), ("log", "Catatan sistem untuk mencari gangguan"), ("pengaturan", "Nyalakan atau matikan fitur"), ("analitik", "Angka hari ini"), ("ringkas", "Ringkasan hari ini"), ("drive", "Isi dan antrean Google Drive"), ("pulihkan", "Ambil catatan dari Google Drive"), ("cari", "Cari kejadian: /cari motor merah kemarin sore"), ("pagi", "Kabar pagi"), ("peta", "Peta ramai: /peta 30"), ("hunt", "Cari kamera di Wi-Fi"), ("benda", "Cari benda di gambar: /benda sepeda"), ("ciri", "Cari orang dari cirinya: /ciri baju merah topi"), ("ketelitian", "Nilai ketelitian dari penilaianmu"), ("tinggi", "Ukur tinggi orang lewat kamera"), ("pintu", "Keadaan pintu dan pagar"), ("audit", "Tindakan terakhir"), ("patroli", "Putaran otomatis: on, off, atau menit"), ("ai", "Tanya AI"), ("link", "Buka aplikasi"), ("update", "Periksa pembaruan"), ("restart", "Mulai ulang"), ("reset", "Kembalikan setelan deteksi"), ("help", "Semua perintah"))
-MAIN = ("menu", "foto", "live", "analisa", "kejadian", "komando", "siaga", "normal", "sirine", "stop", "darurat", "ptz", "pdf", "status", "link", "help")   # yang tampil di daftar "/"; sisanya tetap berfungsi
+            ("motion", "Sensor gerak: on, off, sensitif, normal"), ("pdf", "Laporan PDF hari ini"), ("timelapse", "Hari ini dalam video singkat"), ("status", "Keadaan CCTV"), ("periksa", "Periksa semua bagian sekarang"), ("disk", "Apa yang memenuhi disk laptop"), ("log", "Catatan sistem untuk mencari gangguan"), ("pengaturan", "Nyalakan atau matikan fitur"), ("analitik", "Angka hari ini"), ("ringkas", "Ringkasan hari ini"), ("drive", "Isi dan antrean Google Drive"), ("pulihkan", "Ambil catatan dari Google Drive"), ("cari", "Cari kejadian: /cari motor merah kemarin sore"), ("pagi", "Kabar pagi"), ("peta", "Peta ramai: /peta 30"), ("hunt", "Cari kamera di Wi-Fi"), ("benda", "Cari benda di gambar: /benda sepeda"), ("ciri", "Cari orang dari cirinya: /ciri baju merah topi"), ("ketelitian", "Nilai ketelitian dari penilaianmu"), ("tinggi", "Ukur tinggi orang lewat kamera"), ("pintu", "Keadaan pintu dan pagar"), ("audit", "Tindakan terakhir"), ("patroli", "Putaran otomatis: on, off, atau menit"), ("ai", "Tanya AI"), ("link", "Buka aplikasi"), ("aplikasi", "Pasang aplikasi Android"), ("update", "Periksa pembaruan"), ("restart", "Mulai ulang"), ("reset", "Kembalikan setelan deteksi"), ("help", "Semua perintah"))
+MAIN = ("menu", "foto", "live", "analisa", "kejadian", "komando", "siaga", "normal", "sirine", "stop", "darurat", "ptz", "pdf", "status", "link", "aplikasi", "help")   # yang tampil di daftar "/"; sisanya tetap berfungsi
 QUICK = {"start": "menu", "menu": "menu", "help": "help", "bantuan": "help", "foto": "photo", "cek": "photo", "klip": "clip:last", "video": "video", "live": "live", "analisa": "analyze", "profil": "analyze", "orang": "analyze",
-         "kejadian": "events", "events": "events", "terakhir": "clip:last", "status": "status", "link": "link", "remote": "link", "luar": "link", "laporan": "report", "pdf": "report", "timelapse": "flash", "restart": "restart:ask",
+         "kejadian": "events", "events": "events", "terakhir": "clip:last", "status": "status", "link": "link", "aplikasi": "apk", "apk": "apk", "android": "apk", "remote": "link", "luar": "link", "laporan": "report", "pdf": "report", "timelapse": "flash", "restart": "restart:ask",
          "sweep": "sweep", "putaran": "sweep", "keluarga": "faces", "wajah": "faces", "plat": "plates", "reset": "reset:ask", "home": "ptz:home", "stop": "siren:off", "matikan": "siren:off", "analitik": "stats", "analytics": "stats",
          "ringkas": "recap", "summary": "recap", "drive": "drive", "pulihkan": "pulih:ask", "sync": "sync", "cari": "seek:", "temu": "seek:", "hunt": "hunt", "carikamera": "hunt", "audit": "audit", "bersih": "clean", "perf": "clean", "audio": "audio", "hud": "hud", "pengaturan": "settings", "setelan": "settings", "atur": "settings",
          "normal": "mode:normal", "komando": "command", "insiden": "command", "darurat": "sos:ask", "sos": "sos:ask", "kinerja": "kpi", "kpi": "kpi", "cuaca": "weather", "gempa": "weather", "kontak": "contacts",
@@ -235,6 +235,7 @@ class Bot:
 
     def say(self, chat, text, rows=None, raw: bytes = b""):
         """Tampilkan satu layar: mengubah layar yang sedang dipakai, atau mengirim pesan baru."""
+        self.ctx.said = text
         keys, c = keyboard(self._rows(chat, rows)), self.ctx
         mid = getattr(c, "mid", 0)
         if mid:
@@ -645,6 +646,11 @@ class Bot:
             code = auth.new_code()
             urls = base_urls()
             self.say(chat, "Tautan masuk sekali pakai, berlaku 10 menit. Jangan diteruskan ke orang lain.\n\n" + "\n\n".join(f"{n}:\n{u}/#kode={code}" for n, u in urls), [[("☰ Menu", "menu")]])
+        elif cmd == "apk":
+            if not hp.send_apk(str(chat), tg):
+                return "Aplikasi Android belum ada di versi ini."
+            self.ctx.mid = 0
+            return "📲 File aplikasi Android dikirim di atas."
         elif cmd == "update":
             self.say(chat, updater.apply(force=True))
         elif cmd == "restart":
@@ -750,70 +756,87 @@ class Bot:
             if msg and (msg.get("text") or "").startswith("/") and time.time() - self.told.get(chat, 0) > 3600 and len(self.told) < 50:
                 self.told[chat] = time.time()
                 log.warning("Perintah Telegram dari chat %s ditolak karena bukan chat yang terdaftar", chat)
+                aktivitas.add(str(user.get("first_name", "?")), f"bot Telegram, chat {chat}", "Orang tak terdaftar mencoba bot", msg["text"][:60], "ditolak")
                 self.say(chat, f"Chat ini belum terdaftar, jadi perintahnya tidak dijalankan.\nID chat ini: {chat}\nKalau ini HP pemilik CCTV, isi di aplikasi: Atur > Notifikasi > ID chat Telegram.")
             return
+        self.ctx.said = ""
         try:
-            if cb:
-                try:
-                    tg("answerCallbackQuery", callback_query_id=cb["id"], text="⏳ Diproses...")
-                except urllib.error.HTTPError as e:
-                    if e.code == 400:  # ditekan saat laptop mati: sirine atau gerak kamera tidak boleh menyusul berjam-jam kemudian
-                        return self.say(chat, "Tombol tadi ditekan saat laptop tidak tersambung, jadi tidak dijalankan. Tekan lagi kalau masih perlu.", home_keys())
-                except Exception:
-                    pass
-                self.wait.pop(str(chat), None)
-                self.reply(chat, self.act(chat, cb.get("data", ""), who))
-                return
-            voice = msg.get("voice") or msg.get("audio") or msg.get("video_note")
-            text = (msg.get("text") or "").strip()
-            picture = (msg["photo"][-1] if msg.get("photo") else None) or (msg.get("document") if str((msg.get("document") or {}).get("mime_type", "")).startswith("image/") else None)
-            asked, what, value = self.wait.pop(str(chat), (0, "", ""))
-            if voice:
-                self.say(chat, "🎙 Diteruskan ke speaker kamera...")
-                self.voice(chat, voice["file_id"])
-            elif picture:
-                name = (msg.get("caption") or "").strip()
-                name = name[6:].strip() if name.lower().startswith("wajah ") else name
-                if name:
-                    self.face(chat, picture["file_id"], name)
-                else:
-                    self.expect(chat, "wajah", picture["file_id"])
-                    self.say(chat, "Siapa nama orang di foto ini? Ketik namanya untuk disimpan sebagai orang yang dikenal.", [[("Batal", "menu")]])
-            elif text in QUICK_KEYS:
-                self.reply(chat, self.act(chat, QUICK_KEYS[text], who))
-            elif text.split("@")[0].lower() == "/start":
-                self.quick_keys(chat, f"👋 CCTV versi {VERSION} siap. Tombol cepat ada di bawah kolom ketik.")
-                self.home(chat)
-            elif text.startswith("/"):
-                if text.lower().startswith("/ezviz set"):
-                    try:
-                        tg("deleteMessage", chat_id=chat, message_id=msg.get("message_id"))  # berisi password
-                    except Exception:
-                        pass
-                self.reply(chat, self.act(chat, command(text), who))
-            elif text and what and time.time() - asked < 300:
-                if what == "wajah":
-                    self.face(chat, value, text)
-                elif what == "tinggi":
-                    cm = "".join(c for c in text.split(",")[0].split(".")[0] if c.isdigit())
-                    self.reply(chat, self.act(chat, f"tall:{cm}" if cm else "tall", who))
-                else:
-                    self.reply(chat, self.act(chat, {"kota": "city:", "jaga": "duty:on:", "benda": "find:", "ciri": "who:", "kalimat": "seek:"}.get(what, "savepos:") + text, who))
-            elif text and len(text.split()) <= 2 and command(text) and text.split()[0].lower() not in ("ai", "orang", "normal"):
-                self.reply(chat, self.act(chat, command(text), who))  # "foto" atau "lampu mati" tanpa garis miring
-            elif text:
-                if ai.ready():
-                    self.say(chat, ai.question(text), [[("☰ Menu", "menu")]])
-                else:
-                    self.say(chat, "Asisten AI belum diatur, jadi pertanyaan belum bisa dijawab. Isi API key di aplikasi: Atur > Asisten AI. Perintah lain ada di tombol ini:", home_keys())
-            elif any(k in msg for k in ("sticker", "video", "document", "location", "contact", "animation", "poll", "dice", "venue")):
-                self.say(chat, "Jenis pesan ini tidak dipakai CCTV. Yang bisa: pesan suara untuk speaker kamera, foto wajah untuk orang yang dikenal, teks untuk bertanya, atau tombol ini:", home_keys())
+            self._handle(chat, cb, msg, who)
         except Exception as e:
             log.warning("Perintah Telegram gagal: %s", e)
             try:
                 self.say(chat, f"⚠️ Belum berhasil: {mask(e)[:200] or 'tidak ada jawaban, coba lagi sebentar'}", [BACK])
             except Exception:
                 pass
+        if str(chat) != cfg.telegram_chat.split(",")[0].strip():      # chat utama sudah melihatnya langsung, yang lain dilaporkan ke sana
+            aktivitas.add(who.partition(":")[2], "bot Telegram, chat lain", "Memakai bot", self._typed(cb, msg), self.ctx.said[:600])
+
+    @staticmethod
+    def _typed(cb: dict | None, msg: dict | None) -> str:
+        if cb:
+            keys = (((cb.get("message") or {}).get("reply_markup") or {}).get("inline_keyboard")) or []
+            return "tombol " + next((b["text"] for row in keys for b in row if b.get("callback_data") == cb.get("data")), cb.get("data", ""))
+        t = (msg.get("text") or msg.get("caption") or "").strip()
+        if t.lower().startswith("/ezviz"):
+            return "/ezviz " + aktivitas.HIDDEN
+        return t[:300] or next((n for k, n in (("voice", "pesan suara"), ("audio", "pesan suara"), ("video_note", "pesan suara"), ("photo", "foto"), ("document", "file")) if k in msg), "pesan lain")
+
+    def _handle(self, chat, cb: dict | None, msg: dict | None, who: str):
+        if cb:
+            try:
+                tg("answerCallbackQuery", callback_query_id=cb["id"], text="⏳ Diproses...")
+            except urllib.error.HTTPError as e:
+                if e.code == 400:  # ditekan saat laptop mati: sirine atau gerak kamera tidak boleh menyusul berjam-jam kemudian
+                    return self.say(chat, "Tombol tadi ditekan saat laptop tidak tersambung, jadi tidak dijalankan. Tekan lagi kalau masih perlu.", home_keys())
+            except Exception:
+                pass
+            self.wait.pop(str(chat), None)
+            self.reply(chat, self.act(chat, cb.get("data", ""), who))
+            return
+        voice = msg.get("voice") or msg.get("audio") or msg.get("video_note")
+        text = (msg.get("text") or "").strip()
+        picture = (msg["photo"][-1] if msg.get("photo") else None) or (msg.get("document") if str((msg.get("document") or {}).get("mime_type", "")).startswith("image/") else None)
+        asked, what, value = self.wait.pop(str(chat), (0, "", ""))
+        if voice:
+            self.say(chat, "🎙 Diteruskan ke speaker kamera...")
+            self.voice(chat, voice["file_id"])
+        elif picture:
+            name = (msg.get("caption") or "").strip()
+            name = name[6:].strip() if name.lower().startswith("wajah ") else name
+            if name:
+                self.face(chat, picture["file_id"], name)
+            else:
+                self.expect(chat, "wajah", picture["file_id"])
+                self.say(chat, "Siapa nama orang di foto ini? Ketik namanya untuk disimpan sebagai orang yang dikenal.", [[("Batal", "menu")]])
+        elif text in QUICK_KEYS:
+            self.reply(chat, self.act(chat, QUICK_KEYS[text], who))
+        elif text.split("@")[0].lower() == "/start":
+            self.quick_keys(chat, f"👋 CCTV versi {VERSION} siap. Tombol cepat ada di bawah kolom ketik.")
+            self.home(chat)
+        elif text.startswith("/"):
+            if text.lower().startswith("/ezviz set"):
+                try:
+                    tg("deleteMessage", chat_id=chat, message_id=msg.get("message_id"))  # berisi password
+                except Exception:
+                    pass
+            self.reply(chat, self.act(chat, command(text), who))
+        elif text and what and time.time() - asked < 300:
+            if what == "wajah":
+                self.face(chat, value, text)
+            elif what == "tinggi":
+                cm = "".join(c for c in text.split(",")[0].split(".")[0] if c.isdigit())
+                self.reply(chat, self.act(chat, f"tall:{cm}" if cm else "tall", who))
+            else:
+                self.reply(chat, self.act(chat, {"kota": "city:", "jaga": "duty:on:", "benda": "find:", "ciri": "who:", "kalimat": "seek:"}.get(what, "savepos:") + text, who))
+        elif text and len(text.split()) <= 2 and command(text) and text.split()[0].lower() not in ("ai", "orang", "normal"):
+            self.reply(chat, self.act(chat, command(text), who))  # "foto" atau "lampu mati" tanpa garis miring
+        elif text:
+            if ai.ready():
+                self.say(chat, ai.question(text), [[("☰ Menu", "menu")]])
+            else:
+                self.say(chat, "Asisten AI belum diatur, jadi pertanyaan belum bisa dijawab. Isi API key di aplikasi: Atur > Asisten AI. Perintah lain ada di tombol ini:", home_keys())
+        elif any(k in msg for k in ("sticker", "video", "document", "location", "contact", "animation", "poll", "dice", "venue")):
+            self.say(chat, "Jenis pesan ini tidak dipakai CCTV. Yang bisa: pesan suara untuk speaker kamera, foto wajah untuk orang yang dikenal, teks untuk bertanya, atau tombol ini:", home_keys())
 
     def reply(self, chat, note: str | None):
         """Setiap tombol dan perintah selalu dijawab, dan tombol kelompoknya tetap tampil."""
@@ -841,6 +864,12 @@ class Bot:
                     log.warning("Salam versi baru belum terkirim: %s", mask(e)[:120])
                     if getattr(e, "code", 0) in (400, 403):
                         db.set_meta("bot_versi", VERSION)
+                try:
+                    hp.offer_apk()
+                except OSError as e:
+                    log.warning("Aplikasi Android belum terkirim: %s", mask(e)[:120])
+                    if getattr(e, "code", 0) in (400, 403):
+                        db.set_meta("apk_terkirim", str(hp.apk().get("code")))
                 b = live_button()
                 if b and b["web_app"]["url"] != shown:  # tombol Live di samping kolom ketik, mengikuti link yang berubah
                     shown = b["web_app"]["url"]

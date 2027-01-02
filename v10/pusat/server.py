@@ -35,6 +35,7 @@ CSP = ("default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; 
        "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("application/vnd.android.package-archive", ".apk")
 
 
 def console_port() -> int:
@@ -197,8 +198,11 @@ def listen_only(sdp: str) -> str:
 def build() -> FastAPI:
     a = FastAPI(title="Satpam", docs_url=None, redoc_url=None, openapi_url=None)
     _common(a, 12_000_000)
+    from . import aktivitas, hp
     from .compat import mount, old_events
     mount(a)
+    hp.mount(a)
+    a.add_middleware(aktivitas.Recorder)      # dipasang terakhir supaya paling luar
     V, A, O = Depends(viewer), Depends(admin), Depends(officer)
 
     def secure(r: Request) -> bool:
@@ -835,6 +839,8 @@ def build_console() -> FastAPI:
     @c.get("/{name}")
     def files(name: str):
         return page(name if name in ("laptop.js", "style.css", "icon.svg", "huruf.ttf") else "-")
+    from . import aktivitas
+    c.add_middleware(aktivitas.Recorder, place="layar laptop")
     return c
 
 

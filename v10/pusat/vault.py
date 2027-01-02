@@ -417,7 +417,7 @@ def backup_db(stop: threading.Event):
         tmp.unlink(missing_ok=True)
         db.copy_to(tmp)
         con = sqlite3.connect(tmp)
-        con.executescript("DELETE FROM sessions; DELETE FROM outbox;")
+        con.executescript("DELETE FROM sessions; DELETE FROM outbox; DELETE FROM activity;")
         con.commit()
         con.execute("VACUUM")
         con.close()

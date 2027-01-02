@@ -164,7 +164,7 @@ def note_pids(ev: threading.Event):
 
 
 def start_services():
-    from . import alerts, auth, backup, cuaca, deps, komando, lama, periksa, pulih, report, selfset, suara, tunnel, updater, vault
+    from . import aktivitas, alerts, auth, backup, cuaca, deps, komando, lama, periksa, pulih, report, selfset, suara, tunnel, updater, vault
     from .bot import bot
     from .camera import hub, keeper, reader
     from .detect import detector
@@ -176,6 +176,7 @@ def start_services():
     log.info("Satpam %s menyala", VERSION)
     for ch in ("telegram", "discord", "wa"):
         service(f"kirim-{ch}", alerts.worker, ch, stop)
+    service("aktivitas", aktivitas.loop, stop)
     if last_stop == "ya":
         alerts.send("🔌 CCTV menyala lagi setelah berhenti mendadak (listrik mati atau laptop dimulai ulang).")
     service("penjaga", keeper.loop, stop)
@@ -295,7 +296,7 @@ def follow_supervisor():
 def main():
     from . import server
     if "--periksa" in sys.argv:  # dipakai sebelum memasang versi baru
-        from . import ai, alerts, auth, backup, bot, camera, cari, catat, cuaca, deps, detect, diagnosa, komando, lama, periksa, pulih, record, report, selfset, siren, suara, tunnel, updater, vault  # noqa: F401
+        from . import ai, aktivitas, alerts, auth, backup, bot, camera, cari, catat, cuaca, deps, detect, diagnosa, hp, komando, lama, periksa, pulih, record, report, selfset, siren, suara, tunnel, updater, vault  # noqa: F401
         server.build()
         status()
         print("OK", VERSION)

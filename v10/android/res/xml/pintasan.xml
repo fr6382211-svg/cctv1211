@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="sirine" android:enabled="true" android:icon="@drawable/tanda" android:shortcutShortLabel="@string/sirine">
+        <intent android:action="sirine" android:targetPackage="id.cctvsatpam.app" android:targetClass="id.cctvsatpam.app.Main" />
+    </shortcut>
+    <shortcut android:shortcutId="atur" android:enabled="true" android:icon="@drawable/tanda" android:shortcutShortLabel="@string/atur">
+        <intent android:action="atur" android:targetPackage="id.cctvsatpam.app" android:targetClass="id.cctvsatpam.app.Main" />
+    </shortcut>
+</shortcuts>
