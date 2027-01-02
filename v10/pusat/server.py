@@ -20,7 +20,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import VERSION, ai, alerts, app as application, auth, benda, camera, cari, ciri, cuaca, ketelitian, komando, ramai, report, selfset, tunnel, updater, vault
+from . import VERSION, ai, alerts, app as application, auth, benda, berkas, camera, cari, ciri, cuaca, ketelitian, komando, periksa, pulih, ramai, report, selfset, tunnel, updater, vault
 from . import drive
 from .core import cfg, log, mask
 from .detect import detector
@@ -552,6 +552,20 @@ def build() -> FastAPI:
     def evidence(eid: str, s=O):
         ok, msg = komando.check_evidence(eid)
         return {"ok": ok, "message": msg}
+
+    @a.get("/api/incidents/{eid}/file")
+    def case_file(eid: str, kind: str = "pdf", s=O):
+        p = berkas.pack(eid) if kind == "zip" else berkas.pdf(eid)
+        db.audit(s["name"], "unduh berkas kejadian", p.name)
+        return send_file(p, p.name)
+
+    @a.get("/api/check")
+    def check_last(s=A):
+        return {"last": periksa.last(), "repair": pulih.report()}
+
+    @a.post("/api/check")
+    def check_now(s=A):
+        return periksa.run()
 
     @a.post("/api/emergency")
     async def emergency(r: Request, s=O):

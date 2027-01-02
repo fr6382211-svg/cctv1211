@@ -447,6 +447,7 @@ class Ptz:
         self._move = threading.Lock()
         self._halt = threading.Event()
         self._until = 0.0
+        self.followed = 0.0   # lama mengikuti orang pada putaran terakhir
         self.turns = 0        # bertambah tiap kamera bergerak: gambar sebelum dan sesudahnya tidak bisa dibandingkan
 
     @property
@@ -521,6 +522,7 @@ class Ptz:
 
     def stop(self):
         self._halt.set()
+        self.turns += 1       # putaran otomatis yang sedang berjalan ikut berhenti
         self._stop_cmd()
 
     def move(self, direction: str, seconds: float | None = None):
@@ -585,10 +587,48 @@ class Ptz:
                 pass
             db.x("DELETE FROM presets WHERE id=?", pid)
 
-    def patrol(self) -> tuple[bool, str]:
-        """Sapu kiri, kanan, lalu kembali ke posisi utama. Tanpa posisi utama, tempat semula ditandai dulu di kamera."""
-        t, token, was = cfg.patrol_turn, "", self.at
+    def patrol(self, look=None, follow: float = 60) -> tuple[bool, str]:
+        """Sapu kiri, kanan, lalu kembali ke posisi utama. Tanpa posisi utama, tempat semula ditandai dulu di kamera.
+        look: mengembalikan letak mendatar orang di gambar (0 sampai 1) atau None. Bila ada orang, kamera berhenti dan mengikutinya."""
+        t, token, was, net, mine = cfg.patrol_turn, "", self.at, 0.0, 0
+        self.followed = 0.0
         home = db.one("SELECT 1 FROM presets WHERE home=1")
+
+        def go(side: str, sec: float):
+            nonlocal net, mine
+            if self.turns != mine:      # orang menggerakkan kamera dari aplikasi: putaran mengalah
+                raise InterruptedError
+            sec = min(8.0, max(0.1, sec))
+            mine += 1
+            self.move(side, sec)
+            net += sec if side == "kanan" else -sec
+
+        def settle():
+            while self.moving:
+                time.sleep(.1)
+
+        def chase():
+            began, lost, bad, before = time.time(), 0, 0, None
+            while time.time() - began < follow and lost < 2:
+                settle()
+                x = look()
+                if self.turns != mine:
+                    raise InterruptedError
+                if x is None:
+                    lost += 1
+                    continue
+                lost, self.followed = 0, max(1.0, time.time() - began)
+                off = x - .5
+                if before is not None:
+                    bad = bad + 1 if off * before > 0 and abs(off) > abs(before) + .05 else 0
+                    before = None
+                side = "kanan" if off > 0 else "kiri"
+                if abs(off) > .18 and bad < 2 and abs(net + (t if off > 0 else -t) * .4) < t * 1.6:
+                    before = off
+                    go(side, max(.15, t * abs(off) * .8))
+                else:
+                    time.sleep(.5)
+
         try:
             if not home:
                 old = db.meta("posisi_semula")
@@ -599,10 +639,21 @@ class Ptz:
                     db.set_meta("posisi_semula", token)
                 except RuntimeError:
                     db.set_meta("posisi_semula", "")
-            self.move("kiri", t)
-            time.sleep(1.5)
-            self.move("kanan", min(8, t * 2))
-            time.sleep(1.5)
+            mine = self.turns
+            if look:
+                for side in ("kiri", "kiri", "kanan", "kanan", "kanan", "kanan"):
+                    go(side, t / 2)
+                    settle()
+                    if not self.followed and look() is not None:
+                        chase()
+                        if self.followed:
+                            break     # sesudah mengikuti orang, kamera pulang dulu
+            else:
+                for side, sec in (("kiri", t), ("kanan", t * 2)):
+                    go(side, sec)
+                    time.sleep(1.5)
+            if self.turns != mine:
+                raise InterruptedError
             if home:
                 self.goto()
                 time.sleep(4)
@@ -612,11 +663,19 @@ class Ptz:
                 time.sleep(4)
                 self.at = was
             else:
-                self.move("kiri", t)
+                if abs(net) > .05:
+                    self.move("kiri" if net > 0 else "kanan", abs(net))
                 time.sleep(1.5)
                 self.at = was
             return True, "Putaran selesai"
+        except InterruptedError:
+            return False, "Putaran dihentikan karena kamera digerakkan orang"
         except RuntimeError as e:
+            if home and net:      # gagal di tengah jalan: jangan tinggalkan kamera menghadap ke samping
+                try:
+                    self.goto()
+                except RuntimeError:
+                    pass
             return False, str(e)
 
 
