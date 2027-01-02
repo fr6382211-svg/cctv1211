@@ -139,6 +139,11 @@ def discord():
         return False, _why(e)
 
 
+def assistant():
+    from . import ai
+    return ai.check()
+
+
 def notes():
     return (True, "utuh") if db.one("PRAGMA quick_check(1)")["quick_check"] == "ok" else (False, "rusak, pulihkan dari Google Drive lewat /pulihkan")
 
@@ -193,7 +198,7 @@ def _laptop(siren) -> tuple[bool, str]:
         return False, str(e)[:60] or "tidak bisa dipakai"
 
 
-CHECKS = (("Kamera", camera_), ("Suara", sound), ("Deteksi", detection), ("Rekaman", recording), ("Google Drive", drive_), ("Telegram", telegram), ("Discord", discord), ("Catatan", notes), ("Disk", disk), ("Sirine", siren_))
+CHECKS = (("Kamera", camera_), ("Suara", sound), ("Deteksi", detection), ("Rekaman", recording), ("Google Drive", drive_), ("Telegram", telegram), ("Discord", discord), ("Asisten AI", assistant), ("Catatan", notes), ("Disk", disk), ("Sirine", siren_))
 
 
 def _one(name: str, fn) -> dict:

@@ -1,47 +1,166 @@
 """Asisten AI (opsional, teks saja). Gambar tidak pernah dikirim ke luar."""
 from __future__ import annotations
 
+import http.client as http_client
 import json
+import random
 import re
 import threading
 import time
 import urllib.error
+import urllib.parse
+from email.utils import parsedate_to_datetime
 
 from .alerts import http
-from .core import cfg
+from .core import cfg, log
 from .profile import describe
 from .store import db
 
-_rest: dict[str, float] = {}
+RETRY = (408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529)      # gangguan sesaat; selain ini mengulang tidak akan membantu
+DENIED = (401, 402, 403)
+TRIES = 2                          # per model dan kunci, lalu pindah ke cadangan
+_rest: dict[tuple, tuple[float, bool]] = {}      # (alamat, model atau '', kunci atau '') -> (sampai kapan, hanya gangguan sesaat)
 _lock = threading.Lock()
 last_error = ""
+state = {"model": "", "at": 0.0, "switched": "", "calls": 0, "failed": 0}
+
+
+class _Stop(Exception):
+    """Jalur ini tidak bisa dipakai sekarang. Pindah ke jalur berikutnya."""
 
 
 def ready() -> bool:
-    return bool(cfg.ai_keys)
+    return bool(cfg.ai_keys or (cfg.ai2_url and cfg.ai2_model and cfg.ai2_keys))
 
 
-def ask(prompt: str, system: str = "", max_tokens: int = 700) -> str:
+def _list(text: str) -> list[str]:
+    return [x.strip() for x in text.split(",") if x.strip()]
+
+
+def routes() -> list[tuple[str, str, str]]:
+    """(alamat, model, kunci) menurut urutan dicoba: model utama, model cadangan, lalu layanan cadangan bila diisi."""
+    out = [(cfg.ai_url.rstrip("/"), m, k) for m in dict.fromkeys(_list(cfg.ai_model)[:1] + _list(cfg.ai_backup)) for k in _list(cfg.ai_keys)]
+    if cfg.ai2_url:
+        out += [(cfg.ai2_url.rstrip("/"), m, k) for m in _list(cfg.ai2_model) for k in _list(cfg.ai2_keys)]
+    return out
+
+
+def _resting(url: str, model: str, key: str, urgent: bool) -> bool:
+    now = time.time()
+    return any(t > now and not (urgent and brief) for t, brief in (_rest.get(k, (0, True)) for k in ((url, "", key), (url, model, ""), (url, model, key))))
+
+
+def _pause(where: tuple, seconds: float, brief: bool):
+    with _lock:
+        _rest[where] = (time.time() + seconds, brief)
+
+
+def _after(e: urllib.error.HTTPError) -> float | None:
+    """Isi header Retry-After dalam detik, bila ada."""
+    raw = (e.headers.get("Retry-After") or "") if e.headers else ""
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        try:
+            return max(0.0, parsedate_to_datetime(raw).timestamp() - time.time())
+        except (TypeError, ValueError):
+            return None
+
+
+def _once(url: str, model: str, key: str, msgs: list, max_tokens: int, timeout: float) -> str:
+    d = json.loads(http(url + "/chat/completions", {"model": model, "messages": msgs, "max_tokens": max_tokens}, {"Authorization": f"Bearer {key}"}, timeout=timeout))
+    if not isinstance(d, dict) or not d.get("choices"):      # sebagian layanan membalas 200 berisi pesan kesalahan
+        raise ValueError("jawaban tidak dikenal")
+    return re.sub(r"<think>.*?(</think>|$)", "", str((d["choices"][0].get("message") or {}).get("content") or ""), flags=re.S).strip()
+
+
+def _try(route: tuple[str, str, str], msgs: list, max_tokens: int, end: float) -> str:
+    """Satu jalur, diulang bila gangguannya sesaat. Melempar _Stop bila harus pindah."""
+    url, model, key = route
+    for n in range(TRIES):
+        left = end - time.time()
+        if left < 2:
+            raise _Stop("waktunya habis")
+        wait = None
+        try:
+            text = _once(url, model, key, msgs, max_tokens, min(25, left))
+            if text:
+                return text
+            raise _Stop("menjawab kosong")
+        except urllib.error.HTTPError as e:
+            why = f"HTTP {e.code}"
+            if e.code in DENIED:
+                _pause((url, "", key), 600, False)
+                raise _Stop(why + ", kunci ditolak atau saldonya habis") from None
+            if e.code not in RETRY:      # misalnya model tidak dikenal: kunci lain juga akan ditolak
+                _pause((url, model, ""), 900, False)
+                raise _Stop(why) from None
+            wait = _after(e)
+            if e.code == 429 and (wait is None or wait > 5):
+                _pause(route, min(3600, wait or 60), True)
+                raise _Stop(why + ", batas pemakaian tercapai") from None
+        except _Stop:
+            raise
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, http_client.HTTPException) as e:
+            why = "tidak terjangkau" if isinstance(e, OSError) else "jawabannya rusak"
+        pause = wait if wait is not None else 2 ** n * random.uniform(.5, 1)
+        if n + 1 == TRIES or time.time() + pause + 2 > end:
+            _pause(route, 60, True)
+            raise _Stop(why)
+        time.sleep(pause)
+    raise _Stop("tidak menjawab")
+
+
+def ask(prompt: str, system: str = "", max_tokens: int = 700, budget: float = 40, urgent: bool = False) -> str:
+    """Jawaban AI, atau kosong bila semua jalur gagal. budget: paling lama menunggu dalam detik, untuk semua percobaan.
+    urgent: ditunggu orang, jadi jalur yang baru saja terganggu sesaat tetap dicoba."""
     global last_error
     msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
-    for key in [k.strip() for k in cfg.ai_keys.split(",") if k.strip()]:
-        if time.time() < _rest.get(key, 0):
+    end, failed = time.time() + budget, []
+    for route in routes():
+        if _resting(*route, urgent):
             continue
+        if end - time.time() < 2:
+            break
         try:
-            d = json.loads(http(cfg.ai_url.rstrip("/") + "/chat/completions", {"model": cfg.ai_model, "messages": msgs, "max_tokens": max_tokens},
-                                {"Authorization": f"Bearer {key}"}, timeout=30))
-            text = re.sub(r"<think>.*?</think>", "", str(d["choices"][0]["message"].get("content") or ""), flags=re.S).strip()
-            if text:
-                last_error = ""
-                return text
-            last_error = "AI menjawab kosong"
-        except urllib.error.HTTPError as e:
-            last_error = f"AI menolak (HTTP {e.code})"
-            with _lock:
-                _rest[key] = time.time() + (600 if e.code in (401, 402, 403) else 60)
-        except Exception as e:
-            last_error = f"AI tidak terjangkau ({e.__class__.__name__})"
+            text = _try(route, msgs, max_tokens, end)
+        except _Stop as e:
+            failed.append(f"{route[1]}: {e}")
+            log.warning("AI %s di %s gagal: %s", route[1], urllib.parse.urlsplit(route[0]).hostname, e)
+            continue
+        with _lock:
+            state.update(model=route[1], at=time.time(), calls=state["calls"] + 1, switched=failed[-1] if failed else "")
+        if failed:
+            log.info("AI dijawab oleh %s", route[1])
+        last_error = ""
+        return text
+    with _lock:
+        state["failed"] += 1
+    if failed:
+        last_error = "AI gagal, " + failed[-1]
+    elif not last_error:
+        last_error = "AI sedang diistirahatkan sebentar"
     return ""
+
+
+def check() -> tuple[bool | None, str]:
+    """Coba tiap model sekali, untuk periksa diri."""
+    if not ready():
+        return None, "belum diatur"
+    good, bad = [], []
+    for url, model in dict.fromkeys((u, m) for u, m, _ in routes()):
+        why = ""
+        for key in (k for u, m, k in routes() if (u, m) == (url, model)):
+            try:
+                _try((url, model, key), [{"role": "user", "content": "Balas satu kata: siap"}], 200, time.time() + 20)
+                break
+            except _Stop as e:
+                why = str(e)
+        else:
+            bad.append(f"{model} gagal ({why})")
+            continue
+        good.append(model)
+    return bool(good), ", ".join(([f"{' dan '.join(good)} menjawab"] if good else []) + bad)
 
 
 def events_text(hours: float = 24, limit: int = 120) -> str:
@@ -56,5 +175,9 @@ def plates_text(n: int = 12) -> str:
 def question(q: str) -> str:
     if not ready():
         return "Asisten AI belum diatur. Isi API key di Atur > Asisten AI."
-    return ask(f"Catatan kejadian CCTV 48 jam terakhir:\n{events_text(48) or '(tidak ada kejadian)'}\n\nPlat yang paling sering terlihat: {plates_text() or '(belum ada)'}\n\nPertanyaan pemilik rumah: {q[:600]}",
-               "Jawab singkat dalam bahasa Indonesia. Pakai hanya catatan yang diberikan. Kalau catatannya tidak memuat jawabannya, katakan begitu.") or f"Maaf, {last_error or 'AI sedang tidak menjawab'}."
+    got = ask(f"Catatan kejadian CCTV 48 jam terakhir:\n{events_text(48) or '(tidak ada kejadian)'}\n\nPlat yang paling sering terlihat: {plates_text() or '(belum ada)'}\n\nPertanyaan pemilik rumah: {q[:600]}",
+              "Jawab singkat dalam bahasa Indonesia. Pakai hanya catatan yang diberikan. Kalau catatannya tidak memuat jawabannya, katakan begitu.", urgent=True)
+    if got:
+        return got
+    rows = events_text(24, 10)
+    return f"Maaf, AI sedang tidak menjawab ({last_error})." + (f"\nIni kejadian terakhir dari catatan laptop:\n{rows}" if rows else "\nTidak ada kejadian dalam 24 jam terakhir.")

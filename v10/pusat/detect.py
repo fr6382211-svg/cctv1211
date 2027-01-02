@@ -833,7 +833,7 @@ class Detector:
             raise ValueError("Mode privasi aktif, kamera ditutup")
         if not reader.online() or reader.frame is None:
             raise ValueError("Kamera sedang tidak tersambung")
-        ask = (lambda w: ai.ask(w, "Terjemahkan nama benda ini ke bahasa Inggris, satu sampai tiga sinonim dipisah koma. Jawab kata bendanya saja.", 40)) if ai.ready() else None
+        ask = (lambda w: ai.ask(w, "Terjemahkan nama benda ini ke bahasa Inggris, satu sampai tiga sinonim dipisah koma. Jawab kata bendanya saja.", 40, budget=15, urgent=True)) if ai.ready() else None
         return benda.find(blur_zones(reader.frame), word, ask)
 
     def analyze(self) -> dict:
@@ -1402,7 +1402,7 @@ class Detector:
             return ""
         self._story_at = time.time()
         facts = f"{self.caption(ev)}\nTingkat: {ev['level']}\nLama: {max(1, round(ev['seen'] - ev['start']))} detik"
-        return ai.ask(facts, "Kamu petugas CCTV rumah. Ringkas kejadian ini dalam 2 sampai 3 kalimat bahasa Indonesia, hanya dari data yang diberikan, lalu satu saran tindakan. Jangan menambah fakta. Tanpa format.", 300)[:600]
+        return ai.ask(facts, "Kamu petugas CCTV rumah. Ringkas kejadian ini dalam 2 sampai 3 kalimat bahasa Indonesia, hanya dari data yang diberikan, lalu satu saran tindakan. Jangan menambah fakta. Tanpa format.", 300, budget=15)[:600]
 
     def _clip(self, ev: dict):
         story = ""

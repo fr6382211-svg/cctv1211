@@ -452,7 +452,7 @@ class Bot:
             busy = max(range(24), key=lambda h: s["hours"][h])
             text = report.summary(s, start) + (f"\nPaling ramai jam {busy:02d}.00, {s['hours'][busy]} kejadian." if s["hours"][busy] else "")
             if cmd == "recap" and ai.ready():
-                text = ai.ask(f"{text}\n\nCatatan:\n{ai.events_text(24)}", "Ringkas keadaan rumah hari ini dalam 4 sampai 5 kalimat bahasa Indonesia, hanya dari data ini. Tanpa format.") or text
+                text = ai.ask(f"{text}\n\nCatatan:\n{ai.events_text(24)}", "Ringkas keadaan rumah hari ini dalam 4 sampai 5 kalimat bahasa Indonesia, hanya dari data ini. Tanpa format.", urgent=True) or text
             self.say(chat, text, [[("🗂 Kejadian", "events"), ("📋 PDF", "report")], BACK])
         elif cmd == "drive":
             self.say(chat, drive_text(), [[("☁️ Kirim sekarang", "sync"), ("🧹 Rapikan disk", "clean")], [("♻️ Pulihkan catatan", "pulih:ask")], BACK])
@@ -516,7 +516,7 @@ class Bot:
             else:
                 self.say(chat, "Gambar hari ini belum cukup. Butuh sekitar 30 menit sejak kamera menyala.")
         elif cmd == "ai":
-            self.say(chat, ai.question(arg) if arg else ("🤖 AI siap. Ketik pertanyaan apa saja, contoh: siapa yang datang semalam?" if ai.ready() else "AI belum diatur. Isi API key di aplikasi: Atur > Asisten AI.") + (f"\nKendala terakhir: {ai.last_error}" if ai.last_error and not arg else ""), [[("☰ Menu", "menu")]])
+            self.say(chat, ai.question(arg) if arg else ("🤖 AI siap. Ketik pertanyaan apa saja, contoh: siapa yang datang semalam?" if ai.ready() else "AI belum diatur. Isi API key di aplikasi: Atur > Asisten AI.") + (f"\nTerakhir dijawab {ai.state['model']}." if ai.state["model"] and not arg else "") + (f"\nKendala terakhir: {ai.last_error or ai.state['switched']}" if (ai.last_error or ai.state["switched"]) and not arg else ""), [[("☰ Menu", "menu")]])
         elif cmd == "reset":
             if arg == "ask":
                 self.say(chat, "Kembalikan semua setelan deteksi ke bawaan? Zona, wajah, dan rekaman tidak berubah.", [[("Ya, kembalikan", "reset:yes"), ("Batal", "menu")]])
