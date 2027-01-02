@@ -6,7 +6,7 @@ import time
 
 from . import alasan, alerts, ketelitian
 from . import profile
-from .core import MEDIA, atomic_write, blur_zones, cfg, log
+from .core import MEDIA, blur_zones, cfg, log, try_write
 from .record import recorder
 from .store import db
 
@@ -43,7 +43,7 @@ def event(kind: str, label: str, level: str, reasons: list, text: str, frame=Non
     rel = ""
     if frame is not None:
         rel = f"{time.strftime('%Y-%m', time.localtime(at))}/{eid}.jpg"
-        atomic_write(MEDIA / rel, picture(frame, box))
+        try_write(MEDIA / rel, picture(frame, box))
     db.set_event(eid, end=at + 2, photo=rel)
     ketelitian.remember(eid, kind, label, box, ketelitian.look(frame, box) if frame is not None and box else [])
     if tell:

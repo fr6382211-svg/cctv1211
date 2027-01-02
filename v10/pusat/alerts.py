@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import html
+from http.client import HTTPException
 import json
 import pathlib
+import sqlite3
 import threading
 import time
 import urllib.error
@@ -15,6 +17,7 @@ from .core import cfg, in_window, log, mask
 from .store import db
 
 MAX_AGE = 24 * 3600
+_done: set[int] = set()      # sudah terkirim tetapi belum bisa dihapus dari antrean
 _wake = {c: threading.Event() for c in ("telegram", "discord", "wa")}
 
 
@@ -36,9 +39,24 @@ def send(text: str, file: pathlib.Path | str = "", kind: str = "", level: str = 
     for ch in channels():
         if only and ch != only:
             continue
-        db.x("INSERT INTO outbox(channel,kind,text,file,extra,created,next) VALUES(?,?,?,?,?,?,?)", ch, kind, text, str(file or ""),
-             json.dumps({"buttons": buttons or [], "level": level, "card": card}, ensure_ascii=False), time.time(), time.time())
+        row = {"channel": ch, "kind": kind, "text": text, "file": str(file or ""), "created": time.time(),
+               "extra": json.dumps({"buttons": buttons or [], "level": level, "card": card}, ensure_ascii=False)}
+        try:
+            db.x("INSERT INTO outbox(channel,kind,text,file,extra,created,next) VALUES(?,?,?,?,?,?,?)", ch, kind, text, row["file"], row["extra"], row["created"], row["created"])
+        except sqlite3.Error as e:      # disk penuh atau catatan rusak: kabarnya tetap dikirim, langsung
+            log.error("Antrean pesan tidak bisa ditulis (%s), dikirim langsung", e)
+            threading.Thread(target=_direct, args=(row,), daemon=True).start()
+            continue
         _wake[ch].set()
+
+
+def _direct(row: dict):
+    for wait in (5, 30, 0):
+        try:
+            return _deliver(row)
+        except Exception as e:
+            log.warning("Pesan langsung %s gagal: %s", row["channel"], mask(e)[:160])
+            time.sleep(wait)
 
 
 def http(url: str, body=None, headers: dict | None = None, timeout: float = 25) -> bytes:
@@ -102,12 +120,13 @@ def embed(text: str, extra: dict, created: float, photo: str = "") -> dict:
     return out
 
 
-def _deliver(row: dict):
-    text, kind = row["text"], row["kind"]
+def _deliver(row: dict, plain: bool = False):
+    """plain: hanya teks, tanpa foto, tombol, dan huruf tebal. Dipakai bila bentuk lengkapnya ditolak."""
+    text, kind = row["text"], "" if plain else row["kind"]
     late = time.time() - row["created"]
     if late > 180:
         text += f"\n(terlambat {round(late / 60)} menit, dikirim setelah internet pulih)"
-    path = pathlib.Path(row["file"]) if row["file"] else None
+    path = pathlib.Path(row["file"]) if row["file"] and not plain else None
     raw = path.read_bytes() if path and path.is_file() else b""
     if kind and not raw:
         kind = ""
@@ -115,7 +134,11 @@ def _deliver(row: dict):
         kind, raw, text = "", b"", text + "\n(Video terlalu besar, lihat di aplikasi.)"
     extra = json.loads(row["extra"])
     ch = row["channel"]
-    if ch == "telegram":
+    if plain and ch == "telegram":
+        tg("sendMessage", chat_id=cfg.telegram_chat.split(",")[0].strip(), text=text[:4000])
+    elif plain and ch == "discord":
+        http(cfg.discord_webhook, {"content": text[:1900], "allowed_mentions": {"parse": []}})
+    elif ch == "telegram":
         base = {"chat_id": cfg.telegram_chat.split(",")[0].strip(), "reply_markup": keyboard(extra.get("buttons"))}
         if kind:
             tg({"photo": "sendPhoto", "video": "sendVideo"}.get(kind, "sendDocument"), file=(kind, path.name, raw), caption=rich(text[:1000]), parse_mode="HTML", **{k: v for k, v in base.items() if v})
@@ -153,8 +176,30 @@ def _wa_down(row: dict, err: str):
         send("📵 Nomor WhatsApp terputus dari Fonnte, jadi notifikasi WhatsApp berhenti. Telegram tetap jalan.\nBuka fonnte.com, masuk, pilih Device lalu Connect, dan pindai kode QR dari WhatsApp di HP.", only="telegram" if "telegram" in channels() else "discord")
 
 
+def _sent(row: dict, ch: str):
+    _done.add(row["id"])
+    db.x("DELETE FROM outbox WHERE id=?", row["id"])
+    _done.discard(row["id"])
+    db.set_meta(f"ok_{ch}", str(time.time()))
+    db.set_meta(f"err_{ch}", "")
+
+
+def _plain(row: dict, err: str) -> bool:
+    """Foto atau tombol yang ditolak tidak boleh ikut menghilangkan kabarnya."""
+    try:
+        _deliver(row, True)
+    except Exception:
+        return False
+    log.warning("Pesan %s dikirim sebagai teks saja: %s", row["channel"], err)
+    _sent(row, row["channel"])
+    return True
+
+
 def worker(ch: str, stop: threading.Event):
     while not stop.is_set():
+        for i in list(_done):      # disk penuh: hapus dulu yang sudah terkirim, supaya tidak terkirim dua kali
+            db.x("DELETE FROM outbox WHERE id=?", i)
+            _done.discard(i)
         row = db.one("SELECT * FROM outbox WHERE channel=? AND next<=? ORDER BY id LIMIT 1", ch, time.time())
         if not row:
             _wake[ch].wait(5)
@@ -168,14 +213,17 @@ def worker(ch: str, stop: threading.Event):
             continue
         try:
             _deliver(row)
-            db.x("DELETE FROM outbox WHERE id=?", row["id"])
-            db.set_meta(f"ok_{ch}", str(time.time()))
-            db.set_meta(f"err_{ch}", "")
+            _sent(row, ch)
+        except sqlite3.Error:
+            raise
         except Exception as e:
             wait, final = min(900, 10 * 2 ** row["tries"]), False
             err = mask(e)
             if isinstance(e, urllib.error.HTTPError):
-                detail = e.read().decode(errors="ignore")
+                try:
+                    detail = e.read().decode(errors="ignore")
+                except (OSError, HTTPException):
+                    detail = ""
                 err = f"HTTP {e.code} {mask(detail)[:120]}"
                 if e.code == 429:
                     try:
@@ -185,6 +233,8 @@ def worker(ch: str, stop: threading.Event):
                         wait = 30
                 else:
                     final = e.code in (400, 403, 404, 413)  # mengulang tidak akan membantu
+                    if e.code in (400, 413) and _plain(row, err):
+                        continue
             elif ch == "wa" and _cut_off(err):
                 _wa_down(row, err)
                 continue

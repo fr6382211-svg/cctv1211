@@ -227,18 +227,26 @@ def sweep() -> str:
     from . import alerts
     from .camera import ptz
     from .detect import detector
-    from .record import Shot
+    from .record import Shot, recorder
     if cfg.mode == "privasi":
         return "Mode privasi aktif"
     if not _sweeping.acquire(blocking=False):
         return "Kamera sedang berputar"
     try:
         (core.MEDIA / "putaran").mkdir(parents=True, exist_ok=True)
-        shot = Shot(core.MEDIA / "putaran" / f"{time.strftime('%Y-%m-%d_%H-%M-%S')}.mp4", 180)
+        out, began = core.MEDIA / "putaran" / f"{time.strftime('%Y-%m-%d_%H-%M-%S')}.mp4", time.time()
+        shot = Shot(out, 180)
         ok, msg = ptz.patrol(detector.spot if cfg.patrol_follow and detector.model else None)
         video = shot.done(early=True)
         if not ok:
             return msg
+        if not video:
+            log.warning("Video putaran gagal direkam langsung (%s), dipotong dari rekaman 24 jam", shot.why[:300])
+            core.wipe(out)
+            try:
+                video = out if recorder.clip(began, time.time(), out) else None
+            except (OSError, subprocess.SubprocessError) as e:
+                log.warning("Video putaran dari rekaman juga gagal: %s", core.mask(e)[:200])
         if not video:
             return "Kamera sudah berputar, tetapi videonya gagal direkam"
         alerts.send(f"🔄 Putaran 180° · {time.strftime('%d/%m %H:%M')}. " + (f"Ada orang, kamera berhenti dan mengikutinya {ptz.followed:.0f} detik, lalu kembali ke posisi semula." if ptz.followed else "Kamera sudah kembali ke posisi semula."),

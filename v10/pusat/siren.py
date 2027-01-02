@@ -55,8 +55,8 @@ class Siren:
             self.active = True
             self.results = {}
             self._off = off = threading.Event()
-        db.audit(who, "sirine nyala", reason)
         threading.Thread(target=self._run, args=(off,), daemon=True, name="sirine").start()
+        db.audit(who, "sirine nyala", reason)
         alerts.send(f"🚨 SIRINE MENYALA\n{reason}", level="bahaya", buttons=[[("🔕 Matikan sirine", "siren:off")]])
         return True
 
@@ -65,9 +65,9 @@ class Siren:
             self._snooze = time.time() + SNOOZE
             was, self.active = self.active, False
             self._off.set()
+        threading.Thread(target=self._silence, daemon=True).start()
         if was:
             db.audit(who, "sirine mati")
-        threading.Thread(target=self._silence, daemon=True).start()
         return was
 
     def _silence(self):
@@ -111,7 +111,11 @@ class Siren:
             if self.hold:
                 threading.Thread(target=self._remind, args=(off,), daemon=True).start()
             while cfg.siren_camera and not off.is_set() and time.time() < self.until:
-                ok, msg = camera.hub.play(camera.publish_sound(self.wav()))
+                try:
+                    ok, msg = camera.hub.play(camera.publish_sound(self.wav()))
+                except Exception as e:      # speaker kamera yang gagal tidak boleh menghentikan sirine lainnya
+                    log.warning("Speaker kamera gagal: %s", e)
+                    ok, msg = False, f"gagal: {e}"[:80]
                 self.results["kamera"] = msg
                 if off.wait(max(3, cfg.siren_seconds - 1) if ok else 10):
                     break

@@ -41,8 +41,8 @@ class Pulse(threading.Event):
 # nama bagian: (sebutan, paling lama boleh diam dalam detik, paling lama boleh bermasalah dalam detik)
 PARTS = {
     "gambar": ("Gambar kamera", 120, 120), "rekam": ("Rekaman", 180, 150), "deteksi": ("Deteksi", 900, 120), "gudang": ("Pengiriman ke Google Drive", 1800, 900),
-    "telegram": ("Bot Telegram", 600, 900), "penjaga": ("Penjaga kamera", 900, 0), "rawat": ("Perawatan rekaman", 3600, 0), "kirim-telegram": ("Pengirim Telegram", 600, 0), "kirim-discord": ("Pengirim Discord", 600, 0),
-    "kirim-wa": ("Pengirim WhatsApp", 600, 0), "laporan": ("Laporan", 3600, 0), "komando": ("Pusat komando", 600, 0), "pembaruan": ("Pembaruan", 1800, 0), "dengar": ("Deteksi suara", 600, 0), "aktivitas": ("Laporan aktivitas", 600, 0),
+    "telegram": ("Bot Telegram", 600, 900), "penjaga": ("Penjaga kamera", 900, 0), "rawat": ("Perawatan rekaman", 3600, 0), "kirim-telegram": ("Pengirim Telegram", 1800, 0), "kirim-discord": ("Pengirim Discord", 1800, 0),
+    "kirim-wa": ("Pengirim WhatsApp", 1800, 0), "laporan": ("Laporan", 3600, 0), "komando": ("Pusat komando", 600, 0), "pembaruan": ("Pembaruan", 1800, 0), "dengar": ("Deteksi suara", 600, 0), "aktivitas": ("Laporan aktivitas", 600, 0),
 }
 state: dict[str, dict] = {}          # nama -> {since, tries, next, why, told}
 _fixed: list[dict] = []              # pemulihan terakhir, untuk ditampilkan

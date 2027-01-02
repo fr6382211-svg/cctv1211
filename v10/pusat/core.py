@@ -146,6 +146,24 @@ def atomic_write(path: pathlib.Path, data: bytes):
         pathlib.Path(tmp).unlink(missing_ok=True)
 
 
+def try_write(path: pathlib.Path, data: bytes) -> bool:
+    """Untuk foto kejadian: disk penuh tidak boleh ikut menghilangkan kabarnya."""
+    try:
+        atomic_write(path, data)
+        return True
+    except OSError as e:
+        log.error("%s belum bisa disimpan: %s", path.name, e)
+        return False
+
+
+def wipe(path: pathlib.Path):
+    """Hapus bila bisa. File yang sedang ditahan program lain dilewati."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def find_tool(name: str) -> str:
     """Cari program bantu (ffmpeg, go2rtc, cloudflared) di folder proyek, PATH, lalu lokasi umum Windows."""
     exe = f"{name}.exe" if WINDOWS else name

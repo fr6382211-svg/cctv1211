@@ -26,6 +26,7 @@ SKIP = (".part.mp4", ".tmp")
 OLD_VIDEOS = {"sweep180": ("*.mp4", "putaran"), "timelapse": ("*.mp4", "kejadian"), "reports": ("*.pdf", "kejadian")}   # peninggalan sistem lama selain foto, klip, dan rekaman
 REST = 600                    # file yang gagal karena isinya sendiri dicoba lagi sepuluh menit kemudian
 _rest: dict[str, float] = {}
+_tried: set[str] = set()       # pernah gagal di tengah kiriman: bisa jadi sebenarnya sudah sampai
 state = {"skipped": 0, "streak": 0, "empty": {}, "last": 0.0, "error": "", "why": "", "waiting": 0, "waiting_bytes": 0, "oldest": 0.0, "used": 0, "limit": 0, "free": 0, "checked": 0.0, "moving": "", "days": 0.0, "backup": 0.0}
 wake = threading.Event()
 _locks: dict[str, threading.Lock] = {}
@@ -149,9 +150,12 @@ def send(p: pathlib.Path, key: str, kind: str, stop: threading.Event):
         return release(p, key, kind)
     where = _home(p, key, kind)
     fid = ""
-    if p.stat().st_mtime < BOOT:   # bisa jadi sudah terkirim tepat sebelum listrik mati
+    if p.stat().st_mtime < BOOT or key in _tried:   # bisa jadi sudah terkirim tepat sebelum listrik mati
         fid = next((f["id"] for f in drive.find(where, p.name) if f.get("md5Checksum") == md5 and int(f.get("size") or 0) == size), "")
-    fid = fid or drive.upload(p, where, size, md5, stop)
+    if not fid:
+        _tried.add(key)
+        fid = drive.upload(p, where, size, md5, stop)
+    _tried.discard(key)
     try:
         same = p.stat().st_mtime_ns == stamp
     except FileNotFoundError:   # kejadiannya dihapus orang selagi dikirim
@@ -301,7 +305,16 @@ def recordings(start: float, end: float) -> list[dict]:
 
 
 def recording_days() -> list[str]:
-    return [r["d"] for r in db.q("SELECT DISTINCT date(start,'unixepoch','localtime') d FROM (SELECT start FROM recordings UNION ALL SELECT start FROM vault WHERE kind='rekaman' AND dead=0) ORDER BY d DESC")]
+    """Melompat dari hari ke hari lewat indeks. Membaca semua baris makin lambat tiap bulan dan menahan bagian lain."""
+    out, edge = [], 1e12
+    while True:
+        last = max((r["start"] for r in (db.one("SELECT start FROM recordings WHERE start<? ORDER BY start DESC LIMIT 1", edge),
+                                         db.one("SELECT start FROM vault WHERE kind='rekaman' AND dead=0 AND start<? ORDER BY start DESC LIMIT 1", edge)) if r), default=None)
+        if last is None:
+            return out
+        day = time.strftime("%Y-%m-%d", time.localtime(last))
+        out.append(day)
+        edge = min(last, time.mktime(time.strptime(day, "%Y-%m-%d")))
 
 
 # ---------------------------------------------------------------- hapus
@@ -317,11 +330,19 @@ def drop(key: str):
 
 
 def empty_bin(stop: threading.Event):
-    for r in db.q("SELECT path,drive_id FROM vault WHERE dead=1 LIMIT 300"):
+    for r in db.q("SELECT path,drive_id FROM vault WHERE dead BETWEEN 1 AND 5 LIMIT 300"):
         if stop.is_set():
             return
-        drive.delete(r["drive_id"])
-        db.x("DELETE FROM vault WHERE path=? AND dead=1", r["path"])
+        try:
+            drive.delete(r["drive_id"])
+        except Exception as e:
+            x = drive.explain(e)
+            if x.why != "lain":
+                raise
+            db.x("UPDATE vault SET dead=dead+1 WHERE path=? AND dead>0", r["path"])      # satu file yang tidak boleh dihapus jangan menahan kiriman; ditinggal sesudah lima kali
+            log.warning("Google Drive: %s belum bisa dihapus, %s", r["path"], x)
+            continue
+        db.x("DELETE FROM vault WHERE path=? AND dead>0", r["path"])
 
 
 def make_room(stop: threading.Event):
@@ -338,7 +359,7 @@ def make_room(stop: threading.Event):
     if not q["limit"] or q["free"] >= cfg.drive_reserve_gb * 1e9:
         return
     need = cfg.drive_reserve_gb * 1e9 * 1.2 - q["free"]
-    for r in db.q("SELECT path,bytes FROM vault WHERE dead=0 AND kind IN ('rekaman','putaran') AND start<? ORDER BY start", time.time() - 6 * 3600):
+    for r in db.q("SELECT path,bytes FROM vault WHERE dead=0 AND kind IN ('rekaman','putaran') AND start<? ORDER BY start LIMIT 5000", time.time() - 6 * 3600):
         if need <= 0:
             break
         db.x("UPDATE vault SET dead=1 WHERE path=?", r["path"])

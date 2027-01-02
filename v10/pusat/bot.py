@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 import threading
 import time
 import urllib.error
@@ -198,6 +199,8 @@ def live_button() -> dict | None:
 class Bot:
     def __init__(self):
         self.offset = 0
+        self.stale = False      # laptop lama tidak tersambung: tombol yang ditekan waktu itu tidak dijalankan belakangan
+        self._noted = 0.0
         self.told: dict = {}
         self.ctx, self.lock = threading.local(), threading.Lock()
         self.wait: dict[str, tuple] = {}   # chat -> (waktu, yang ditunggu, isinya): jawaban ketikan berikutnya
@@ -847,6 +850,21 @@ class Bot:
         elif note:
             self.say(chat, note, group_keys(g) if g else home_keys())
 
+    def remember(self, offset: int):
+        """Urutan perintah disimpan, supaya perintah seperti mulai ulang tidak dijalankan lagi sesudah server menyala."""
+        self.offset, self._noted = offset, time.time()
+        try:
+            db.set_meta("bot_urutan", f"{cfg.telegram_token.split(':')[0]}:{offset}:{time.time()}")
+        except sqlite3.Error as e:
+            log.warning("Urutan perintah bot belum tersimpan: %s", e)
+
+    def recall(self):
+        who, _, rest = (db.meta("bot_urutan") or "").partition(":")
+        offset, _, at = rest.partition(":")
+        mine = who == cfg.telegram_token.split(":")[0] and offset.isdigit()
+        self.offset = int(offset) if mine else 0
+        self.stale = bool(mine) and time.time() - float(at or 0) > 300
+
     def loop(self, stop: threading.Event):
         token = shown = ""
         while not stop.is_set():
@@ -857,7 +875,8 @@ class Bot:
                 if token != cfg.telegram_token:
                     tg("deleteWebhook")  # webhook yang tertinggal membuat Telegram tidak pernah memberi perintah ke sini
                     tg("setMyCommands", commands=[{"command": c, "description": d} for c, d in COMMANDS if c in MAIN])
-                    token, self.offset = cfg.telegram_token, 0
+                    self.recall()
+                    token = cfg.telegram_token
                 try:
                     self.welcome()
                 except OSError as e:   # chat salah atau bot diblokir tidak boleh menghentikan penerimaan perintah
@@ -874,10 +893,15 @@ class Bot:
                         log.info("Tombol Live Telegram belum terpasang: %s", mask(e)[:120])
                 body = {"offset": self.offset, "timeout": 30, "limit": 20, "allowed_updates": ["message", "callback_query"]}
                 r = json.loads(alerts.http(f"https://api.telegram.org/bot{cfg.telegram_token}/getUpdates", body, timeout=45))
+                old = self.stale or 0 < state["ok"] < time.time() - 300
                 state.update(ok=time.time(), error="")
-                late = None
+                self.stale, late = False, None
+                if r["result"] or time.time() - self._noted > 60:
+                    self.remember(r["result"][-1]["update_id"] + 1 if r["result"] else self.offset)
                 for u in r["result"]:
-                    self.offset = u["update_id"] + 1
+                    if old and u.get("callback_query"):
+                        late = ((u["callback_query"].get("message") or {}).get("chat") or {}).get("id")
+                        continue
                     at = (u.get("message") or {}).get("date") or 0
                     if at and time.time() - at > 300:  # perintah yang menumpuk saat laptop mati tidak dijalankan belakangan
                         late = (u["message"].get("chat") or {}).get("id")

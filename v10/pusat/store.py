@@ -250,9 +250,12 @@ class Store:
     # --- kejadian
     def add_event(self, kind: str, label: str, level: str = "normal", reasons: list | None = None, **kw) -> str:
         eid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
-        self.x("INSERT INTO events(id,start,kind,label,level,reasons,who,plate,photo) VALUES(?,?,?,?,?,?,?,?,?)",
-               eid, kw.get("start") or time.time(), kind, label, level, json.dumps(reasons or [], ensure_ascii=False),
-               kw.get("who", ""), kw.get("plate", ""), kw.get("photo", ""))
+        try:
+            self.x("INSERT INTO events(id,start,kind,label,level,reasons,who,plate,photo) VALUES(?,?,?,?,?,?,?,?,?)",
+                   eid, kw.get("start") or time.time(), kind, label, level, json.dumps(reasons or [], ensure_ascii=False),
+                   kw.get("who", ""), kw.get("plate", ""), kw.get("photo", ""))
+        except sqlite3.OperationalError as e:      # disk penuh: kabarnya tetap harus sampai
+            log.error("Kejadian belum tercatat: %s", e)
         return eid
 
     def set_event(self, eid: str, **kw):
@@ -263,7 +266,17 @@ class Store:
         allowed = {"sure", "twice", "profile", "end", "label", "level", "reasons", "who", "plate", "photo", "clip", "note", "starred"}
         cols = [k for k in kw if k in allowed]
         if cols:
-            self.x(f"UPDATE events SET {','.join(f'{c}=?' for c in cols)} WHERE id=?", *[kw[c] for c in cols], eid)
+            try:
+                self.x(f"UPDATE events SET {','.join(f'{c}=?' for c in cols)} WHERE id=?", *[kw[c] for c in cols], eid)
+            except sqlite3.OperationalError as e:
+                log.error("Kejadian belum diperbarui: %s", e)
+
+    def tidy(self):
+        """Pangkas catatan yang tumbuh terus. Yang dipakai untuk memutar rekaman dan kejadian tidak disentuh."""
+        now = time.time()
+        self.x("DELETE FROM uploads WHERE target='gdrive' AND at<?", now - 60 * 86400)
+        self.x("DELETE FROM audit WHERE at<? AND action!='siapkan kamera tanpa laptop'", now - 400 * 86400)
+        self.x("PRAGMA optimize")
 
     def event(self, eid: str) -> dict | None:
         return self._ev(self.one("SELECT * FROM events WHERE id=?", eid))

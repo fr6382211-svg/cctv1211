@@ -2,17 +2,19 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import pathlib
 import re
+import ssl
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from .alerts import http
+from .alerts import http as web
 from .core import cfg
 
 API = os.getenv("SATPAM_DRIVE_API") or "https://www.googleapis.com"   # diganti hanya oleh pengujian
@@ -39,7 +41,7 @@ def explain(e: Exception) -> DriveError:
     if isinstance(e, urllib.error.HTTPError):
         try:
             body = e.read().decode("utf-8", "ignore")
-        except OSError:
+        except (OSError, http.client.HTTPException):
             body = ""
         if "storageQuotaExceeded" in body:
             return DriveError("penuh", "Google Drive penuh")
@@ -50,7 +52,7 @@ def explain(e: Exception) -> DriveError:
         if e.code == 429 or e.code >= 500 or "ateLimitExceeded" in body:
             return DriveError("sibuk", "Google Drive sedang sibuk")
         return DriveError("lain", f"Google Drive menolak (kode {e.code})")
-    if isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
+    if isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException, ssl.SSLError)):
         return DriveError("internet", "internet terputus atau Google Drive tidak terjangkau")
     return DriveError("lain", str(e)[:160] or type(e).__name__)
 
@@ -70,7 +72,7 @@ def auth() -> dict:
     with _lock:
         sig = cfg.gdrive_refresh_token
         if _token["exp"] < time.time() + 60 or _token["sig"] != sig:
-            d = json.loads(http(TOKEN, urllib.parse.urlencode({"client_id": cfg.gdrive_client_id, "client_secret": cfg.gdrive_client_secret, "refresh_token": sig, "grant_type": "refresh_token"}).encode()))
+            d = json.loads(web(TOKEN, urllib.parse.urlencode({"client_id": cfg.gdrive_client_id, "client_secret": cfg.gdrive_client_secret, "refresh_token": sig, "grant_type": "refresh_token"}).encode()))
             if _token["sig"] != sig:
                 _folders.clear()
             _token.update(v=d["access_token"], exp=time.time() + float(d.get("expires_in", 3000)), sig=sig)
@@ -78,7 +80,7 @@ def auth() -> dict:
 
 
 def _get(url: str, **q) -> dict:
-    return json.loads(http(url + "?" + urllib.parse.urlencode(q), headers=auth()))
+    return json.loads(web(url + "?" + urllib.parse.urlencode(q), headers=auth()))
 
 
 def folder(path: str) -> str:
@@ -92,7 +94,7 @@ def folder(path: str) -> str:
                 q = f"name='{clean}' and mimeType='{FOLDER}' and trashed=false" + (f" and '{parent}' in parents" if parent else "")
                 found = _get(FILES, q=q, fields="files(id)", pageSize=1)["files"]
                 if not found:
-                    found = [json.loads(http(f"{FILES}?fields=id", {"name": clean, "mimeType": FOLDER, **({"parents": [parent]} if parent else {})}, auth()))]
+                    found = [json.loads(web(f"{FILES}?fields=id", {"name": clean, "mimeType": FOLDER, **({"parents": [parent]} if parent else {})}, auth()))]
                 _folders[key] = found[0]["id"]
             parent = _folders[key]
         return parent

@@ -40,7 +40,7 @@ def r2_put(raw: bytes, key: str):
 def sync_r2(stop: threading.Event):
     """Salinan kedua untuk kejadian waspada dan bahaya."""
     done = {r["path"] for r in db.q("SELECT path FROM uploads WHERE target='r2'")}
-    for e in db.q("SELECT photo,clip FROM events WHERE end IS NOT NULL AND end<? AND id NOT LIKE 'lama-%' AND level!='normal' ORDER BY start", time.time() - 40):
+    for e in db.q("SELECT photo,clip FROM events WHERE end IS NOT NULL AND end<? AND start>? AND id NOT LIKE 'lama-%' AND level!='normal' ORDER BY start", time.time() - 40, time.time() - 7 * 86400):
         for rel in (e["photo"], e["clip"]):
             p = MEDIA / rel
             if not rel or rel in done or not p.is_file():
