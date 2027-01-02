@@ -18,7 +18,9 @@ import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /** Salinan data di HP supaya aplikasi tetap berisi saat laptop mati: kejadian, foto, klip penting, dan ringkasan. Dihapus saat keluar. */
@@ -122,7 +124,7 @@ final class Simpanan {
             }
             tidy(c);
             Net.prefs(c).edit().putLong("disalin", System.currentTimeMillis()).apply();
-        } catch (JSONException e) {
+        } catch (JSONException | RuntimeException e) {
             Log.w("cctv", "salinan", e);
         } finally {
             busy = false;
@@ -175,7 +177,9 @@ final class Simpanan {
     private static void tidy(Context c) {
         File[] all = dir(c).listFiles();
         if (all == null) return;
-        Arrays.sort(all, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        Map<File, Long> at = new HashMap<>();      // dicatat dulu: waktu yang berubah selagi diurutkan membuat aplikasi berhenti
+        for (File f : all) at.put(f, f.lastModified());
+        Arrays.sort(all, (a, b) -> Long.compare(at.get(b), at.get(a)));
         long sum = 0;
         for (File f : all) {
             sum += f.length();
