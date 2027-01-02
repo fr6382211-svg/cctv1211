@@ -428,6 +428,56 @@ def uji_isi_disk_dan_video_lama():
         shutil.rmtree(d)
 
 
+def uji_timelapse_lama():
+    """Gambar hanya dihapus sesudah videonya lengkap dan terbukti sama di Drive."""
+    import cv2
+    import shutil
+    from v10.pusat import lama
+    from v10.tests.test_pusat import _gudang
+    d, stop = _gudang(), threading.Event()
+    hari = lama.BASE / "2026-12-01"
+    shutil.rmtree(lama.BASE, ignore_errors=True)
+    hari.mkdir(parents=True)
+    (lama.BASE / time.strftime("%Y-%m-%d")).mkdir()
+    for i in range(40):
+        g = np.full((90, 160, 3), 40, np.uint8)
+        g[:, i * 4:i * 4 + 4] = 255
+        cv2.imwrite(str(hari / f"00-{i:02d}-00.jpg"), g)
+    (hari / "00-50-00.jpg").write_bytes(b"")
+    lama._failed.clear()
+    video = lama.BASE / "hari-2026-12-01.mp4"
+    try:
+        assert lama.step() == "buat" and video.is_file()
+        assert lama.step() == "tunggu" and len(list(hari.glob("*.jpg"))) == 41, "belum di Drive: tidak ada yang dihapus"
+        import os
+        os.utime(video, (time.time() - 9000,) * 2)
+        with Ganti((drive, "upload", lambda *a: (_ for _ in ()).throw(drive.DriveError("internet", "putus")))):
+            try:
+                vault.sync(stop)
+            except drive.DriveError:
+                pass
+        assert lama.step() == "tunggu"
+        vault.sync(stop)
+        assert not video.exists() and any("hari-2026-12-01" in x for x in d.paths()), d.paths()
+        cv2.imwrite(str(hari / "01-00-00.jpg"), g)
+        assert not lama.safe(hari, lama._frames(hari)), "ada gambar yang belum masuk video"
+        (hari / "01-00-00.jpg").unlink()
+        assert lama.step() == "hapus" and not hari.exists()
+        assert lama.step() == "selesai"
+        # gambar rusak: video tidak lengkap, jadi dibiarkan
+        hari.mkdir()
+        for i in range(5):
+            cv2.imwrite(str(hari / f"00-{i:02d}-00.jpg"), g)
+        (hari / "00-03-00.jpg").write_bytes(b"bukan gambar")
+        assert len(lama._frames(hari)) == 4
+        (hari / "00-03-00.jpg").write_bytes(b"\xff\xd8" + b"x" * 200 + b"\xff\xd9")      # tampak utuh, isinya rusak
+        assert lama.step() == "selesai" and len(list(hari.glob("*.jpg"))) == 5 and not video.exists()
+    finally:
+        shutil.rmtree(lama.BASE, ignore_errors=True)
+        lama._failed.clear()
+        drive.forget()
+
+
 def uji_model_kedua_menunggu_memori():
     from v10.pusat import detect, models
     d = detect.Detector()

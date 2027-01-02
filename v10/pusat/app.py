@@ -164,7 +164,7 @@ def note_pids(ev: threading.Event):
 
 
 def start_services():
-    from . import alerts, auth, backup, cuaca, deps, komando, periksa, pulih, report, selfset, suara, tunnel, updater, vault
+    from . import alerts, auth, backup, cuaca, deps, komando, lama, periksa, pulih, report, selfset, suara, tunnel, updater, vault
     from .bot import bot
     from .camera import hub, keeper, reader
     from .detect import detector
@@ -201,6 +201,7 @@ def start_services():
     service("cuaca", cuaca.loop, stop)
     service("pemulihan", pulih.loop, stop)
     service("periksa", periksa.loop, stop)
+    service("lama", lama.loop, stop)
     if not db.meta("salam"):
         db.set_meta("salam", "1")
         alerts.send("✅ Sistem CCTV baru sudah menyala. Tidak perlu mengetik apa pun di laptop server.\nTekan tombol di bawah untuk membuka aplikasi di HP ini tanpa password.",
@@ -294,7 +295,7 @@ def follow_supervisor():
 def main():
     from . import server
     if "--periksa" in sys.argv:  # dipakai sebelum memasang versi baru
-        from . import ai, alerts, auth, backup, bot, camera, cari, catat, cuaca, deps, detect, diagnosa, komando, periksa, pulih, record, report, selfset, siren, suara, tunnel, updater, vault  # noqa: F401
+        from . import ai, alerts, auth, backup, bot, camera, cari, catat, cuaca, deps, detect, diagnosa, komando, lama, periksa, pulih, record, report, selfset, siren, suara, tunnel, updater, vault  # noqa: F401
         server.build()
         status()
         print("OK", VERSION)
