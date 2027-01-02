@@ -132,25 +132,42 @@ def memory() -> str:
     return f"🧠 Memori kosong: {free_ram():.1f} GB".replace(".", ",")
 
 
-def usage(seconds: float = 12) -> list[tuple[str, int]]:
-    """Isi disk milik CCTV, dari yang terbesar. File lain di laptop tidak dibuka, hanya folder sementara Windows yang ikut dihitung."""
-    end = time.time() + seconds
-    spots = [("Rekaman baru yang menunggu dikirim", RECORDINGS), ("Rekaman sistem lama yang menunggu dikirim", OLD_DATA / "rekaman"), ("Foto dan klip", MEDIA), ("Foto dan klip sistem lama", OLD_DATA / "foto"), ("Klip sistem lama", OLD_DATA / "klip"),
-             ("Model deteksi", DATA / "models"), ("Versi yang terpasang", DATA / "releases"), ("File sementara CCTV", TMP), ("Laporan dan gambar per menit", DATA / "laporan")]
-    got = [(n, size(p, end)) for n, p in spots if p.is_dir()]
-    both = size(OLD_DATA, end)
-    got.append(("Catatan dan lainnya milik CCTV", max(0, both - sum(b for _, b in got))))
-    got.append(("Program CCTV", max(0, size(HOME, end) - (both if OLD_DATA.is_relative_to(HOME) else 0))))
-    got.append(("Folder sementara Windows", size(pathlib.Path(tempfile.gettempdir()), end)))
-    return sorted(((n, b) for n, b in got if b > 50e6), key=lambda x: -x[1])
+NAMES = {"sweep180": "Video putaran sistem lama", "timelapse": "Gambar timelapse sistem lama", "audio_clean": "Video sementara sistem lama", "foto": "Foto sistem lama", "klip": "Klip sistem lama", "rekaman": "Rekaman sistem lama",
+         "satpam/rekaman": "Rekaman baru yang menunggu dikirim", "satpam/media": "Foto dan klip", "satpam/models": "Model deteksi", "satpam/releases": "Versi yang terpasang", "satpam/tmp": "File sementara CCTV", "satpam/kilat": "Gambar per menit untuk video kilat", "satpam/laporan": "Laporan"}
+
+
+def usage(seconds: float = 40) -> tuple[list[tuple[str, int]], bool]:
+    """Isi disk milik CCTV per folder, dari yang terbesar, dan apakah hitungannya selesai."""
+    end, got, loose, program = time.time() + seconds, [], 0, 0
+    def each(base: pathlib.Path, prefix: str):
+        nonlocal loose
+        for p in base.iterdir() if base.is_dir() else ():
+            if p == DATA:
+                each(p, "satpam/")
+                continue
+            n = size(p, end) if p.is_dir() else p.lstat().st_size
+            key = prefix + p.name
+            if p.is_dir() or n > 200e6:
+                got.append((NAMES.get(key, f"data/{key}"), n))
+            else:
+                loose += n
+    try:
+        each(OLD_DATA, "")
+        for p in HOME.iterdir():
+            if p != OLD_DATA:
+                program += size(p, end) if p.is_dir() else p.lstat().st_size
+    except OSError:
+        pass
+    got += [("Catatan CCTV", loose), ("Program CCTV", program), ("Folder sementara Windows", size(pathlib.Path(tempfile.gettempdir()), end))]
+    return sorted(((n, b) for n, b in got if b > 50e6), key=lambda x: -x[1]), time.time() < end
 
 
 def usage_text() -> str:
     du = shutil.disk_usage(DATA)
     gb = lambda n: f"{n / 1e9:.1f}".replace(".", ",") + " GB"
-    rows = usage()
+    rows, done = usage()
     rest = du.total - du.free - sum(b for _, b in rows)
-    return "\n".join([f"💾 Disk laptop: sisa {gb(du.free)} dari {gb(du.total)}", *(f"• {n}: {gb(b)}" for n, b in rows), f"• Windows dan file lain: {gb(max(0, rest))}"])
+    return "\n".join([f"💾 Disk laptop: sisa {gb(du.free)} dari {gb(du.total)}", *(f"• {n}: {gb(b)}" for n, b in rows), f"• Windows dan file lain: {gb(max(0, rest))}", *([] if done else ["(Belum semua sempat dihitung)"])])
 
 
 def send(caption: str) -> None:

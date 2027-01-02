@@ -99,7 +99,9 @@ def drive_text() -> str:
     lines += [f"Sisa tempat: {gb(s['free'])} dari {gb(s['limit'])}"] if s["limit"] else []
     lines += [f"Rekaman bisa disimpan sekitar {s['days']:.0f} hari"] if s["days"] >= 1 else []
     lines += [f"Menunggu dikirim: {s['waiting']} file, {gb(s['waiting_bytes'])}" if s["waiting"] else "Semua sudah terkirim"]
-    lines += [f"Dilewati karena kosong atau rusak: {s['skipped']} file"] if s["skipped"] else []
+    day = lambda t: time.strftime("%d/%m/%Y", time.localtime(t))
+    lines += [f"Kosong sejak awal (0 byte), dilewati: {n} file di {k.replace('lama/', 'data/')}, dibuat {day(a)} sampai {day(b)}" for k, (n, a, b) in s["empty"].items()]
+    lines += [f"Gagal dikirim, dicoba lagi: {more} file"] if (more := s["skipped"] - sum(x[0] for x in s["empty"].values())) > 0 else []
     lines += [f"Terakhir mengirim {time.strftime('%d/%m %H:%M', time.localtime(s['last']))}"] if s["last"] else []
     return "\n".join(lines + ([f"Cloudflare R2: {backup.state['error'] or 'aktif'}"] if backup.r2_ready() else []))
 

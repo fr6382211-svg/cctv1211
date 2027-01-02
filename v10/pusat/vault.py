@@ -23,9 +23,10 @@ HOLD = 600                    # file terbaru tetap di laptop sebentar: bahan kli
 BOOT = time.time()
 SEGMENT = re.compile(r"^(\d{4}-\d\d-\d\d)_\d\d-\d\d-\d\d\.mp4$")
 SKIP = (".part.mp4", ".tmp")
+OLD_VIDEOS = {"sweep180": ("*.mp4", "putaran"), "timelapse": ("*.mp4", "kejadian"), "reports": ("*.pdf", "kejadian")}   # peninggalan sistem lama selain foto, klip, dan rekaman
 REST = 600                    # file yang gagal karena isinya sendiri dicoba lagi sepuluh menit kemudian
 _rest: dict[str, float] = {}
-state = {"skipped": 0, "streak": 0, "last": 0.0, "error": "", "why": "", "waiting": 0, "waiting_bytes": 0, "oldest": 0.0, "used": 0, "limit": 0, "free": 0, "checked": 0.0, "moving": "", "days": 0.0, "backup": 0.0}
+state = {"skipped": 0, "streak": 0, "empty": {}, "last": 0.0, "error": "", "why": "", "waiting": 0, "waiting_bytes": 0, "oldest": 0.0, "used": 0, "limit": 0, "free": 0, "checked": 0.0, "moving": "", "days": 0.0, "backup": 0.0}
 wake = threading.Event()
 _locks: dict[str, threading.Lock] = {}
 _guard = threading.Lock()
@@ -62,6 +63,7 @@ def local_files() -> list[tuple[pathlib.Path, str, str]]:
     news += [(p, k, "laporan") for p, k in _walk(reports_dir(), "laporan/")]
     recs = [(p, "rekaman/" + p.name, "rekaman") for p in RECORDINGS.glob("*.mp4") if SEGMENT.match(p.name)]
     old = [(p, k, "kejadian") for d in ("foto", "klip") for p, k in _walk(OLD_DATA / d, f"lama/{d}/")]
+    old += [(p, f"lama/{d}/{p.name}", kind) for d, (ext, kind) in OLD_VIDEOS.items() for p in (OLD_DATA / d).glob(ext) if p.is_file()]
     old += [(p, "rekaman/" + p.name, "rekaman") for p in (OLD_DATA / "rekaman").glob("*.mp4") if SEGMENT.match(p.name)] if (OLD_DATA / "rekaman").is_dir() else []
     name = lambda x: x[0].name
     return sorted(news, key=name) + sorted(recs, key=name) + sorted(old, key=name)
@@ -77,7 +79,7 @@ def local(key: str) -> pathlib.Path | None:
     elif key.startswith("laporan/"):
         spots = [(reports_dir(), key[8:])]
     elif key.startswith("lama/"):
-        if not re.fullmatch(r"lama/(foto|klip)/[^/]+", key):
+        if not re.fullmatch(rf"lama/({'|'.join(('foto', 'klip', *OLD_VIDEOS))})/[^/]+", key):
             return None
         spots = [(OLD_DATA, key[5:])]
     else:
@@ -182,7 +184,7 @@ def release(p: pathlib.Path, key: str, kind: str) -> bool:
 
 
 def sync(stop: threading.Event):
-    now, queue, seen, empty = time.time(), [], {}, 0
+    now, queue, seen, empty, where = time.time(), [], {}, 0, {}
     for k in [k for k, t in _rest.items() if t <= now]:
         del _rest[k]
     full = cfg.gdrive_mode == "semua"
@@ -195,7 +197,11 @@ def sync(stop: threading.Event):
             if had and had["bytes"] == st.st_size and st.st_mtime <= had["at"]:
                 release(p, key, kind)   # sudah aman di Drive dan tidak berubah sesudahnya
             elif not st.st_size:
-                empty += now - st.st_mtime > 3600   # file kosong sisa listrik mati: tidak ada isinya untuk dikirim, dan tidak boleh menahan yang lain
+                if now - st.st_mtime > 3600:
+                    empty += 1
+                    spot = where.setdefault(key.rpartition("/")[0] if key.startswith("lama/") else kind, [0, st.st_mtime, st.st_mtime])
+                    spot[:] = spot[0] + 1, min(spot[1], st.st_mtime), max(spot[2], st.st_mtime)
+                continue   # file kosong sisa listrik mati: tidak ada isinya untuk dikirim, dan tidak boleh menahan yang lain
             elif key in _rest:
                 continue
             elif _settled(p, key, kind, now):
@@ -207,7 +213,7 @@ def sync(stop: threading.Event):
         v = list(seen.values())
         state.update(waiting=len(v), waiting_bytes=sum(s for s, _ in v), oldest=min((t for _, t in v), default=0.0))
     left()
-    state["skipped"] = empty + len(_rest)
+    state.update(skipped=empty + len(_rest), empty=where)
     for p, key, kind in queue:
         if stop.is_set():
             return
