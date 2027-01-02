@@ -290,7 +290,7 @@ class Reader:
         self._jl = threading.Lock()
 
     def online(self) -> bool:
-        return time.time() - self.ts < 12
+        return abs(time.time() - self.ts) < 12      # abs: jam laptop yang dimundurkan tidak boleh membuat kamera mati tampak hidup
 
     def jpeg(self, max_w: int = 0) -> bytes:
         import cv2
@@ -328,11 +328,11 @@ class Reader:
                  "-pix_fmt", "bgr24", "-f", "rawvideo", "pipe:1"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW, bufsize=size)
             threading.Thread(target=self._errors, args=(p,), daemon=True).start()
-            began = last = time.time()
+            began, fresh = time.time(), [time.monotonic()]      # bukan jam dinding, yang bisa dibetulkan mundur
 
-            def guard():  # pembacaan pipa bisa menunggu selamanya; penjaga ini yang memutusnya
+            def guard(p=p, fresh=fresh):  # pembacaan pipa bisa menunggu selamanya; penjaga ini yang memutusnya
                 while p.poll() is None and not stop.is_set():
-                    if time.time() - max(last, self.ts) > 20:
+                    if time.monotonic() - fresh[0] > 20:
                         p.kill()
                         return
                     time.sleep(1)
@@ -345,7 +345,7 @@ class Reader:
                     break
                 with self.cond:
                     self.frame = np.frombuffer(buf, np.uint8).reshape(self.H, self.W, 3)
-                    self.ts = time.time()
+                    self.ts, fresh[0] = time.time(), time.monotonic()
                     self.seq += 1
                     self.error = ""
                     self.cond.notify_all()
@@ -368,10 +368,32 @@ class Keeper:
         self.detail = ""
         self.lost_since = 0.0
         self._busy = threading.Lock()
+        self._misses = 0
+        self.ip, self._seen_ip = "", ""
+
+    def sick(self) -> bool:
+        """Mesin video dimulai ulang bila mati, atau lima kali berturut-turut tidak menjawab. Sekali telat di laptop lambat itu biasa."""
+        if hub.up():
+            self._misses = 0
+            return False
+        self._misses += 1
+        if hub.proc and hub.proc.poll() is None and self._misses < 5:
+            return False
+        self._misses = 0
+        return True
+
+    def moved(self, now_ip: str) -> bool:
+        """Alamat laptop berubah dan sudah tetap. Alamat yang berganti sesaat tidak memutus siaran dan rekaman."""
+        steady, self._seen_ip = now_ip and now_ip == self._seen_ip, now_ip
+        if not steady or now_ip == self.ip:
+            return False
+        self.ip = now_ip
+        return True
 
     def loop(self, stop: threading.Event):
         from . import alerts
-        told, next_hunt, wait, ip, closed = False, 0.0, 30, lan_ip(), cfg.mode == "privasi"
+        self.ip = lan_ip()
+        told, next_hunt, wait, closed = False, 0.0, 30, cfg.mode == "privasi"
         while not stop.wait(3):
             if (cfg.mode == "privasi") != closed:
                 closed = not closed
@@ -380,11 +402,9 @@ class Keeper:
             if not cfg.rtsp_url:
                 self.state = "belum diatur"
                 continue
-            if not hub.up():
+            if self.sick():
                 hub.restart()
-            new_ip = lan_ip()
-            if new_ip and new_ip != ip:
-                ip = new_ip
+            if self.moved(lan_ip()):
                 hub.restart()  # alamat laptop berubah: siaran langsung perlu alamat baru
             if reader.online():
                 if told:
@@ -670,13 +690,23 @@ class Ptz:
             return True, "Putaran selesai"
         except InterruptedError:
             return False, "Putaran dihentikan karena kamera digerakkan orang"
-        except RuntimeError as e:
-            if home and net:      # gagal di tengah jalan: jangan tinggalkan kamera menghadap ke samping
+        except Exception as e:
+            if not isinstance(e, RuntimeError):
+                log.exception("Putaran kamera gagal")
+            for attempt in range(3) if net else ():      # gagal di tengah jalan: jangan tinggalkan kamera menghadap ke samping
                 try:
-                    self.goto()
-                except RuntimeError:
-                    pass
-            return False, str(e)
+                    if home:
+                        self.goto()
+                    elif token:
+                        self._cmd("GotoPreset", f"<tptz:PresetToken>{escape(token)}</tptz:PresetToken>")
+                        self.at = was
+                    else:
+                        self.move("kiri" if net > 0 else "kanan", abs(net))
+                        self.at = was
+                    break
+                except Exception:
+                    time.sleep(2)
+            return False, str(e) if isinstance(e, RuntimeError) else "Putaran gagal di tengah jalan"
 
 
 # --------------------------------------------------------------------------- lampu

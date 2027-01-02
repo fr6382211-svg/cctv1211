@@ -301,7 +301,7 @@ final class Net {
             try {
                 JSONArray q = new JSONArray(prefs(x).getString("lapor", "[]"));
                 q.put(new JSONObject().put("what", what).put("value", value).put("result", result).put("at", at / 1000.0));
-                while (q.length() > 80) q.remove(0);
+                while (q.length() > 400) q.remove(0);
                 prefs(x).edit().putString("lapor", q.toString()).commit();
             } catch (JSONException ignored) { }
             flush(x);
@@ -314,11 +314,18 @@ final class Net {
     }
 
     private static void flush(Context c) {
-        String q = prefs(c).getString("lapor", "[]");
-        if (q.length() < 3 || token(c).isEmpty()) return;
+        if (token(c).isEmpty()) return;
         try {
-            Answer a = ready(c).isEmpty() ? new Answer() : call(c, "/api/activity", "POST", new JSONObject().put("items", new JSONArray(q)), 15000);
-            if (a.ok() || (a.code == 0 && Darurat.report(c, new JSONArray(q)))) prefs(c).edit().putString("lapor", "[]").commit();
+            JSONArray q = new JSONArray(prefs(c).getString("lapor", "[]"));
+            while (q.length() > 0) {
+                JSONArray part = new JSONArray();      // laptop menerima paling banyak 100 sekali kirim
+                for (int i = 0; i < q.length() && i < 100; i++) part.put(q.get(i));
+                Answer a = ready(c).isEmpty() ? new Answer() : call(c, "/api/activity", "POST", new JSONObject().put("items", part), 15000);
+                int sent = a.ok() ? part.length() : a.code == 0 ? Darurat.report(c, part) : 0;
+                for (int i = 0; i < sent; i++) q.remove(0);
+                if (sent > 0) prefs(c).edit().putString("lapor", q.toString()).commit();      // yang sudah sampai tidak dikirim lagi walau sisanya gagal
+                if (sent < part.length()) return;
+            }
         } catch (JSONException ignored) { }
     }
 

@@ -127,7 +127,20 @@ public class Jaga extends Service {
         getSystemService(NotificationManager.class).notify(TETAP, standing(text));
     }
 
+    /** Satu jawaban yang aneh tidak boleh mematikan penjaga. */
     private void work() {
+        while (loop == Thread.currentThread()) {
+            try {
+                listen();
+                return;
+            } catch (RuntimeException | OutOfMemoryError e) {
+                Log.e("cctv", "penjaga bermasalah, dimulai lagi", e);
+                try { Thread.sleep(5000); } catch (InterruptedException ignored) { }
+            }
+        }
+    }
+
+    private void listen() {
         SharedPreferences p = Net.prefs(this);
         boolean siren = false, told = false, first = true;
         long lost = 0, pause = 3000;

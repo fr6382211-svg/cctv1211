@@ -113,7 +113,7 @@ def uji_tinggi():
 def uji_ukur_dari_hp():
     d, r = detect.detector, camera.reader
     semula = d.model, r.ts, r.frame, d._marks, dict(vars(camera.ptz))
-    d.model, r.ts, r.frame, d._marks = object(), time.time() + 60, POLOS.copy(), []
+    d.model, r.ts, r.frame, d._marks = object(), time.time() + 8, POLOS.copy(), []
     db.set_meta("arah_kamera", "utama")
     kotak = [(.45, .3, .55, .62)]
 

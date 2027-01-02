@@ -18,7 +18,7 @@ import time
 import urllib.request
 import webbrowser
 
-from .core import DATA, HOME, NO_WINDOW, WINDOWS, atomic_write, cfg, log, setup_logging
+from .core import DATA, HOME, NO_WINDOW, WINDOWS, atomic_write, cfg, log, make_room, setup_logging
 
 RESTART, UPDATE = 10, 11          # kode keluar server yang berarti "nyalakan lagi" dan "ada versi baru"
 GRACE = float(os.getenv("SATPAM_GRACE") or 120)
@@ -38,6 +38,16 @@ def load_state() -> dict:
 
 def save_state(**kw):
     atomic_write(STATE, json.dumps({**load_state(), **kw}).encode())
+
+
+def note_state(**kw) -> bool:
+    """Catat keadaan. Disk penuh atau file yang sedang ditahan tidak boleh mematikan pengawas."""
+    try:
+        save_state(**kw)
+        return True
+    except OSError as e:
+        log.error("Keadaan versi belum bisa dicatat: %s", e)
+        return False
 
 
 def valid_sha(sha: str) -> bool:
@@ -107,7 +117,10 @@ def kill_orphans():
                 os.kill(int(pid), signal.SIGKILL)
         except (OSError, ValueError, subprocess.SubprocessError):
             continue
-    f.unlink(missing_ok=True)
+    try:
+        f.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 class Supervisor:
@@ -115,13 +128,18 @@ class Supervisor:
         self.stop = threading.Event()
         self.child: subprocess.Popen | None = None
         self.port = cfg.web_port + 10
+        self.never, self.crashed, self.pause = 0, 0, 2.0
+        self.rest = 15.0
 
     def spawn(self, args: list[str], cwd: pathlib.Path) -> subprocess.Popen:
         env = {**os.environ, "SATPAM_HOME": str(HOME), "PYTHONPATH": str(cwd), "PYTHONUTF8": "1", "SATPAM_SUPERVISED": "1", "SATPAM_PIPA": "1"}
-        out = open(DATA / "server-keluaran.log", "ab")
-        if out.tell() > 3_000_000:
-            out.truncate(0)
         try:
+            out = open(DATA / "server-keluaran.log", "ab")
+        except OSError:
+            out = open(os.devnull, "ab")
+        try:
+            if out.tell() > 3_000_000:
+                out.truncate(0)
             return subprocess.Popen([sys.executable, "-m", *args], cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=out, stderr=out,
                                     creationflags=NO_WINDOW, start_new_session=not WINDOWS)
         finally:
@@ -130,6 +148,7 @@ class Supervisor:
     def run_once(self, sha: str, root: pathlib.Path) -> str:
         """Jalankan server sampai berhenti. Hasil: restart | update | crash | never | stop."""
         kill_orphans()
+        make_room(DATA)
         cfg.load()  # port bisa saja baru diganti dari aplikasi
         self.port = cfg.web_port + 10
         p = self.child = self.spawn(["v10.satpam.app"], root)
@@ -148,8 +167,8 @@ class Supervisor:
                         log.info("Server sehat (%s, %.0f detik)", sha[:7] or "bawaan", good - began)
                         self.greet()
                     if sha and time.time() - good > 45 and load_state().get("good") != sha:
-                        save_state(good=sha)
-                        self.cleanup()
+                        if note_state(good=sha):
+                            self.cleanup()
                 elif not good and time.time() - began > GRACE:
                     return "never"
                 elif good:
@@ -165,15 +184,23 @@ class Supervisor:
         mark = DATA / "layar-dibuka"
         from .siren import session_zero
         if not mark.exists() and WINDOWS and not session_zero():
-            mark.touch()
-            webbrowser.open(f"http://127.0.0.1:{self.port}/")
+            try:
+                mark.touch()
+                webbrowser.open(f"http://127.0.0.1:{self.port}/")
+            except OSError:
+                pass
 
     @staticmethod
     def cleanup():
         """Sisakan dua versi terakhir."""
         import shutil
         st = load_state()
-        rels = sorted((DATA / "releases").glob("*"), key=lambda p: p.stat().st_mtime, reverse=True)
+        def age(p: pathlib.Path) -> float:
+            try:
+                return p.stat().st_mtime
+            except OSError:
+                return 0.0
+        rels = sorted((DATA / "releases").glob("*"), key=age, reverse=True)
         for p in rels[2:]:
             if p.is_dir() and p.name not in [str(st.get(k) or "")[:16] for k in ("good", "current", "previous")]:
                 shutil.rmtree(p, ignore_errors=True)
@@ -214,7 +241,17 @@ class Supervisor:
             return False
 
     def loop(self):
-        never, crashed, pause = 0, 0, 2.0
+        """Apa pun yang terjadi pengawas tidak boleh ikut berhenti, karena tidak ada lagi yang menyalakan CCTV sesudahnya."""
+        while not self.stop.is_set():
+            try:
+                return self._loop()
+            except Exception:
+                log.exception("Pengawas bermasalah, dicoba lagi")
+                if self.child:
+                    kill_tree(self.child)
+                self.stop.wait(self.rest)
+
+    def _loop(self):
         while not self.stop.is_set():
             sha, root = choose()
             began = time.time()
@@ -223,24 +260,24 @@ class Supervisor:
             if why == "stop":
                 return
             if why in ("restart", "update"):
-                never, crashed, pause = 0, 0, 2.0
+                self.never, self.crashed, self.pause = 0, 0, 2.0
                 continue
-            never = never + 1 if why == "never" else 0
-            crashed = crashed + 1 if why == "crash" else crashed
-            if sha and load_state().get("good") != sha and (never >= 2 or crashed >= 2):      # satu kali jatuh bisa kebetulan, dua kali tidak
+            self.never = self.never + 1 if why == "never" else 0
+            self.crashed = self.crashed + 1 if why == "crash" else self.crashed
+            if sha and load_state().get("good") != sha and (self.never >= 2 or self.crashed >= 2):      # satu kali jatuh bisa kebetulan, dua kali tidak
                 st = load_state()
                 save_state(current=st.get("good", ""), bad=[*st.get("bad", []), sha][-20:], failed=sha)
                 log.error("Versi %s gagal, kembali ke versi sebelumnya", sha[:7])
-                never, crashed, pause = 0, 0, 2.0
+                self.never, self.crashed, self.pause = 0, 0, 2.0
                 continue
-            if never >= 3:
+            if self.never >= 3:
                 if sha != SEBELUMNYA and self.step_back():
-                    never, pause = 0, 2.0
+                    self.never, self.pause = 0, 2.0
                     continue
                 self.legacy()
-                never = 0
-            pause = 2.0 if time.time() - began > 300 else min(60, pause * 2)
-            self.stop.wait(pause)
+                self.never = 0
+            self.pause = 2.0 if time.time() - began > 300 else min(60, self.pause * 2)
+            self.stop.wait(self.pause)
 
 
 def single_instance():

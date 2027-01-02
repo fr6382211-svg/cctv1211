@@ -318,7 +318,12 @@ def flash_video(day: str) -> pathlib.Path | None:
 def send_daily():
     end = _day(time.time())
     start = _day(end - 3600 * 12)
-    pdf, text = build(start, end)
+    try:
+        pdf, text = build(start, end)
+    except Exception:      # PDF gagal (misalnya disk penuh): kabarnya tetap dikirim
+        log.exception("PDF harian gagal dibuat")
+        alerts.send(pagi.text() + "\n⚠️ Laporan PDF kemarin gagal dibuat.", level="laporan", buttons=pagi.buttons())
+        return
     if cfg.morning_brief:   # satu pesan: kabar pagi dengan PDF kemarin sebagai lampirannya
         alerts.send(pagi.text() + "\n📎 Laporan lengkap kemarin terlampir.", pdf, "document", level="laporan", buttons=pagi.buttons())
     else:
@@ -347,6 +352,41 @@ def send_today():
     alerts.send(text, pdf, "document", level="laporan")
 
 
+def _old_files():
+    now = time.time()
+    for p in list(REPORTS.glob("*")) if REPORTS.is_dir() else []:
+        if now - p.stat().st_mtime > 60 * 86400:
+            p.unlink(missing_ok=True)
+    for p in list(FRAMES.iterdir()) if FRAMES.is_dir() else []:
+        if p.is_dir() and now - p.stat().st_mtime > 4 * 86400:
+            shutil.rmtree(p, ignore_errors=True)
+
+
+CHORES = (ketelitian.tidy, ramai.tidy, db.tidy, _old_files)
+
+
+def chores(now: float):
+    """Sekali sehari sesudah pukul 3, atau begitu laptop menyala bila saat itu mati. Satu yang gagal tidak menahan yang lain."""
+    day = time.strftime("%Y-%m-%d", time.localtime(now))
+    if time.localtime(now).tm_hour < 3 or db.meta("rapi") == day:
+        return
+    db.set_meta("rapi", day)
+    for work in CHORES:
+        try:
+            work()
+        except Exception:
+            log.exception("Perapian harian gagal")
+
+
+def _frame():
+    d = FRAMES / time.strftime("%Y-%m-%d")
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        (d / time.strftime("%H-%M.jpg")).write_bytes(reader.jpeg(640))
+    except OSError as e:
+        log.warning("Gambar timelapse belum bisa disimpan: %s", e)
+
+
 def loop(stop: threading.Event):
     last_frame = last_heat = 0.0
     while not stop.wait(10):
@@ -356,9 +396,7 @@ def loop(stop: threading.Event):
             ramai.flush()
         if now - last_frame >= 60 and reader.online() and cfg.mode != "privasi":
             last_frame = now
-            d = FRAMES / time.strftime("%Y-%m-%d")
-            d.mkdir(parents=True, exist_ok=True)
-            (d / time.strftime("%H-%M.jpg")).write_bytes(reader.jpeg(640))
+            _frame()
         today = time.strftime("%Y-%m-%d")
         if (cfg.daily_report or cfg.morning_brief) and cfg.report_time and db.meta("report") != today:
             # Laptop yang baru dinyalakan siang tetap mengirim laporan pagi.
@@ -382,12 +420,4 @@ def loop(stop: threading.Event):
                         send_period(period, start, mid)
                     except Exception:
                         log.exception("Laporan %s gagal", period)
-        if t.tm_hour == 3 and t.tm_min == 0:
-            ketelitian.tidy()
-            ramai.tidy()
-        for p in list(REPORTS.glob("*")) if REPORTS.is_dir() and time.localtime().tm_min == 0 else []:
-            if now - p.stat().st_mtime > 60 * 86400:
-                p.unlink(missing_ok=True)
-        for p in FRAMES.iterdir() if FRAMES.is_dir() and time.localtime().tm_min == 0 else []:
-            if p.is_dir() and now - p.stat().st_mtime > 4 * 86400:
-                shutil.rmtree(p, ignore_errors=True)
+        chores(now)

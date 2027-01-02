@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 
+from .core import log
 from .store import db
 
 
@@ -29,7 +31,10 @@ def same_look(a: list, b: list) -> float:
 
 def remember(eid: str, kind: str, label: str, box, pic: list):
     """Catat tempat dan tampilan saat kejadian dibuat, supaya bisa dinilai nanti."""
-    db.x("INSERT OR IGNORE INTO ratings(id,at,kind,label,box,look) VALUES(?,?,?,?,?,?)", eid, time.time(), kind, label, json.dumps([round(float(v), 4) for v in box]) if box else "", json.dumps(pic) if pic else "")
+    try:
+        db.x("INSERT OR IGNORE INTO ratings(id,at,kind,label,box,look) VALUES(?,?,?,?,?,?)", eid, time.time(), kind, label, json.dumps([round(float(v), 4) for v in box]) if box else "", json.dumps(pic) if pic else "")
+    except sqlite3.OperationalError as e:      # disk penuh tidak boleh menahan kabar kejadiannya
+        log.error("Bahan penilaian belum tercatat: %s", e)
 
 
 def rate(eid: str, ok: bool | None, who: str) -> dict:

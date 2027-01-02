@@ -1,13 +1,36 @@
-# CCTV Satpam v10 (Arsitektur Baru dari Nol)
+# CCTV Satpam
 
-## Apa yang Berubah dari Sistem Lama
-- **1 Koneksi RTSP saja ke EZVIZ (`v10/backend/video/hub.py`):** `go2rtc` menjadi satu-satunya yang terhubung ke kamera. Perekam 24 jam (`recorder.py`), Detektor YOLO (`detector.py`), dan Live WebRTC semua mengambil video dari `go2rtc` lokal (`127.0.0.1:8554`).
-- **Live View WebRTC < 1 Detik:** Web & APK menyambung lewat `POST /api/webrtc/offer` (dengan snapshot cadangan).
-- **Penjaga Kamera Berlapis + Wi-Fi Hunter + DeepSeek (`watchdog.py`):** Jika kamera tidak merespons, sistem memindai ARP & LAN Wi-Fi lalu meminta analisis DeepSeek (2 API Key × 5 model) sampai kamera pulih.
-- **Pool DeepSeek Tahan Banting (`ai/deepseek_pool.py` & `ai/worker.py`):** Tanpa Gemini. Antrean SQLite non-blocking + batas waktu pendek + cadangan lokal sehingga deteksi & notifikasi tidak pernah tertahan.
-- **Satu SQLite Terpadu (`db.py`):** `events`, `plates` (OCR lokal), `audit_logs`, `camera_health`, `ai_queue`.
-- **Frontend Modern (`v10/frontend/`):** Svelte 5 + Vite + TypeScript + Tailwind CSS (bukan HTML di dalam string Python).
+Satu kamera EZVIZ, satu laptop Windows, satu Google Drive. Semua kode yang berjalan ada di `v10/pusat`.
 
-## Cara Pindah Aman di PC Server (`192.168.1.11`)
-1. `git fetch origin && git checkout v10 && git pull origin v10`
-2. Klik ganda **`v10\scripts\switch_to_v10.bat`** (target jeda < 30 detik; jika gagal dalam 2 menit, otomatis kembali menyalakan sistem lama).
+## Alur
+kamera → go2rtc (satu koneksi) → perekam 24 jam, pendeteksi, dan siaran langsung → catatan SQLite → antrean pesan (Telegram, Discord, WhatsApp) dan Google Drive.
+
+| Bagian | File |
+|---|---|
+| Pengawas yang menyalakan server dan memilih versi | `supervisor.py`, `updater.py` |
+| Server web, bot Telegram, aplikasi Android | `server.py`, `bot.py`, `hp.py` |
+| Kamera, gerak kamera, rekaman | `camera.py`, `record.py` |
+| Deteksi orang, kendaraan, paket, pintu, suara | `detect.py`, `benda.py`, `pintu.py`, `suara.py` |
+| Simpanan di Google Drive, cadangan R2 | `drive.py`, `vault.py`, `backup.py` |
+| Pemulihan sendiri bila satu bagian macet | `pulih.py` |
+| Tampilan web dan aplikasi | `web/` |
+| Aplikasi Android | `v10/android` |
+
+`v10/satpam` hanya berisi pintu masuk tipis dan skrip Windows. Jangan dihapus: laptop yang sudah terpasang memanggil nama-nama itu.
+`v10/backend` dan `v10/frontend` adalah sistem lama, disimpan sebagai cadangan.
+
+## Di laptop server
+Klik ganda `UPDATE_KE_V10_KLIK_GANDA.bat`. Sesudah itu laptop memeriksa cabang `v10` tiap lima menit dan memperbarui dirinya sendiri. Versi yang gagal menyala dikembalikan ke versi sebelumnya.
+Perubahan pada `supervisor.py` baru berlaku sesudah laptop dimulai ulang.
+
+## Menguji
+```
+python -m v10.tests.test_pusat
+```
+Modul lain: `test_ai`, `test_hidup`, `test_tahap2` sampai `test_tahap5`, dan `test_tahan` (disk penuh, file terkunci, jam meleset, internet buruk, data setahun).
+`test_v10` dan `test_perbaikan_v20` milik sistem lama dan menulis ke folder data sungguhan, jadi jangan dijalankan.
+
+## Aturan perubahan
+- Tabel database hanya boleh ditambah, karena laptop bisa kembali ke versi sebelumnya.
+- Repo ini publik: kunci, token, dan password tidak boleh masuk.
+- Aplikasi Android dirakit dengan `v10/android/bangun.py` dan file APK-nya disimpan di cabang `aplikasi-android`.

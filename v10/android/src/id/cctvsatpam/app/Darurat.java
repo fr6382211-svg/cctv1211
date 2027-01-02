@@ -102,16 +102,26 @@ final class Darurat {
     }
 
     // ---------------------------------------------------------------- Telegram langsung dari HP
-    /** Laptop mati: laporan aktivitas dikirim HP sendiri ke chat yang sama. */
-    static boolean report(Context c, JSONArray q) {
-        if (q.length() == 0) return true;
-        StringBuilder s = new StringBuilder("🧾 Aktivitas di HP (laptop CCTV sedang tidak terjangkau)\nPerangkat: " + Net.phone());
+    /** Laptop mati: laporan aktivitas dikirim HP sendiri ke chat yang sama. Mengembalikan berapa yang sudah sampai. */
+    static int report(Context c, JSONArray q) {
+        String head = "🧾 Aktivitas di HP (laptop CCTV sedang tidak terjangkau)\nPerangkat: " + Net.phone();
+        StringBuilder s = new StringBuilder(head);
+        int sent = 0;
         SimpleDateFormat f = new SimpleDateFormat("HH.mm.ss", Locale.ROOT);
-        for (int i = Math.max(0, q.length() - 25); i < q.length(); i++) {
+        for (int i = 0; i < q.length(); i++) {
             JSONObject x = q.optJSONObject(i);
-            if (x != null) s.append("\n• ").append(f.format(new Date((long) (x.optDouble("at") * 1000)))).append(' ').append(x.optString("what")).append(x.optString("value").isEmpty() ? "" : ": " + x.optString("value")).append(x.optString("result").isEmpty() ? "" : " → " + x.optString("result"));
+            if (x == null) continue;
+            StringBuilder l = new StringBuilder();
+            l.append("\n• ").append(f.format(new Date((long) (x.optDouble("at") * 1000)))).append(' ').append(x.optString("what")).append(x.optString("value").isEmpty() ? "" : ": " + x.optString("value")).append(x.optString("result").isEmpty() ? "" : " → " + x.optString("result"));
+            if (l.length() > 600) l.setLength(600);
+            if (s.length() + l.length() > 3800) {      // batas satu pesan Telegram
+                if (!telegram(c, s.toString(), null)) return sent;
+                sent = i;
+                s = new StringBuilder(head);
+            }
+            s.append(l);
         }
-        return telegram(c, s.toString(), null);
+        return s.length() == head.length() || telegram(c, s.toString(), null) ? q.length() : sent;
     }
 
     static boolean telegram(Context c, String text, byte[] photo) {
@@ -123,7 +133,7 @@ final class Darurat {
             String b = "cctv" + Net.nonce();
             ByteArrayOutputStream o = new ByteArrayOutputStream();
             part(o, b, "chat_id", chat);
-            part(o, b, photo == null ? "text" : "caption", text.length() > 1000 ? text.substring(0, 1000) : text);
+            part(o, b, photo == null ? "text" : "caption", text.length() > (photo == null ? 4000 : 1000) ? text.substring(0, photo == null ? 4000 : 1000) : text);
             if (photo != null) {
                 o.write(("--" + b + "\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"cctv.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").getBytes(StandardCharsets.UTF_8));
                 o.write(photo);

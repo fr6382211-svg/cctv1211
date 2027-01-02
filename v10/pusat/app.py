@@ -11,7 +11,7 @@ import threading
 import time
 
 from . import VERSION, core
-from .core import DATA, NO_WINDOW, WINDOWS, atomic_write, cfg, log
+from .core import DATA, NO_WINDOW, WINDOWS, cfg, log
 from .pulih import Pulse
 from .store import db, import_old
 
@@ -158,7 +158,8 @@ def note_pids(ev: threading.Event):
     from .record import recorder
     while True:
         pids = [p.pid for p in (hub.proc, reader.proc, recorder.proc, tunnel.proc) if p and p.poll() is None]
-        atomic_write(DATA / "pids.json", json.dumps(pids).encode())
+        core.try_write(DATA / "pids.json", json.dumps(pids).encode())
+        cfg.retry()
         if ev.wait(15):
             return
 
@@ -227,18 +228,26 @@ def sweep() -> str:
     from . import alerts
     from .camera import ptz
     from .detect import detector
-    from .record import Shot
+    from .record import Shot, recorder
     if cfg.mode == "privasi":
         return "Mode privasi aktif"
     if not _sweeping.acquire(blocking=False):
         return "Kamera sedang berputar"
     try:
         (core.MEDIA / "putaran").mkdir(parents=True, exist_ok=True)
-        shot = Shot(core.MEDIA / "putaran" / f"{time.strftime('%Y-%m-%d_%H-%M-%S')}.mp4", 180)
+        out, began = core.MEDIA / "putaran" / f"{time.strftime('%Y-%m-%d_%H-%M-%S')}.mp4", time.time()
+        shot = Shot(out, 180)
         ok, msg = ptz.patrol(detector.spot if cfg.patrol_follow and detector.model else None)
         video = shot.done(early=True)
         if not ok:
             return msg
+        if not video:
+            log.warning("Video putaran gagal direkam langsung (%s), dipotong dari rekaman 24 jam", shot.why[:300])
+            core.wipe(out)
+            try:
+                video = out if recorder.clip(began, time.time(), out) else None
+            except (OSError, subprocess.SubprocessError) as e:
+                log.warning("Video putaran dari rekaman juga gagal: %s", core.mask(e)[:200])
         if not video:
             return "Kamera sudah berputar, tetapi videonya gagal direkam"
         alerts.send(f"🔄 Putaran 180° · {time.strftime('%d/%m %H:%M')}. " + (f"Ada orang, kamera berhenti dan mengikutinya {ptz.followed:.0f} detik, lalu kembali ke posisi semula." if ptz.followed else "Kamera sudah kembali ke posisi semula."),
@@ -295,6 +304,19 @@ def follow_supervisor():
         shutdown(0)
 
 
+def port_free(port: int, patience: float = 20) -> bool:
+    """Server yang baru dihentikan butuh beberapa detik untuk melepas portnya. Jangan langsung menyerah."""
+    end = time.time() + patience
+    while True:
+        with socket.socket() as probe:
+            probe.settimeout(1)
+            if probe.connect_ex(("127.0.0.1", port)):
+                return True
+        if time.time() > end:
+            return False
+        time.sleep(.5)
+
+
 def main():
     from . import server
     if "--periksa" in sys.argv:  # dipakai sebelum memasang versi baru
@@ -306,12 +328,11 @@ def main():
             print(json.dumps(periksa.links()))
         return
     core.setup_logging("server")
-    with socket.socket() as probe:
-        probe.settimeout(2)
-        if probe.connect_ex(("127.0.0.1", cfg.web_port)) == 0:
-            # Dihentikan sebelum bot dan kamera menyala: dua server sekaligus saling merebut perintah Telegram.
-            log.error("Port %s masih dipakai server lain", cfg.web_port)
-            sys.exit(1)
+    if not port_free(cfg.web_port):
+        # Dihentikan sebelum bot dan kamera menyala: dua server sekaligus saling merebut perintah Telegram.
+        log.error("Port %s masih dipakai server lain", cfg.web_port)
+        sys.exit(1)
+    db.on_broken = lambda: shutdown(10)
     if sys.stderr:
         import faulthandler
         faulthandler.enable()      # program yang mati mendadak meninggalkan jejak di server-keluaran.log
@@ -336,7 +357,10 @@ def main():
             if p and p.poll() is None:
                 p.kill()
         hub.stop()
-        db.set_meta("running", "")
+        try:
+            db.set_meta("running", "")
+        except Exception as e:      # catatan rusak atau disk penuh: kode keluarnya tetap harus sampai ke pengawas
+            log.error("Tanda berhenti belum tercatat: %s", e)
         log.info("Server berhenti")
         logging_flush()
         os._exit(exit_code)  # thread yang menunggu jaringan tidak boleh menahan proses

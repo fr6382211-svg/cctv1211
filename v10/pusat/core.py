@@ -54,7 +54,42 @@ TMP = DATA / "tmp"
 
 def setup_dirs():
     for d in (DATA, MEDIA, RECORDINGS, TMP):
-        d.mkdir(parents=True, exist_ok=True)
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            if not d.is_dir():
+                raise
+
+
+def make_room(data: pathlib.Path, need: float = 300e6, free=None):
+    """Disk yang benar-benar penuh membuat catatan tidak bisa dibuka dan server tidak pernah menyala.
+    Yang dibuang: file sementara dan gambar timelapse dulu, baru rekaman tertua. Foto, klip, dan catatan tidak disentuh."""
+    free = free or (lambda: shutil.disk_usage(data).free)
+    try:
+        if free() >= need:
+            return
+        old = sorted((data / "rekaman").glob("*.*"), key=lambda p: p.name)
+        for p in [*(data / "tmp").glob("*"), *(data / "kilat").glob("*/*"), *old[:-1]]:
+            if free() >= need * (1 if p.parent.name != "rekaman" else 1.5):
+                return
+            try:
+                p.unlink()
+            except OSError:
+                continue
+    except OSError:
+        return
+
+
+def move(src: pathlib.Path, dest: pathlib.Path, wait: float = 1.0):
+    """Ganti nama file atau folder. Antivirus Windows bisa menahan file yang baru ditulis selama beberapa detik."""
+    for attempt in range(8):
+        try:
+            src.replace(dest)
+            return
+        except PermissionError:
+            if attempt == 7:
+                raise
+            time.sleep(wait)
 
 
 def setup_logging(name: str):
@@ -109,6 +144,24 @@ def atomic_write(path: pathlib.Path, data: bytes):
                 time.sleep(0.1)
     finally:
         pathlib.Path(tmp).unlink(missing_ok=True)
+
+
+def try_write(path: pathlib.Path, data: bytes) -> bool:
+    """Untuk foto kejadian: disk penuh tidak boleh ikut menghilangkan kabarnya."""
+    try:
+        atomic_write(path, data)
+        return True
+    except OSError as e:
+        log.error("%s belum bisa disimpan: %s", path.name, e)
+        return False
+
+
+def wipe(path: pathlib.Path):
+    """Hapus bila bisa. File yang sedang ditahan program lain dilewati."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def find_tool(name: str) -> str:
@@ -391,6 +444,7 @@ class Config:
         self._lock = threading.RLock()
         self._v: dict[str, Any] = {}
         self._listeners: list = []
+        self._unread = False      # filenya ada tetapi belum bisa dibaca
         self.load()
 
     def __getattr__(self, key: str):
@@ -404,16 +458,39 @@ class Config:
         return m if m in MODES else "normal"
 
     def load(self):
+        locked, broken = False, []
         for p in (self.path, self.path.with_suffix(".bak")):
+            for attempt in range(5):
+                try:
+                    raw = json.loads(p.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        self._v, self._unread = self._clean(raw), False
+                        return
+                    broken.append(p)
+                except FileNotFoundError:
+                    pass
+                except OSError:      # sedang ditahan antivirus atau sedang ditulis: bukan berarti kosong
+                    if attempt < 4:
+                        time.sleep(.2)
+                        continue
+                    locked = True
+                except ValueError:
+                    broken.append(p)
+                break
+        self._unread = locked
+        if locked:
+            log.error("Pengaturan belum bisa dibaca, filenya tidak diubah")
+            self._v = self._v or self._import_old()
+            return
+        for p in broken:
             try:
-                raw = json.loads(p.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    self._v = self._clean(raw)
-                    return
-            except (OSError, ValueError):
-                continue
+                shutil.copyfile(p, p.with_name(f"config.rusak-{int(time.time())}{p.suffix}"))
+            except OSError:
+                pass
+        if broken:
+            log.error("Pengaturan rusak, salinannya disimpan dan diisi lagi dari pengaturan lama")
         self._v = self._import_old()
-        self._save()
+        self._save(self._v)
 
     def _clean(self, raw: dict) -> dict:
         out = {"mode": raw["mode"]} if raw.get("mode") in MODES else {}
@@ -466,10 +543,16 @@ class Config:
                 pass
         return out
 
-    def _save(self):
-        data = json.dumps(self._v, ensure_ascii=False, indent=1).encode()
+    def _save(self, v: dict):
+        data = json.dumps(v, ensure_ascii=False, indent=1).encode()
         for p in (self.path, self.path.with_suffix(".bak")):
-            atomic_write(p, data)
+            try:
+                atomic_write(p, data)
+            except OSError:
+                if p == self.path:
+                    raise
+                log.warning("Salinan pengaturan belum bisa disimpan")
+                continue
             if not WINDOWS:
                 os.chmod(p, 0o600)
 
@@ -488,16 +571,38 @@ class Config:
             else:
                 raise ValueError(f"Pengaturan tidak dikenal: {k}")
         with self._lock:
+            if self._unread:
+                self.load()
+                if self._unread:
+                    raise OSError(13, "Pengaturan sedang tidak bisa dibaca, coba lagi sebentar lagi")
             changed = [k for k, v in clean.items() if self._v.get(k, BY_KEY[k].default if k in BY_KEY else None) != v]
             if changed:
-                self._v.update(clean)
-                self._save()
+                new = {**self._v, **clean}
+                self._save(new)      # disimpan dulu: yang gagal disimpan tidak boleh tampak berlaku
+                self._v = new
         for fn in self._listeners if changed else ():
             try:
                 fn(changed)
             except Exception:
                 log.exception("Gagal menerapkan pengaturan")
         return changed
+
+    def retry(self):
+        """Dipanggil berkala: pengaturan yang terkunci saat menyala dibaca lagi begitu bisa."""
+        if not self._unread:
+            return
+        with self._lock:
+            old = self._v
+            self.load()
+            if self._unread:
+                return
+            changed = [k for k in {*old, *self._v} if old.get(k) != self._v.get(k)]
+        log.info("Pengaturan sudah bisa dibaca lagi")
+        for fn in self._listeners if changed else ():
+            try:
+                fn(changed)
+            except Exception:
+                log.exception("Gagal menerapkan pengaturan")
 
     def on_change(self, fn):
         self._listeners.append(fn)
@@ -524,5 +629,6 @@ class Config:
         return out
 
 
+make_room(DATA)
 setup_dirs()
 cfg = Config()

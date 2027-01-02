@@ -141,6 +141,9 @@ def _common(a: FastAPI, limit: int):
 
     @a.exception_handler(PermissionError)
     async def denied(_, e):
+        if e.errno:      # file sedang ditahan Windows, bukan salah masuk. 401 membuat HP mengira sesinya habis
+            log.warning("File sedang dipakai program lain: %s", mask(e)[:200])
+            return JSONResponse({"detail": "Laptop sedang sibuk, coba lagi sebentar lagi"}, 503)
         return JSONResponse({"detail": str(e)[:200]}, 401)
 
 
@@ -867,8 +870,15 @@ def build_console() -> FastAPI:
     return c
 
 
+def widen():
+    """Tiap siaran langsung dan video memegang satu jalur. Bawaannya hanya 40, jadi beberapa HP saja bisa membuat halaman lain menunggu."""
+    import anyio
+    anyio.to_thread.current_default_thread_limiter().total_tokens = 120
+
+
 def serve(stop: threading.Event):
     async def go():
+        widen()
         mk = lambda a, host, port: uvicorn.Server(uvicorn.Config(a, host=host, port=port, log_level="warning", access_log=False, timeout_keep_alive=20, timeout_graceful_shutdown=3,
                                                                limit_concurrency=200, proxy_headers=False, server_header=False))
         pair = [mk(build(), "0.0.0.0", cfg.web_port), mk(build_console(), "127.0.0.1", console_port())]

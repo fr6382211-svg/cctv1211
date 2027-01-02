@@ -10,6 +10,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.TextureView;
@@ -53,6 +54,8 @@ public class Langsung extends Activity implements TextureView.SurfaceTextureList
     private Ringtone bell;
     private final Gerak motion = new Gerak();
     private long alarmed;
+    private volatile long frame;      // kapan gambar terakhir berganti, menurut jam yang tidak bisa dibetulkan orang
+    private boolean reported;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -109,11 +112,12 @@ public class Langsung extends Activity implements TextureView.SurfaceTextureList
 
     // ---------------------------------------------------------------- pemutar
     @Override
-    protected void onStart() { super.onStart(); here = true; look(); }
+    protected void onStart() { super.onStart(); here = true; frame = SystemClock.elapsedRealtime(); ui.postDelayed(pulse, 5000); look(); }
 
     @Override
     protected void onStop() {
         here = false;
+        ui.removeCallbacks(pulse);
         if (guarding) guard();
         close();
         super.onStop();
@@ -155,6 +159,8 @@ public class Langsung extends Activity implements TextureView.SurfaceTextureList
             m.release();
             player.setVolume(loud ? 100 : 0);
             player.play();
+            opened = SystemClock.elapsedRealtime();
+            motion.reset();
             say("Membuka gambar...");
         } catch (RuntimeException | UnsatisfiedLinkError e) {
             Log.w("cctv", "pemutar", e);
@@ -164,8 +170,38 @@ public class Langsung extends Activity implements TextureView.SurfaceTextureList
         }
     }
 
+    static boolean frozen(long now, long last) { return now - last > 15_000; }
+
+    /** Sambungan kamera bisa membeku tanpa memberi tahu. Gambar yang tidak berganti berarti disambung ulang, dan penjaga mengabari bila kameranya hilang. */
+    private final Runnable pulse = new Runnable() {
+        @Override
+        public void run() {
+            if (!here) return;
+            ui.postDelayed(this, 5000);
+            long now = SystemClock.elapsedRealtime();
+            if (player != null && frozen(now, Math.max(frame, opened))) {
+                close();
+                say("Gambar kamera berhenti, menyambung lagi...");
+                look();
+            }
+            if (!frozen(now, frame)) {
+                if (reported && guarding) tell("✅ Kamera terlihat lagi oleh HP penjaga (" + Net.phone() + ").");
+                reported = false;
+            } else if (guarding && !reported && now - Math.max(frame, guardedAt) > 60_000) {
+                reported = true;
+                ring();
+                note.setText("Kamera tidak terlihat. HP ini belum bisa menjaga.");
+                tell("⚠️ Kamera tidak terlihat oleh HP penjaga (" + Net.phone() + ") lebih dari satu menit. Mungkin listrik, Wi-Fi, atau kameranya mati. Saya terus mencoba.");
+            }
+        }
+    };
+    private long opened, guardedAt;
+
+    private void tell(String text) {
+        Net.BACK.execute(() -> { if (!Darurat.telegram(this, text, null)) Net.told(this, "alarm", "kamera HP penjaga", text); });
+    }
+
     private void close() {
-        ui.removeCallbacks(watch);
         if (taping) endTape();
         if (player != null) {
             player.setEventListener(null);
@@ -190,7 +226,7 @@ public class Langsung extends Activity implements TextureView.SurfaceTextureList
     public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture t) { close(); return true; }
 
     @Override
-    public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture t) { }
+    public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture t) { frame = SystemClock.elapsedRealtime(); }
 
     // ---------------------------------------------------------------- tombol
     private void mute() {
@@ -254,6 +290,8 @@ public class Langsung extends Activity implements TextureView.SurfaceTextureList
     // ---------------------------------------------------------------- HP sebagai penjaga
     private void guard() {
         guarding = !guarding;
+        guardedAt = SystemClock.elapsedRealtime();
+        reported = false;
         motion.reset();
         guard.setText(guarding ? "Berhenti menjaga" : "Jadikan HP ini penjaga");
         Net.told(this, "aplikasi", "HP sebagai penjaga", guarding ? "dinyalakan" : "dimatikan");
@@ -279,15 +317,19 @@ public class Langsung extends Activity implements TextureView.SurfaceTextureList
         alarmed = System.currentTimeMillis();
         String at = new SimpleDateFormat("HH.mm.ss", Locale.ROOT).format(new Date());
         note.setText("Gerakan terlihat pukul " + at);
-        if (bell == null) {
-            bell = RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM));
-            if (bell != null) bell.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build());
-        }
-        if (bell != null) { bell.play(); ui.postDelayed(() -> { if (bell != null) bell.stop(); }, 8000); }
+        ring();
         byte[] raw = jpeg();
         Net.BACK.execute(() -> {
             boolean sent = raw != null && Darurat.telegram(this, "🚨 Gerakan di kamera pukul " + at + "\nDikirim langsung dari HP penjaga (" + Net.phone() + "), karena laptop CCTV tidak dipakai.", raw);
             if (!sent) Net.told(this, "alarm", "gerakan terlihat HP penjaga", "HP berbunyi, foto belum terkirim ke Telegram");
         });
+    }
+
+    private void ring() {
+        if (bell == null) {
+            bell = RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM));
+            if (bell != null) bell.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build());
+        }
+        if (bell != null) { bell.play(); ui.postDelayed(() -> { if (bell != null) bell.stop(); }, 8000); }
     }
 }

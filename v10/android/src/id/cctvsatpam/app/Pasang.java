@@ -39,19 +39,23 @@ public class Pasang extends BroadcastReceiver {
         PackageInstaller.SessionParams p = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         p.setAppPackageName(c.getPackageName());
         HttpURLConnection h = null;
+        int id = -1;
         try {
             h = Net.open(c, b + "/aplikasi.apk", "GET", 180000);
             if (h.getResponseCode() != 200) return "Laptop belum punya file pembaruannya. Coba lagi beberapa menit lagi.";
-            try (PackageInstaller.Session s = pi.openSession(pi.createSession(p)); InputStream in = h.getInputStream()) {
+            id = pi.createSession(p);
+            try (PackageInstaller.Session s = pi.openSession(id); InputStream in = h.getInputStream()) {
                 try (OutputStream o = s.openWrite("app", 0, -1)) {
                     Simpanan.pour(in, o);
                     s.fsync(o);
                 }
                 int flag = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
                 s.commit(PendingIntent.getBroadcast(c, 9, new Intent(c, Pasang.class), flag).getIntentSender());
+                id = -1;
                 return "";
             }
         } catch (IOException | RuntimeException e) {
+            if (id >= 0) try { pi.abandonSession(id); } catch (RuntimeException ignored) { }      // kalau tidak, 43 MB tertinggal di HP tiap kali gagal
             return "Pembaruan gagal: " + e.getMessage();
         } finally {
             if (h != null) h.disconnect();

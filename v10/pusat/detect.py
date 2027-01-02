@@ -20,7 +20,7 @@ from . import ai, alasan, alerts, benda, camera, catat, ciri, gerak, ketelitian,
 from .camera import ptz, reader
 from .pintu import bounds, doors
 from .plates import vote
-from .core import DATA, HOME, MEDIA, NO_WINDOW, atomic_write, blur_zones, cfg, in_window, log
+from .core import DATA, HOME, MEDIA, NO_WINDOW, atomic_write, blur_zones, cfg, in_window, log, try_write
 from .record import recorder
 from .siren import siren
 from .store import db
@@ -314,6 +314,7 @@ class Detector:
         self._moves: list[dict] = []        # bagian gambar yang sedang bergerak
         self._want = 0.0                    # ada yang minta analisa sekarang
         self._seen_at = 0.0
+        self._clock = 0.0
         self._lamp = False
         self._story_at = 0.0
         self._gray = False
@@ -632,7 +633,19 @@ class Detector:
                 log.exception("Deteksi gagal pada satu gambar")
                 stop.wait(1)
 
+    def _rewind(self, now: float):
+        """Jam laptop dimundurkan. Semua tenggat yang dihitung dari jam lama akan menahan deteksi selama selisihnya."""
+        log.warning("Jam laptop mundur %.0f detik, deteksi dimulai dari awal", self._clock - now)
+        self.tracker, self._calm, self._bg = Tracker(), None, None
+        self._next_ai = self._retry = self._motion_last = self._motion_since = self._tamper_at = self._dim_since = self._seen_at = self.last_person = self._zoomed = self._story_at = self._fire_at = self._fire_told = 0.0
+        self._last_sent.clear()
+        if self.event:
+            self.event["start"], self.event["seen"] = min(self.event["start"], now), min(self.event["seen"], now)
+
     def step(self, frame, now: float):
+        if now < self._clock - 5:
+            self._rewind(now)
+        self._clock = now
         if cfg.mode == "privasi":
             self._bg, self.boxes, self.tracker = None, [], Tracker()
             self._show_moves([])
@@ -1130,7 +1143,7 @@ class Detector:
                 self._dimmed = True
                 eid = db.add_event("sistem", "Kamera tertutup atau buram", "bahaya", ["kamera ditutup"], start=now)
                 rel = f"{time.strftime('%Y-%m')}/{eid}.jpg"
-                atomic_write(MEDIA / rel, self._photo(frame, None))
+                try_write(MEDIA / rel, self._photo(frame, None))
                 db.set_event(eid, photo=rel)
                 alerts.send("🚨 Kamera tertutup, dirusak, atau buram. Periksa sekarang.", MEDIA / rel, "photo", "bahaya", [[("📷 Foto sekarang", "photo"), ("🚨 Sirine", "siren:ask")]])
             elif now - self._dim_since > 900:
@@ -1241,7 +1254,7 @@ class Detector:
     def _open(self, kind, label, level, reasons, frame, now, t: Track | None = None):
         eid = db.add_event(kind, label, level, reasons, start=now)
         rel = f"{time.strftime('%Y-%m')}/{eid}.jpg"
-        atomic_write(MEDIA / rel, self._photo(frame, t))
+        try_write(MEDIA / rel, self._photo(frame, t))
         db.set_event(eid, photo=rel)
         self.event = {"id": eid, "kind": kind, "label": label, "level": level, "reasons": list(reasons), "start": now, "seen": now,
                       "cards": {}, "feet": [], "calm": self._calm, "track": t, "photo": rel, "best": t.conf * self._size(t) if t else 0, "who": "", "plate": "", "owner": "", "sent": "", "profile": {}, "sure": round(t.conf * 100) if t and t.kind != "gerakan" else 0, "twice": int(bool(t and t.checked))}
@@ -1288,7 +1301,7 @@ class Detector:
         score = t.conf * self._size(t)
         if score > ev["best"] * 1.25 and (t.kind == ev["kind"]):
             ev["best"] = score
-            atomic_write(MEDIA / ev["photo"], self._photo(frame, t))
+            try_write(MEDIA / ev["photo"], self._photo(frame, t))
         if LEVELS.index(level) > LEVELS.index(ev["level"]):
             ev["level"] = level
             threading.Timer(0.2, self._notify, (ev,)).start()

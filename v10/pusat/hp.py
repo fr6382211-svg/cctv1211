@@ -10,6 +10,7 @@ import re
 import threading
 import time
 import urllib.parse
+from http.client import HTTPException as BadReply
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
@@ -64,7 +65,7 @@ def apk_file() -> pathlib.Path | None:
             if old != p:
                 old.unlink(missing_ok=True)
         return p
-    except OSError as e:
+    except (OSError, BadReply) as e:
         log.warning("Aplikasi Android belum bisa diambil: %s", mask(e))
         return None
     finally:
@@ -97,19 +98,21 @@ def offer_apk():
         log.info("Aplikasi Android versi %s dikirim ke Telegram", a["name"])
 
 
-_offer = {"next": 0.0}
+_offer = {"next": 0.0, "n": 0}
 
 
 def offer_soon():
-    """Di jalur sendiri, karena mengirim puluhan MB tidak boleh menahan perintah bot. Yang gagal dicoba lagi 10 menit kemudian."""
+    """Di jalur sendiri, karena mengirim puluhan MB tidak boleh menahan perintah bot. Yang gagal dicoba lagi 10 menit kemudian,
+    lalu makin jarang sampai tiap 6 jam: satu kali kirim menghabiskan puluhan MB."""
     if time.time() < _offer["next"] or db.meta("apk_terkirim") == str(paper().get("code")):
         return
-    _offer["next"] = time.time() + 600
+    _offer["next"] = time.time() + min(6 * 3600, 600 * 2 ** _offer["n"])
+    _offer["n"] += 1
 
     def go():
         try:
             offer_apk()
-        except OSError as e:
+        except (OSError, BadReply, ValueError, KeyError) as e:
             log.warning("Aplikasi Android belum terkirim: %s", mask(e)[:120])
             if getattr(e, "code", 0) in (400, 403):
                 db.set_meta("apk_terkirim", str(paper().get("code")))
