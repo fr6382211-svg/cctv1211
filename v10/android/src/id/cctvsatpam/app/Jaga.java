@@ -59,6 +59,20 @@ public class Jaga extends Service {
         for (NotificationChannel x : new NotificationChannel[]{a, b, d}) m.createNotificationChannel(x);
     }
 
+    /** Jam tenang dan "diam dulu" hanya menahan kejadian waspada. Bahaya selalu berbunyi. */
+    static boolean quiet(SharedPreferences p, long now) {
+        if (now < p.getLong("diam", 0)) return true;
+        if (!p.getBoolean("tenang", false)) return false;
+        String t = new SimpleDateFormat("HH:mm", Locale.ROOT).format(new Date(now)), a = p.getString("tenang_dari", "22:00"), b = p.getString("tenang_sampai", "06:00");
+        return a.compareTo(b) <= 0 ? t.compareTo(a) >= 0 && t.compareTo(b) < 0 : t.compareTo(a) >= 0 || t.compareTo(b) < 0;
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        Net.watch(this);
+    }
+
     @Override
     public IBinder onBind(Intent i) { return null; }
 
@@ -75,6 +89,11 @@ public class Jaga extends Service {
         }
         if (!wanted(this)) { stopSelf(); return START_NOT_STICKY; }
         if (i != null && "sirine-mati".equals(i.getAction())) { hush(this); sirenOff(this); }
+        if (i != null && "diam".equals(i.getAction())) {
+            Net.prefs(this).edit().putLong("diam", System.currentTimeMillis() + 3600_000).apply();
+            getSystemService(NotificationManager.class).cancel(i.getIntExtra("nid", 0));
+            Net.told(this, "aplikasi", "pemberitahuan waspada di HP", "didiamkan satu jam");
+        }
         if (loop == null) { loop = new Thread(this::work, "jaga"); loop.start(); }
         return START_STICKY;
     }
@@ -128,7 +147,7 @@ public class Jaga extends Service {
                 state("Laptop CCTV belum terjangkau, dicoba terus");
                 if (!told && now - lost > DIAM && online()) {
                     told = true;
-                    notice(PUTUS, "waspada", "CCTV tidak terjangkau", "Laptop CCTV tidak menjawab lebih dari 5 menit. Mungkin listrik atau internet di rumah mati.", null, "", false, false);
+                    notice(PUTUS, "waspada", "CCTV tidak terjangkau", "Laptop CCTV tidak menjawab lebih dari 5 menit. Mungkin listrik atau internet di rumah mati." + (Darurat.has(this) ? " Di Wi-Fi rumah, kamera masih bisa dibuka langsung dari aplikasi." : ""), null, "", false, false);
                     Net.told(this, "alarm", "laptop tidak terjangkau lebih dari 5 menit", "pemberitahuan muncul di HP");
                 }
                 try { Thread.sleep(pause); } catch (InterruptedException e) { continue; }
@@ -152,6 +171,8 @@ public class Jaga extends Service {
             if (!rings && siren) hush(this);
             siren = rings;
             Net.tellWaiting(this);
+            Net.BACK.execute(() -> Simpanan.sync(this, false));
+            Layar.refresh(this, items != null && items.length() > 0);
         }
     }
 
@@ -170,7 +191,7 @@ public class Jaga extends Service {
         if (seen.size() > 60) seen = seen.subList(seen.size() - 60, seen.size());
         p.edit().putString("sudah", String.join(",", seen)).apply();
         boolean hot = "bahaya".equals(e.optString("level")), late = now - e.optDouble("start") > 600;
-        if (!hot && p.getBoolean("hanya_bahaya", false)) return false;
+        if (!hot && (p.getBoolean("hanya_bahaya", false) || quiet(p, System.currentTimeMillis()) || Arrays.asList(p.getString("tanpa", "").split(",")).contains(e.optString("kind", "-")))) return false;
         String id = e.optString("id"), when = "Terlihat pukul " + new SimpleDateFormat("HH.mm", Locale.ROOT).format(new Date((long) (e.optDouble("start") * 1000))) + (late ? ", baru diterima HP sekarang" : "");
         Bitmap pic = null;
         if (e.optBoolean("photo")) {
@@ -206,6 +227,7 @@ public class Jaga extends Service {
                 b.addAction(off.build());
             }
         }
+        if (!loud && !eid.isEmpty()) b.addAction(new Notification.Action.Builder(null, "Diam 1 jam", PendingIntent.getService(this, nid, new Intent(this, Jaga.class).setAction("diam").putExtra("nid", nid), imm)).build());
         Notification n = b.build();
         if (loud) n.flags |= Notification.FLAG_INSISTENT;      // bunyi diulang sampai dibuka atau disenyapkan
         getSystemService(NotificationManager.class).notify(nid, n);

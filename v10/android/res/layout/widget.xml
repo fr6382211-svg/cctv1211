@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/semua" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@drawable/widget_latar" android:clipToOutline="true">
+    <ImageView android:id="@+id/gambar" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="centerCrop" android:contentDescription="Gambar kamera terakhir" android:visibility="gone" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_gravity="bottom" android:gravity="center_vertical" android:orientation="horizontal" android:background="#CC0A3FC4" android:paddingStart="14dp" android:paddingEnd="6dp">
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical" android:paddingTop="6dp" android:paddingBottom="6dp">
+            <TextView android:id="@+id/judul" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="CCTV Satpam" android:textColor="#FFFFFF" android:textSize="15sp" android:textStyle="bold" android:maxLines="1" />
+            <TextView android:id="@+id/jam" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#BFD3FF" android:textSize="12sp" />
+        </LinearLayout>
+        <ImageButton android:id="@+id/segarkan" android:layout_width="48dp" android:layout_height="48dp" android:background="@android:color/transparent" android:src="@drawable/segarkan" android:contentDescription="Segarkan gambar" />
+        <ImageButton android:id="@+id/sirine" android:layout_width="48dp" android:layout_height="48dp" android:background="@android:color/transparent" android:src="@drawable/sirine" android:contentDescription="Bunyikan sirine" />
+    </LinearLayout>
+</FrameLayout>

@@ -20,12 +20,12 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import VERSION, ai, alerts, app as application, auth, benda, berkas, camera, cari, ciri, cuaca, ketelitian, komando, periksa, pulih, ramai, report, selfset, tunnel, updater, vault
+from . import VERSION, ai, alerts, app as application, auth, benda, berkas, camera, cari, ciri, cuaca, ketelitian, komando, periksa, pulih, ramai, report, selfset, tunnel, updater, vault, wawasan
 from . import drive
-from .core import cfg, log, mask
+from .core import TMP, cfg, log, mask
 from .detect import detector
 from .pintu import doors
-from .record import media_path, remove_event
+from .record import Shot, media_path, remove_event
 from .siren import siren
 from .store import db
 
@@ -416,8 +416,8 @@ def build() -> FastAPI:
 
     # --- kejadian
     @a.get("/api/events")
-    def events(r: Request, before: float = 0, kind: str = "", level: str = "", limit: int = 40, start: float = 0, end: float = 0, s=V):
-        items = db.events(limit, before, kind, level, start, end)
+    def events(r: Request, before: float = 0, kind: str = "", level: str = "", limit: int = 40, start: float = 0, end: float = 0, starred: int = 0, s=V):
+        items = db.events(limit, before, kind, level, start, end, bool(starred))
         return old_events(items) if token_of(r)[1] == "bearer" else {"items": items}
 
     @a.patch("/api/events/{eid}")
@@ -452,6 +452,24 @@ def build() -> FastAPI:
         for e in d["important"]:
             hot[time.localtime(e["start"]).tm_hour] += 1
         return {"start": t0, "counts": {k: v for k, v in d["counts"].items() if k != "sistem"}, "important": len(d["important"]), "hours": d["hours"], "hot": hot, "recorded": d["recorded"], "lost": d["lost"], "weather": cuaca.state["now"]}
+
+    @a.get("/api/stats")
+    def stats(days: int = 7, s=V):
+        """Wawasan: pola kejadian beberapa hari, dibanding periode sebelumnya."""
+        return wawasan.view(min(90, max(1, days)))
+
+    @a.post("/api/clip")
+    async def clip_now(s=A):
+        """Rekam video pendek dari siaran saat ini juga."""
+        no_privacy()
+        p = TMP / f"video-{time.time_ns()}.mp4"
+        try:
+            got = await run_in_threadpool(lambda: Shot(p, 10).done())
+            if not got:
+                raise HTTPException(503, "Video gagal direkam. Coba lagi sebentar.")
+            return Response(got.read_bytes(), media_type="video/mp4")
+        finally:
+            p.unlink(missing_ok=True)
 
     @a.get("/api/heat")
     def heat(days: int = 7, start: int = 0, end: int = 24, kind: str = "", s=V):
@@ -756,6 +774,11 @@ def build() -> FastAPI:
     def files(path: str):
         if path.startswith("api/"):
             raise HTTPException(404, "Tidak ada")
+        if path == "aplikasi.apk":
+            p = hp.apk_file()
+            if not p:
+                raise HTTPException(503, "File aplikasi sedang diambil dari GitHub. Coba lagi beberapa menit lagi.")
+            return FileResponse(p, media_type="application/vnd.android.package-archive", filename="CCTV-Satpam.apk", headers={"Cache-Control": "no-cache"})
         return page(path if path and "." in path and not path.startswith("laptop") else "index.html")
     return a
 

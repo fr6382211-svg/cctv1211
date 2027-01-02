@@ -3,7 +3,6 @@ package id.cctvsatpam.app;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
-import android.webkit.CookieManager;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -72,7 +71,9 @@ final class Net {
 
     static String token(Context c) { return prefs(c).getString("tok", ""); }
 
-    static String badge() { return "CCTVSatpamApp/" + VERSION + " (" + (Build.MANUFACTURER + " " + Build.MODEL).replaceAll("[^\\x20-\\x7e]|[;()]", " ").trim() + ")"; }
+    static String phone() { return (Build.MANUFACTURER + " " + Build.MODEL).replaceAll("[^\\x20-\\x7e]|[;()]", " ").trim(); }
+
+    static String badge() { return "CCTVSatpamApp/" + VERSION + " (" + phone() + ")"; }
 
     static String agent() { return "Mozilla/5.0 (Linux; Android " + Build.VERSION.RELEASE + ") " + badge(); }
 
@@ -142,14 +143,19 @@ final class Net {
         return MessageDigest.isEqual(hmac(key, nonce).getBytes(StandardCharsets.UTF_8), d.optString("proof").getBytes(StandardCharsets.UTF_8)) ? 2 : 1;
     }
 
-    /** Cari alamat yang hidup dan terbukti. Alamat yang belum terbukti tidak pernah diberi kunci masuk. */
+    /** Cari alamat yang hidup dan terbukti, semuanya dicoba bersamaan. Alamat yang belum terbukti tidak pernah diberi kunci masuk. */
     static synchronized String find(Context c) {
         boolean signed = !token(c).isEmpty();
-        for (String u : known(c)) {
-            int r = check(c, u, u.startsWith("http:") ? 1500 : 8000);
-            if (r == 2 || (r == 1 && !signed)) return base = u;
+        List<java.util.concurrent.Future<Integer>> jobs = new ArrayList<>();
+        List<String> all = known(c);
+        for (String u : all) jobs.add(BACK.submit(() -> check(c, u, u.startsWith("http:") ? 1800 : 8000)));
+        for (int i = 0; i < all.size(); i++) {      // urut: alamat rumah didahulukan
+            try {
+                int r = jobs.get(i).get(10, TimeUnit.SECONDS);
+                if (r == 2 || (r == 1 && !signed)) return base = all.get(i);
+            } catch (Exception ignored) { }
         }
-        return "";
+        return base = "";
     }
 
     /** Cari laptop CCTV di Wi-Fi ini, tanpa perlu tahu alamat IP. */
@@ -181,18 +187,54 @@ final class Net {
     }
 
     // ---------------------------------------------------------------- sesi
-    /** Kunci masuk dibuat halaman web di dalam aplikasi, lalu dipakai juga oleh alarm dan tombol cepat. */
-    static void keep(Context c, String url) {
-        String jar = CookieManager.getInstance().getCookie(url), tok = "";
-        if (jar != null) for (String p : jar.split(";")) if (p.trim().startsWith("satpam=")) tok = p.trim().substring(7).replace("\"", "");
-        if (!tok.equals(token(c))) prefs(c).edit().putString("tok", tok).apply();
-        CookieManager.getInstance().flush();
+    /** Kunci masuk hanya disimpan di sini. Halaman di dalam aplikasi tidak pernah memegangnya. */
+    static void token(Context c, String tok) { prefs(c).edit().putString("tok", tok).commit(); }
+
+    private static volatile long failed;      // terakhir kali semua alamat tidak menjawab
+
+    /** Alamat yang siap dipakai, atau kosong bila laptop sedang tidak terjangkau. Yang baru saja gagal tidak dicoba lagi selama beberapa detik. */
+    static String ready(Context c) {
+        if (!base.isEmpty()) return base;
+        synchronized (Net.class) {
+            if (!base.isEmpty()) return base;
+            if (System.currentTimeMillis() - failed < 7000) return "";
+            String u = find(c);
+            if (u.isEmpty()) failed = System.currentTimeMillis();
+            return u;
+        }
     }
 
-    /** Pasang kunci yang sama di alamat baru, supaya pindah dari Wi-Fi ke data seluler tidak perlu masuk ulang. */
-    static void carry(Context c, String url) {
-        String tok = token(c);
-        if (!tok.isEmpty()) CookieManager.getInstance().setCookie(url, "satpam=" + tok + "; Path=/; Max-Age=7776000; HttpOnly; SameSite=Strict" + (url.startsWith("https") ? "; Secure" : ""));
+    static void lost(String used) { if (base.equals(used)) base = ""; }
+
+    static void retry() { failed = 0; }
+
+    private static boolean watching;
+
+    /** Pindah jaringan: alamat yang sama bisa milik perangkat lain, jadi laptopnya harus dibuktikan lagi sebelum diberi kunci masuk. */
+    static synchronized void watch(Context c) {
+        if (watching) return;
+        watching = true;
+        c.getApplicationContext().getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(android.net.Network n) { base = ""; failed = 0; Runnable r = moved; if (r != null) r.run(); }
+        });
+    }
+
+    static volatile Runnable moved;
+
+    /** Sambungan mentah ke laptop, dipakai untuk mengalirkan gambar, video, dan unduhan tanpa menampungnya di memori. */
+    static HttpURLConnection open(Context c, String url, String method, int timeout) throws IOException {
+        HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
+        h.setInstanceFollowRedirects(false);      // kunci masuk tidak boleh ikut dialihkan ke alamat lain
+        h.setConnectTimeout(url.startsWith("http:") ? 3000 : 9000);
+        h.setReadTimeout(timeout);
+        h.setRequestMethod(method);
+        h.setUseCaches(false);
+        h.setRequestProperty("User-Agent", agent());
+        h.setRequestProperty("x-satpam", "1");
+        h.setRequestProperty("Accept-Encoding", "identity");
+        if (!token(c).isEmpty()) h.setRequestProperty("Cookie", "satpam=" + token(c));
+        return h;
     }
 
     // ---------------------------------------------------------------- kirim
@@ -201,7 +243,7 @@ final class Net {
         HttpURLConnection h = null;
         try {
             h = (HttpURLConnection) new URL(url).openConnection();
-            h.setInstanceFollowRedirects(false);      // kunci masuk tidak boleh ikut dialihkan ke alamat lain
+            h.setInstanceFollowRedirects(false);
             h.setConnectTimeout(Math.min(timeout, 8000));
             h.setReadTimeout(timeout);
             h.setRequestMethod(method);
@@ -275,20 +317,22 @@ final class Net {
         String q = prefs(c).getString("lapor", "[]");
         if (q.length() < 3 || token(c).isEmpty()) return;
         try {
-            Answer a = call(c, "/api/activity", "POST", new JSONObject().put("items", new JSONArray(q)), 15000);
-            if (a.ok()) prefs(c).edit().putString("lapor", "[]").commit();
+            Answer a = ready(c).isEmpty() ? new Answer() : call(c, "/api/activity", "POST", new JSONObject().put("items", new JSONArray(q)), 15000);
+            if (a.ok() || (a.code == 0 && Darurat.report(c, new JSONArray(q)))) prefs(c).edit().putString("lapor", "[]").commit();
         } catch (JSONException ignored) { }
     }
 
     // ---------------------------------------------------------------- sandi
-    private static String nonce() {
+    static String nonce() {
         byte[] b = new byte[16];
         new SecureRandom().nextBytes(b);
         return hex(b);
     }
 
-    private static byte[] sha(String s) {
-        try { return MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8)); } catch (Exception e) { throw new IllegalStateException(e); }
+    static byte[] sha(String s) { return shaOf(s.getBytes(StandardCharsets.UTF_8)); }
+
+    static byte[] shaOf(byte[] b) {
+        try { return MessageDigest.getInstance("SHA-256").digest(b); } catch (Exception e) { throw new IllegalStateException(e); }
     }
 
     private static String hmac(String key, String text) {
@@ -301,7 +345,7 @@ final class Net {
         }
     }
 
-    private static String hex(byte[] b) {
+    static String hex(byte[] b) {
         StringBuilder s = new StringBuilder();
         for (byte x : b) s.append(String.format("%02x", x));
         return s.toString();

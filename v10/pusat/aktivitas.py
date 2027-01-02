@@ -122,7 +122,7 @@ def r_check(d, st):
 
 # Jenis laporan dari aplikasi sendiri, untuk yang tidak lewat perintah ke server.
 TOLD = {"halaman": "Membuka halaman", "bagian": "Membuka bagian", "kejadian": "Melihat kejadian", "tampilan": "Mengganti tampilan", "suara": "Mengatur suara siaran", "senyap": "Menyenyapkan HP ini", "simpan": "Menyimpan file ke HP",
-        "aplikasi": "Aplikasi Android", "kunci": "Kunci aplikasi", "alarm": "Alarm di HP", "sirine": "Sirine dari aplikasi", "ubin": "Tombol cepat Android"}
+        "aplikasi": "Aplikasi Android", "kunci": "Kunci aplikasi", "alarm": "Alarm di HP", "sirine": "Sirine dari aplikasi", "ubin": "Tombol cepat Android", "bagikan": "Membagikan dari HP"}
 
 # (metode, pola alamat, judul, masukan, hasil, pilihan). Yang pertama cocok dipakai.
 #   masukan: fungsi(isi, potongan alamat, pertanyaan alamat), dijalankan sebelum perintahnya supaya nama yang akan dihapus masih ada.
@@ -150,6 +150,8 @@ RULES = [(m, re.compile(p + r"$"), t, i, o, set(opt.split())) for m, p, t, i, o,
     ("POST", "/api/analyze", "Analisa gambar sekarang", None, r_analyze, "file"),
     ("POST", "/api/find", "Cari benda di gambar", lambda d, m, q: say(d.get("word", "")), None, "file"),
     ("POST", "/api/sweep", "Putaran 180°", None, None, ""),
+    ("POST", "/api/clip", "Merekam video 10 detik", None, None, "file"),
+    ("POST", "/api/app/bekal", "Menyiapkan kamera tanpa laptop di HP", None, lambda d, st: result(d, st) if st >= 400 else "alamat kamera dan bot Telegram disimpan di HP itu", ""),
     ("POST", "/api/flash", "Timelapse hari ini", None, None, "file"),
     ("GET", r"/api/live\.(?:mjpeg|mp4)", "Menonton siaran langsung", None, lambda d, st: result(d, st) if st >= 400 else "siaran dibuka", "sekali siaran"),
     ("POST", "/api/(?:live/webrtc|webrtc/offer)", "Menonton siaran langsung", None, lambda d, st: result(d, st) if st >= 400 else "siaran dibuka", "sekali siaran"),
@@ -164,6 +166,7 @@ RULES = [(m, re.compile(p + r"$"), t, i, o, set(opt.split())) for m, p, t, i, o,
     ("GET", r"/api/media/klip/([^/]+)\.mp4", "Memutar klip", lambda d, m, q: event_name(m[1]), None, "sekali"),
     ("GET", r"/api/recordings/(.+\.mp4)", "Memutar rekaman", lambda d, m, q: rec_name(m[1]), lambda d, st: result(d, st) if st >= 400 else "rekaman dikirim ke HP", "sekali"),
     ("GET", "/api/recordings", "Membuka garis waktu", lambda d, m, q: q.get("day") or "hari terbaru", lambda d, st: result(d, st) if st >= 400 else f"{len(d.get('items', []))} rekaman, {len(d.get('events', []))} kejadian" if isinstance(d, dict) else "berhasil", "sekali"),
+    ("GET", "/api/stats", "Membuka wawasan", lambda d, m, q: f"{q.get('days', '7')} hari", lambda d, st: result(None, st), "sekali"),
     ("GET", "/api/heat", "Membuka peta ramai", lambda d, m, q: f"{q.get('days', '7')} hari", lambda d, st: result(None, st), "sekali"),
     ("GET", "/api/incidents/([^/]+)/file", "Mengunduh berkas kejadian", lambda d, m, q: f"{event_name(m[1])} ({q.get('kind', 'pdf')})", None, "file"),
     ("GET", "/api/incidents/([^/]+)/evidence", "Memeriksa keaslian bukti", lambda d, m, q: event_name(m[1]), None, ""),
@@ -200,6 +203,9 @@ RULES = [(m, re.compile(p + r"$"), t, i, o, set(opt.split())) for m, p, t, i, o,
     ("POST", "/api/qr", "Layar laptop: kode untuk HP baru", None, lambda d, st: result(d, st) if st >= 400 else "kode sekali pakai dibuat", ""),
     ("POST", "/api/do/(.+)", "Layar laptop", lambda d, m, q: {"restart": "mulai ulang aplikasi", "reboot": "mulai ulang laptop", "siren-off": "matikan sirine", "autostart": "menyala sebelum login"}.get(m[1], m[1]), None, ""),
 )]
+
+
+COPY = re.compile(r"/api/(?:me|state|today|recordings|stats|command|accuracy|app/info|events|media/[^/]+/(?:photo|clip))")
 
 
 def rule_for(method: str, path: str, query: dict):
@@ -278,7 +284,9 @@ class Recorder:
         rule = None
         if scope["type"] == "http":
             r = Request(scope)
-            rule = rule_for(r.method, r.url.path, dict(r.query_params))
+            # Aplikasi menyalin data berkala untuk dipakai saat laptop mati. Itu bukan tontonan orang.
+            copying = r.method == "GET" and r.headers.get("x-satpam-salinan") == "1" and COPY.fullmatch(r.url.path)
+            rule = None if copying else rule_for(r.method, r.url.path, dict(r.query_params))
         if not rule:
             return await self.app(scope, receive, send)
         title, hit, inp, out, opt = rule

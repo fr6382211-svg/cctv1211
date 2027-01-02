@@ -648,7 +648,7 @@ class Bot:
             self.say(chat, "Tautan masuk sekali pakai, berlaku 10 menit. Jangan diteruskan ke orang lain.\n\n" + "\n\n".join(f"{n}:\n{u}/#kode={code}" for n, u in urls), [[("☰ Menu", "menu")]])
         elif cmd == "apk":
             if not hp.send_apk(str(chat), tg):
-                return "Aplikasi Android belum ada di versi ini."
+                return "File aplikasinya sedang diambil dari GitHub. Coba /aplikasi lagi beberapa menit lagi."
             self.ctx.mid = 0
             return "📲 File aplikasi Android dikirim di atas."
         elif cmd == "update":
@@ -864,12 +864,7 @@ class Bot:
                     log.warning("Salam versi baru belum terkirim: %s", mask(e)[:120])
                     if getattr(e, "code", 0) in (400, 403):
                         db.set_meta("bot_versi", VERSION)
-                try:
-                    hp.offer_apk()
-                except OSError as e:
-                    log.warning("Aplikasi Android belum terkirim: %s", mask(e)[:120])
-                    if getattr(e, "code", 0) in (400, 403):
-                        db.set_meta("apk_terkirim", str(hp.apk().get("code")))
+                hp.offer_soon()
                 b = live_button()
                 if b and b["web_app"]["url"] != shown:  # tombol Live di samping kolom ketik, mengikuti link yang berubah
                     shown = b["web_app"]["url"]

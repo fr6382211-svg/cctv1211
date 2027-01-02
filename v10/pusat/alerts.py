@@ -61,7 +61,7 @@ def tg(method: str, timeout: float = 25, file: tuple | None = None, **params) ->
     if file:
         fields = {k: json.dumps(v) if isinstance(v, (dict, list)) else v for k, v in params.items()}
         body, h = multipart(fields, *file)
-        return json.loads(http(url, body, h, timeout=90))
+        return json.loads(http(url, body, h, timeout=max(90, len(body) / 40_000)))      # batasnya untuk seluruh kiriman, jadi ikut besar filenya
     return json.loads(http(url, params, timeout=timeout))
 
 

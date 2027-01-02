@@ -16,7 +16,7 @@ from v10.tests.test_tahap4 import Ganti
 from v10.pusat import aktivitas, alerts, auth, bot as b, camera, hp, server
 from v10.pusat.siren import siren
 
-HP = "Mozilla/5.0 (Linux; Android 14; 2201117TG Build/UKQ1; wv) AppleWebKit/537.36 Chrome/140 CCTVSatpamApp/1.0 (Xiaomi 2201117TG)"
+HP = "Mozilla/5.0 (Linux; Android 14; 2201117TG Build/UKQ1; wv) AppleWebKit/537.36 Chrome/140 CCTVSatpamApp/2.0 (Xiaomi 2201117TG)"
 cfg.update({"telegram_token": "123456789:" + "a" * 35, "telegram_chat": "77,88"})
 
 
@@ -263,13 +263,33 @@ def uji_bot_chat_lain():
         b.bot.told.clear()
         b.bot.handle(pesan(99, "/sirine"))
         assert satu()["got"] == "ditolak"
-        b.bot.handle(pesan(77, "/aplikasi"))
-        assert any("sendDocument" in u for u in kirim), "file pemasang harus terkirim"
-        kirim.clear()
+
+
+def pemasang(isi: bytes, sidik: str = ""):
+    return {"code": 9, "name": "9.0", "bytes": len(isi), "sha256": sidik or hashlib.sha256(isi).hexdigest(), "commit": "c" * 40}
+
+
+def uji_kirim_aplikasi():
+    """File pemasang diambil dari GitHub, dicocokkan sidiknya, lalu dikirim sekali untuk tiap versi."""
+    isi, minta = b"PK-aplikasi" * 50, []
+
+    def http(url, *a, **k):
+        minta.append(url)
+        return isi if "api.github.com" in url else b'{"ok":true,"result":{"message_id":5}}'
+
+    with Ganti((alerts, "http", http), (hp, "paper", lambda: pemasang(isi, "0" * 64))):
+        assert hp.apk_file() is None and hp.apk() == {}, "file yang sidiknya berbeda tidak boleh dipakai"
+    minta.clear()
+    with Ganti((alerts, "http", http), (hp, "paper", lambda: pemasang(isi))):
         db.set_meta("apk_terkirim", "")
         hp.offer_apk()
         hp.offer_apk()
-        assert len(kirim) == 1, "sekali saja tiap versi"
+        assert [("github" in u, "sendDocument" in u) for u in minta] == [(True, False), (False, True)], minta
+        assert "ref=" + "c" * 40 in minta[0] and hp.apk() == {"code": 9, "name": "9.0"}
+        r = TestClient(server.build(), base_url="http://127.0.0.1:18000").get("/aplikasi.apk")
+        assert r.status_code == 200 and r.content == isi and "android.package-archive" in r.headers["content-type"]
+        lama = HP.replace("2.0", "1.0")
+        assert app.get("/api/app/info").json()["apk"]["code"] == 9 and app.get("/api/app/info", headers={"user-agent": lama}).json()["apk"] == {}, "aplikasi 1.x diperbarui lewat Telegram"
 
 
 def uji_layar_laptop():
@@ -282,14 +302,75 @@ def uji_layar_laptop():
     assert r["who"] == "orang di depan laptop" and r["given"] == "matikan sirine"
 
 
-def uji_apk():
-    import zipfile
-    r = TestClient(server.build(), base_url="http://127.0.0.1:18000").get("/aplikasi.apk")
-    assert r.status_code == 200 and "android.package-archive" in r.headers["content-type"]
-    n = zipfile.ZipFile(io.BytesIO(r.content)).namelist()
-    assert "classes.dex" in n and "AndroidManifest.xml" in n
-    versi = json.loads((server.WEB.parents[1] / "android" / "versi.json").read_text())
-    assert hp.apk() == versi, "APK harus dirakit ulang setiap versinya naik"
+def uji_catatan_aplikasi():
+    """Catatan di server harus menunjuk ke versi aplikasi yang ada di kodenya, dan muat di batas kirim bot Telegram."""
+    versi, a = json.loads((server.WEB.parents[1] / "android" / "versi.json").read_text()), hp.paper()
+    assert {"code": a["code"], "name": a["name"]} == versi, "APK harus dirakit ulang setiap versinya naik"
+    assert re.fullmatch(r"[0-9a-f]{64}", a["sha256"]) and re.fullmatch(r"[0-9a-f]{40,64}", a["commit"]) and 10e6 < a["bytes"] < 50e6, a
+
+
+def uji_tampilan_untuk_aplikasi():
+    r = app.get("/api/app/ui").json()
+    for n, sidik in r["files"].items():
+        assert hashlib.sha256(app.get("/" + n).content).hexdigest() == sidik, n
+    assert {"app.js", "style.css", "index.html"} <= set(r["files"])
+
+
+def uji_bekal_hanya_admin_dan_https():
+    kosongkan()
+    cfg.update({"rtsp_url": "rtsp://admin:SANDIKAM@192.168.1.3:554/h"})
+    assert app.post("/api/app/bekal", json={}, headers=H).status_code == 403, "http biasa ditolak"
+    aman = TestClient(server.build(), base_url="https://uji-coba.trycloudflare.com")
+    assert aman.post("/api/app/bekal", json={}, headers=H).status_code == 401
+    aman.headers["authorization"] = "Bearer " + auth.new_session("ibu", "penonton", "uji")
+    assert aman.post("/api/app/bekal", json={}, headers=H).status_code == 403
+    aman.headers["authorization"] = "Bearer " + auth.new_session("fathur", "admin", "uji")
+    d = aman.post("/api/app/bekal", json={}, headers=H)
+    assert d.status_code == 200 and "SANDIKAM" in d.json()["rtsp"] and d.json()["telegram_chat"] == "77", d.text
+    r = catatan()
+    assert r and "SANDIKAM" not in str(r) and "a" * 35 not in str(r), "isi bekal tidak ikut ke laporan"
+
+
+def uji_wawasan_dan_tersimpan():
+    e = db.add_event("orang", "Orang", "waspada", ["jam rawan"], start=time.time() - 30, who="Ibu Sari")
+    d = app.get("/api/stats?days=7").json()
+    assert len(d["rows"]) == 7 and d["rows"][-1]["orang"] >= 1 and d["total"]["orang"] == sum(x["orang"] for x in d["rows"]) and len(d["grid"]) == 7 and all(len(x) == 24 for x in d["grid"])
+    assert any(x["name"] == "Ibu Sari" for x in d["people"])
+    assert all(x["id"] != e for x in app.get("/api/events?starred=1").json()["items"])
+    assert app.patch("/api/events/" + e, json={"starred": 1}, headers=H).status_code == 200
+    r = app.get("/api/events?starred=1").json()["items"]
+    assert any(x["id"] == e for x in r) and all(x["starred"] for x in r)
+
+
+def uji_rekam_sepuluh_detik():
+    class Palsu:
+        def __init__(self, p, detik):
+            self.p = p
+            assert detik == 10
+
+        def done(self):
+            self.p.write_bytes(b"video")
+            return self.p
+    kosongkan()
+    with Ganti((server, "Shot", Palsu)):
+        r = app.post("/api/clip", headers=H)
+    assert r.status_code == 200 and r.content == b"video" and "rekam" in satu()["title"].lower()
+
+
+def uji_salinan_tidak_dilaporkan():
+    """Penyalinan berkala di HP bukan tontonan orang. Selain daftar yang disalin, tanda itu tidak menyembunyikan apa pun."""
+    from v10.pusat import core
+    e = db.add_event("orang", "Orang", "bahaya")
+    (core.MEDIA / "salin.mp4").write_bytes(b"v")
+    db.set_event(e, clip="salin.mp4")
+    kosongkan()
+    salin = {"x-satpam-salinan": "1"}
+    assert app.get(f"/api/media/{e}/clip", headers=salin).status_code == 200
+    assert not catatan()
+    assert app.get(f"/api/media/{e}/clip").status_code == 200
+    assert satu()
+    app.post("/api/siren", json={"on": False}, headers={**H, **salin})
+    assert "sirine" in satu()["title"].lower(), "perintah tetap dilaporkan"
 
 
 if __name__ == "__main__":
