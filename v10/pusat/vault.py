@@ -66,7 +66,7 @@ def local_files() -> list[tuple[pathlib.Path, str, str]]:
     old += [(p, f"lama/{d}/{p.name}", kind) for d, (ext, kind) in OLD_VIDEOS.items() for p in (OLD_DATA / d).glob(ext) if p.is_file()]
     old += [(p, "rekaman/" + p.name, "rekaman") for p in (OLD_DATA / "rekaman").glob("*.mp4") if SEGMENT.match(p.name)] if (OLD_DATA / "rekaman").is_dir() else []
     name = lambda x: x[0].name
-    return sorted(news, key=name) + sorted(recs, key=name) + sorted(old, key=name)
+    return sorted(news, key=name) + sorted(recs, key=name) + sorted(old, key=lambda x: (not x[0].name.startswith("hari-"), x[0].name))   # timelapse lama didahulukan karena paling melegakan disk
 
 
 def local(key: str) -> pathlib.Path | None:
