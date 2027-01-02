@@ -13,7 +13,7 @@ import android.widget.TextView;
 
 /** Bentuk dasar layar, warnanya sama dengan aplikasi webnya. */
 final class Ui {
-    static final int BG = 0xFF0A3FC4, CARD = 0xFF0F2A63, INK = 0xFFFFFFFF, DIM = 0xFFBFD3FF, LINE = 0xFF2C55B0, BRAND = 0xFF5AA2FF, ON = 0xFF04143A, BAD = 0xFFFF8B86;
+    static final int BG = 0xFF25403A, CARD = 0xFF335549, INK = 0xFFFFFFFF, DIM = 0xFFE1DBCE, LINE = 0xFF4A6F61, BRAND = 0xFFA9D6B6, ON = 0xFF10201A, BAD = 0xFFFF8B86;
 
     private Ui() { }
 

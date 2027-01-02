@@ -23,7 +23,7 @@ import zipfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 WEB = HERE.parent / "pusat" / "web"
-UI = ("index.html", "app.js", "style.css", "icon.svg", "huruf.ttf")
+UI = ("index.html", "app.js", "style.css", "icon.svg", "huruf.ttf", "judul.ttf")
 
 
 def run(*cmd):

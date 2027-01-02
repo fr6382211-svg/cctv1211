@@ -313,7 +313,7 @@ def uji_tampilan_untuk_aplikasi():
     r = app.get("/api/app/ui").json()
     for n, sidik in r["files"].items():
         assert hashlib.sha256(app.get("/" + n).content).hexdigest() == sidik, n
-    assert {"app.js", "style.css", "index.html"} <= set(r["files"])
+    assert {"app.js", "style.css", "index.html", "judul.ttf"} <= set(r["files"])
 
 
 def uji_bekal_hanya_admin_dan_https():

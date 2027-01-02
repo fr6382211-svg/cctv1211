@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="malam">#0A3FC4</color>
+    <color name="malam">#25403A</color>
     <string name="sirine">Bunyikan sirine</string>
     <string name="atur">Pengaturan aplikasi</string>
     <style name="Tema" parent="@android:style/Theme.Material.NoActionBar">
@@ -8,6 +8,6 @@
         <item name="android:colorBackground">@color/malam</item>
         <item name="android:statusBarColor">@color/malam</item>
         <item name="android:navigationBarColor">@color/malam</item>
-        <item name="android:colorAccent">#5AA2FF</item>
+        <item name="android:colorAccent">#A9D6B6</item>
     </style>
 </resources>
