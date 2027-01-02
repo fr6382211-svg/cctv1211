@@ -2,6 +2,8 @@
 import email.message
 import io
 import json
+import socket
+import ssl
 import sys
 import time
 import urllib.error
@@ -51,7 +53,7 @@ def uji_urutan():
 
 
 def uji_gangguan_sesaat_diulang():
-    for e in ((500,), (503,), (529,), TimeoutError("lambat"), ConnectionResetError()):
+    for e in ((500,), (503,), (529,), ConnectionResetError()):
         mulai()
         jawab[U1] = [e, "pulih"]
         assert ai.ask("x") == "pulih" and catat == [U1, U1] and len(tidur) == 1, (e, catat)
@@ -174,6 +176,16 @@ def uji_periksa_deepseek():
     jawab[d] = (402, None, '{"error":{"message":"saldo 0"}}')
     ok, teks = ai.check()
     assert ok and "saldo 0" in teks and "deepseek-hemat:flash menjawab" in teks, teks
+
+
+def uji_lambat_pindah():
+    """Seperti di laptop: model utama tidak menjawab sampai batas waktunya."""
+    for e in (TimeoutError("timed out"), urllib.error.URLError(TimeoutError("timed out"))):
+        d = deepseek()
+        jawab[d] = e
+        assert ai.ask("x", budget=15) == "halo" and catat == [d, (A, "deepseek-hemat:flash", "k1")] and "terlalu lama" in ai.state["switched"]
+    for e, kata in ((socket.gaierror(11001, "x"), "tidak ditemukan"), (ssl.SSLCertVerificationError("x"), "jam laptop"), (ConnectionRefusedError(), "ditolak"), (ConnectionResetError(), "putus")):
+        assert kata in ai._net(urllib.error.URLError(e))
 
 
 def uji_sebab_jelas():

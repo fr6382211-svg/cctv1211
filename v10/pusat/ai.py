@@ -5,6 +5,8 @@ import http.client as http_client
 import json
 import random
 import re
+import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -108,7 +110,21 @@ def _once(url: str, model: str, key: str, msgs: list, max_tokens: int, timeout: 
     return text
 
 
-def _try(route: tuple[str, str, str], msgs: list, max_tokens: int, end: float) -> str:
+def _net(e: OSError) -> str:
+    """Kenapa tidak tersambung. "Tidak terjangkau" saja tidak memberi tahu apa yang harus dibetulkan."""
+    w = e.reason if isinstance(e, urllib.error.URLError) and isinstance(e.reason, OSError) else e
+    if isinstance(w, TimeoutError):
+        return "terlalu lama menjawab"
+    if isinstance(w, socket.gaierror):
+        return "alamatnya tidak ditemukan, periksa internet atau alamat layanan AI"
+    if isinstance(w, ssl.SSLCertVerificationError):
+        return "sertifikatnya ditolak laptop, periksa jam laptop"
+    if isinstance(w, ConnectionRefusedError):
+        return "sambungannya ditolak"
+    return f"sambungannya putus ({type(w).__name__})"
+
+
+def _try(route: tuple[str, str, str], msgs: list, max_tokens: int, end: float, cap: float = 25) -> str:
     """Satu jalur, diulang bila gangguannya sesaat. Melempar _Stop bila harus pindah."""
     url, model, key = route
     n, max_tokens = 0, max(max_tokens, LEAST)
@@ -118,7 +134,7 @@ def _try(route: tuple[str, str, str], msgs: list, max_tokens: int, end: float) -
             raise _Stop("waktunya habis")
         wait = None
         try:
-            text = _once(url, model, key, msgs, max_tokens, min(18 if left > 20 else 25, left))
+            text = _once(url, model, key, msgs, max_tokens, min(cap, left))
             if text:
                 return text
             raise _Stop("menjawab kosong")
@@ -145,7 +161,10 @@ def _try(route: tuple[str, str, str], msgs: list, max_tokens: int, end: float) -
         except _Stop:
             raise
         except (OSError, ValueError, KeyError, TypeError, AttributeError, http_client.HTTPException) as e:
-            why = "tidak terjangkau" if isinstance(e, OSError) else "jawabannya rusak" + (f": {e}" if type(e) is ValueError else "")
+            why = _net(e) if isinstance(e, OSError) else "jawabannya rusak" + (f": {e}" if type(e) is ValueError else "")
+            if why == "terlalu lama menjawab":      # mengulang hanya menghabiskan waktu yang bisa dipakai model lain
+                _pause(route, 60, True)
+                raise _Stop(why) from None
         pause = wait if wait is not None else 2 ** n * random.uniform(.5, 1)
         n += 1
         if n == TRIES or time.time() + pause + 2 > end:
@@ -162,13 +181,15 @@ def ask(prompt: str, system: str = "", max_tokens: int = 700, budget: float = 40
     msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
     end, failed = time.time() + budget, []
     todo = [r for r in routes() if not _resting(*r, urgent)]
-    for route in todo or (routes() if urgent else []):      # ditunggu orang dan semuanya istirahat: dicoba saja, siapa tahu saldonya baru diisi
-        if todo and _resting(*route, urgent):      # kuncinya baru saja ditolak di model sebelumnya
+    fresh = bool(todo)
+    todo = todo or (routes() if urgent else [])      # ditunggu orang dan semuanya istirahat: dicoba saja, siapa tahu saldonya baru diisi
+    for route in todo:
+        if fresh and _resting(*route, urgent):      # kuncinya baru saja ditolak di model sebelumnya
             continue
         if end - time.time() < 2:
             break
         try:
-            text = _try(route, msgs, max_tokens, end)
+            text = _try(route, msgs, max_tokens, end, 25 if route == todo[-1] else max(8, (end - time.time()) / 2))      # sisakan waktu untuk model berikutnya
         except _Stop as e:
             failed.append(f"{route[1]}: {e}")
             log.warning("AI %s di %s gagal: %s", route[1], urllib.parse.urlsplit(route[0]).hostname, e)
@@ -199,7 +220,7 @@ def check() -> tuple[bool | None, str]:
         why = "belum sempat dicoba"
         for key in (k for u, m, k in routes() if (u, m) == (url, model)):
             try:
-                _try((url, model, key), [{"role": "user", "content": "Balas satu kata: siap"}], 200, min(end, time.time() + 20))
+                _try((url, model, key), [{"role": "user", "content": "Balas satu kata: siap"}], 200, min(end, time.time() + 25))
                 break
             except _Stop as e:
                 why = str(e)
