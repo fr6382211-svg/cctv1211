@@ -918,6 +918,8 @@ def uji_gudang_gangguan():
     d, stop = _gudang(), threading.Event()
     p = _rekaman(7200, b"z" * 4000)
     for mode, why in (("putus", "internet"), ("izin", "izin"), ("rusak", "lain")):
+        vault._rest.clear()
+        vault.state["streak"] = 4      # kegagalan kelima berturut-turut menghentikan kiriman
         drive.forget()
         d.mode = mode
         try:
@@ -933,6 +935,7 @@ def uji_gudang_gangguan():
     vault.state.update(why="", error="")
     # listrik mati tepat setelah terkirim, sebelum dicatat: tidak dikirim dua kali
     d.mode = ""
+    vault.state["streak"] = 0
     drive.upload(p, vault._home(p, "", "rekaman"), *drive.fingerprint(p), stop)
     vault.tick(stop)
     assert len(d.paths()) == 1 and not p.exists() and vault.row("rekaman/" + p.name)

@@ -320,10 +320,10 @@ def uji_catatan_gagal():
     try:
         with Ganti((alerts, "tg", lambda m, **k: kirim.append(k))):
             supervisor.save_state(current="e" * 64, good="f" * 64, bad=["5d6ade3" + "0" * 57])
-            diagnosa.early().join(5)
+            diagnosa.early().join(30)
             isi = kirim[0]["file"][2].decode()
             assert "5d6ade3" in kirim[0]["caption"] and "Fatal Python error" in isi and "Traceback baris lanjutan" in isi and "z" * 20 not in isi, isi
-            diagnosa.early().join(5)        # versi ini sendiri gagal sekali
+            diagnosa.early().join(30)        # versi ini sendiri gagal sekali
             assert len(kirim) == 2 and "dicoba lagi" in kirim[1]["caption"]
             supervisor.save_state(good="e" * 64)
             diagnosa.TOLD.write_text(json.dumps({"key": "5d6ade3" + "0" * 57}))
@@ -368,6 +368,126 @@ def uji_jatuh_sekali_belum_gagal():
         s.loop()
     assert hasil == [sha, sha, ""] and supervisor.load_state()["failed"] == sha, hasil
     supervisor.save_state(current="", good="", bad=[], failed="", previous="")
+
+
+def uji_file_kosong_tidak_menahan_kiriman():
+    """Kejadian di laptop 02/01: satu file kosong peninggalan sistem lama membuat semua file sesudahnya tidak pernah terkirim."""
+    import os
+    d = core.OLD_DATA / "foto"
+    d.mkdir(parents=True, exist_ok=True)
+    nama, kirim = ["uji-a.jpg", "uji-b.jpg", "uji-c.jpg"], []
+    for n, isi in zip(nama, (b"", b"rusak", b"bagus")):
+        (d / n).write_bytes(isi)
+        os.utime(d / n, (time.time() - 9000,) * 2)
+    def upload(p, where, size, md5, stop):
+        if p.name == "uji-b.jpg":
+            raise drive.DriveError("lain", "file berubah saat dikirim")
+        kirim.append(p.name)
+        return "id-" + p.name
+    daftar = lambda: [(d / n, "lama/foto/" + n, "kejadian") for n in nama if (d / n).is_file()]
+    with Ganti((vault, "local_files", daftar), (drive, "find", lambda *a: []), (drive, "upload", upload)):
+        vault.sync(threading.Event())
+        assert kirim == ["uji-c.jpg"] and vault.state["skipped"] == 2 and not vault.state["waiting"], (kirim, vault.state)
+        vault.sync(threading.Event())
+        assert vault.state["skipped"] == 2 and not vault.state["waiting"]
+        assert (d / "uji-a.jpg").is_file() and (d / "uji-b.jpg").is_file(), "yang belum ada di Drive tidak dihapus"
+        vault._rest.clear()
+        with Ganti((drive, "upload", lambda *a: (_ for _ in ()).throw(drive.DriveError("internet", "putus")))):
+            try:
+                vault.sync(threading.Event())
+                raise AssertionError("internet putus harus menghentikan kiriman")
+            except drive.DriveError as e:
+                assert e.why == "internet" and not vault._rest
+    for n in nama:
+        (d / n).unlink(missing_ok=True)
+    db.x("DELETE FROM vault WHERE path LIKE 'lama/foto/uji-%'")
+    vault.state.update(skipped=0, streak=0)
+
+
+def uji_model_kedua_menunggu_memori():
+    from v10.pusat import detect, models
+    d = detect.Detector()
+    d.model, d._slow = object(), .2
+    mark = core.DATA / "models" / "yolo26s.sedang-dimuat"
+    mark.parent.mkdir(parents=True, exist_ok=True)
+    buka, ram = [], {"gb": .8}
+    class Henti:
+        n = 0
+        def is_set(self): return self.n >= 1
+        def wait(self, t): self.n += 1
+    def coba(boot):
+        with Ganti((models, "free_ram", lambda: ram["gb"]), (models, "get", lambda n: True), (aplikasi, "stop", Henti()), (aplikasi, "BOOT", boot), (d, "_open_second", lambda: buka.append(mark.is_file()))):
+            d._load_second(d.model)
+    coba(0)
+    assert not buka and "0,8 GB" in d.second_why
+    ram["gb"] = 3
+    coba(time.time())
+    assert not buka, "server yang baru menyala belum dibebani"
+    coba(0)
+    assert buka == [True] and not mark.exists()
+    mark.touch()          # server mati di tengah pemuatan
+    coba(0)
+    assert len(buka) == 1 and "macet" in d.second_why
+    mark.unlink()
+
+
+def uji_wa_terputus():
+    cfg.update({"telegram_token": "1:a", "telegram_chat": "4", "fonnte_token": "t", "wa_target": "628"})
+    db.x("DELETE FROM outbox")
+    coba, ev = [], threading.Event()
+    def kirim(row):
+        coba.append(row["id"])
+        raise ValueError("request invalid on disconnected device")
+    try:
+        with Ganti((alerts, "_deliver", kirim)):
+            for i in range(3):
+                alerts.send(f"uji {i}", only="wa")
+            threading.Thread(target=alerts.worker, args=("wa", ev), daemon=True).start()
+            for _ in range(50):
+                if not db.one("SELECT 1 FROM outbox WHERE channel='wa'"):
+                    break
+                time.sleep(.1)
+            ev.set()
+        pesan = db.q("SELECT text FROM outbox WHERE channel='telegram'")
+        assert len(coba) == 1 and len(pesan) == 1 and "fonnte.com" in pesan[0]["text"], (coba, pesan)
+    finally:
+        ev.set()
+        db.x("DELETE FROM outbox")
+        cfg.update({"telegram_token": "", "telegram_chat": "", "fonnte_token": "", "wa_target": ""})
+        for k in ("wa_putus", "err_wa", "ingat_wa"):
+            db.set_meta(k, "")
+
+
+def uji_folder_terbesar():
+    import tempfile
+    from v10.pusat import diagnosa
+    with tempfile.TemporaryDirectory() as td:
+        r = pathlib.Path(td)
+        for p, mb in (("Users/win10/Videos/a.mp4", 900), ("Users/win10/AppData/Local/Permainan/b.bin", 700), ("hiberfil.sys", 500), ("Kecil/c", 1)):
+            (r / p).parent.mkdir(parents=True, exist_ok=True)
+            with (r / p).open("wb") as f:
+                f.truncate(mb * 1_000_000)
+        (r / "Putar").symlink_to(r)
+        got = [(n.replace("\\", "/"), b // 1_000_000) for n, b in diagnosa.big(r)]
+    assert got == [("Videos", 900), ("AppData/Local/Permainan", 700), ("hiberfil.sys", 500)], got
+
+
+def uji_sehat_saat_catatan_sibuk():
+    from fastapi.testclient import TestClient
+    from v10.pusat import server
+    c = TestClient(server.build_console(), base_url=f"http://127.0.0.1:{server.console_port()}", client=("127.0.0.1", 5))
+    lepas, pegang = threading.Event(), threading.Event()
+    def kunci():
+        with db._lock:
+            pegang.set()
+            lepas.wait(10)
+    threading.Thread(target=kunci, daemon=True).start()
+    pegang.wait(2)
+    t = time.time()
+    try:
+        assert c.get("/healthz").json()["ok"] and time.time() - t < 2
+    finally:
+        lepas.set()
 
 
 if __name__ == "__main__":

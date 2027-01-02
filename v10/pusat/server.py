@@ -783,8 +783,8 @@ def build_console() -> FastAPI:
     busy = {"since": 0.0}
 
     @c.get("/healthz")
-    def health():
-        if db._lock.acquire(timeout=4):      # catatan yang sedang sibuk sebentar (misalnya disalin) bukan berarti server macet
+    async def health():      # async: tetap dijawab walau semua pekerja sedang sibuk
+        if db._lock.acquire(blocking=False):      # catatan yang sedang sibuk sebentar (misalnya disalin) bukan berarti server macet
             try:
                 db.one("SELECT 1")
                 busy["since"] = 0.0
