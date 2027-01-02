@@ -12,6 +12,10 @@ Pengaturan dari `.env` dan riwayat lama dipindahkan otomatis.
 
 **Penyimpanan di Google Drive:** rekaman, foto, klip, dan laporan dikirim ke folder Drive yang sudah diatur, ukuran dan MD5-nya dicocokkan, lalu file di laptop dihapus, termasuk file peninggalan sistem lama. Aplikasi dan Telegram memutarnya langsung dari Drive. Yang tetap di laptop: program, pengaturan, catatan kejadian (SQLite), sekitar 10 menit terakhir, dan antrean kirim. Salinan catatan yang terkunci dikirim ke Drive tiap hari; `/pulihkan` di Telegram mengambilnya lagi. Kalau Drive hampir penuh, rekaman biasa yang paling lama dihapus; kejadian tidak.
 
+**Aplikasi Android (versi 34, folder `v10/android/`):** bot mengirim file pemasangnya sendiri, atau ketik `/aplikasi`. Aplikasinya mencari laptop di Wi-Fi rumah, pindah sendiri ke link luar rumah, membunyikan alarm walau ditutup, dan bisa dikunci sidik jari. Tampilannya diambil dari laptop, jadi pembaruan sistem langsung terlihat tanpa memasang ulang. APK hanya perlu dirakit ulang dengan `bangun.py` bila isi `v10/android/` berubah.
+
+**Laporan aktivitas:** semua yang dilakukan pengguna di aplikasi, browser, dan layar laptop dikirim ke Telegram beserta hasilnya (`v10/pusat/aktivitas.py`). Password, kode, dan token tidak ikut.
+
 Kalau sistem baru gagal menyala tiga kali, sistem lama dijalankan sebagai cadangan. Untuk sengaja memakai sistem lama: `python -m v10.backend.main --lama`.
 
 Deteksi: gerakan, orang, kendaraan, hewan, wajah, plat, orang sedang apa, warna baju, barang bawaan, benda berbahaya, skor ancaman 0-100, orang jatuh, berlari, mondar-mandir, ramai, garis hitung, barang tertinggal, orang lama di dekat kendaraan parkir, kendaraan parkir berpindah, dan kamera ditutup. Modelnya YOLO26 lewat OpenVINO, atau YOLOv8 bila paket baru belum terpasang.
