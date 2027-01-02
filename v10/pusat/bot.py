@@ -11,7 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 
-from . import VERSION, ai, alerts, auth, backup, benda, berkas, camera, cari, ciri, core, cuaca, ketelitian, komando, pagi, periksa, pulih, ramai, report, tunnel, updater, vault
+from . import VERSION, ai, alerts, auth, backup, benda, berkas, camera, cari, ciri, core, cuaca, diagnosa, ketelitian, komando, pagi, periksa, pulih, ramai, report, tunnel, updater, vault
 from .alerts import keyboard, tg
 from .core import cfg, log, mask
 from .detect import detector
@@ -31,7 +31,7 @@ GROUPS = {
 GROUP_OF = {**dict.fromkeys(("photo", "video", "listen", "analyze", "clip", "flash", "live", "find"), "lihat"), **dict.fromkeys(("ptz", "presets", "preset", "savepos", "droppos", "sweep"), "kamera"),
             **dict.fromkeys(("mode", "flip", "siren", "light", "sos", "contacts"), "aman"), **dict.fromkeys(("events", "ev", "command", "inc", "kpi", "duty", "nilai", "acc", "who", "seek"), "kejadian"),
             **dict.fromkeys(("report", "stats", "recap", "brief", "heat"), "laporan"), **dict.fromkeys(("faces", "plates", "weather", "city", "ai", "tall", "doors", "pintu"), "rumah"),
-            **dict.fromkeys(("status", "settings", "set", "patrol", "auto", "drive", "sync", "pulih", "clean", "hunt", "audit", "audio", "hud", "ezviz", "help", "check", "motion", "reset", "link", "update", "restart"), "sistem")}
+            **dict.fromkeys(("status", "settings", "set", "patrol", "auto", "drive", "sync", "pulih", "clean", "hunt", "audit", "audio", "hud", "ezviz", "help", "check", "disk", "log", "motion", "reset", "link", "update", "restart"), "sistem")}
 
 
 def group_keys(g: str) -> list:
@@ -106,14 +106,14 @@ def drive_text() -> str:
 COMMANDS = (("menu", "Semua tombol"), ("live", "Live video di dalam Telegram"), ("foto", "Foto sekarang"), ("analisa", "Siapa dan sedang apa sekarang"), ("video", "Video 6 detik"), ("dengar", "Dengar suara sekitar kamera"),
             ("klip", "Klip kejadian terakhir"), ("kejadian", "Kejadian terbaru"), ("siaga", "Mode siaga"), ("normal", "Mode normal"), ("privasi", "Mode privasi"), ("sirine", "Nyalakan sirine"), ("komando", "Kejadian yang belum ditangani dan kondisi sistem"), ("darurat", "Tombol darurat"), ("kinerja", "Angka kinerja 7 hari"), ("jaga", "Mulai jaga: /jaga Budi"), ("serah", "Selesai jaga dan serah terima"), ("cuaca", "Cuaca dan gempa"), ("kota", "Kota rumah: /kota Bandung"), ("kontak", "Nomor darurat"), ("mingguan", "Laporan 7 hari"), ("bulanan", "Laporan 30 hari"), ("stop", "Matikan sirine"),
             ("lampu", "Lampu kamera: /lampu atau /lampu mati"), ("ptz", "Geser kamera: /ptz kiri"), ("preset", "Posisi tersimpan"), ("sweep", "Putaran 180° sambil merekam"), ("keluarga", "Wajah yang dikenal"), ("plat", "Plat yang terlihat"),
-            ("motion", "Sensor gerak: on, off, sensitif, normal"), ("pdf", "Laporan PDF hari ini"), ("timelapse", "Hari ini dalam video singkat"), ("status", "Keadaan CCTV"), ("periksa", "Periksa semua bagian sekarang"), ("pengaturan", "Nyalakan atau matikan fitur"), ("analitik", "Angka hari ini"), ("ringkas", "Ringkasan hari ini"), ("drive", "Isi dan antrean Google Drive"), ("pulihkan", "Ambil catatan dari Google Drive"), ("cari", "Cari kejadian: /cari motor merah kemarin sore"), ("pagi", "Kabar pagi"), ("peta", "Peta ramai: /peta 30"), ("hunt", "Cari kamera di Wi-Fi"), ("benda", "Cari benda di gambar: /benda sepeda"), ("ciri", "Cari orang dari cirinya: /ciri baju merah topi"), ("ketelitian", "Nilai ketelitian dari penilaianmu"), ("tinggi", "Ukur tinggi orang lewat kamera"), ("pintu", "Keadaan pintu dan pagar"), ("audit", "Tindakan terakhir"), ("patroli", "Putaran otomatis: on, off, atau menit"), ("ai", "Tanya AI"), ("link", "Buka aplikasi"), ("update", "Periksa pembaruan"), ("restart", "Mulai ulang"), ("reset", "Kembalikan setelan deteksi"), ("help", "Semua perintah"))
+            ("motion", "Sensor gerak: on, off, sensitif, normal"), ("pdf", "Laporan PDF hari ini"), ("timelapse", "Hari ini dalam video singkat"), ("status", "Keadaan CCTV"), ("periksa", "Periksa semua bagian sekarang"), ("disk", "Apa yang memenuhi disk laptop"), ("log", "Catatan sistem untuk mencari gangguan"), ("pengaturan", "Nyalakan atau matikan fitur"), ("analitik", "Angka hari ini"), ("ringkas", "Ringkasan hari ini"), ("drive", "Isi dan antrean Google Drive"), ("pulihkan", "Ambil catatan dari Google Drive"), ("cari", "Cari kejadian: /cari motor merah kemarin sore"), ("pagi", "Kabar pagi"), ("peta", "Peta ramai: /peta 30"), ("hunt", "Cari kamera di Wi-Fi"), ("benda", "Cari benda di gambar: /benda sepeda"), ("ciri", "Cari orang dari cirinya: /ciri baju merah topi"), ("ketelitian", "Nilai ketelitian dari penilaianmu"), ("tinggi", "Ukur tinggi orang lewat kamera"), ("pintu", "Keadaan pintu dan pagar"), ("audit", "Tindakan terakhir"), ("patroli", "Putaran otomatis: on, off, atau menit"), ("ai", "Tanya AI"), ("link", "Buka aplikasi"), ("update", "Periksa pembaruan"), ("restart", "Mulai ulang"), ("reset", "Kembalikan setelan deteksi"), ("help", "Semua perintah"))
 MAIN = ("menu", "foto", "live", "analisa", "kejadian", "komando", "siaga", "normal", "sirine", "stop", "darurat", "ptz", "pdf", "status", "link", "help")   # yang tampil di daftar "/"; sisanya tetap berfungsi
 QUICK = {"start": "menu", "menu": "menu", "help": "help", "bantuan": "help", "foto": "photo", "cek": "photo", "klip": "clip:last", "video": "video", "live": "live", "analisa": "analyze", "profil": "analyze", "orang": "analyze",
          "kejadian": "events", "events": "events", "terakhir": "clip:last", "status": "status", "link": "link", "remote": "link", "luar": "link", "laporan": "report", "pdf": "report", "timelapse": "flash", "restart": "restart:ask",
          "sweep": "sweep", "putaran": "sweep", "keluarga": "faces", "wajah": "faces", "plat": "plates", "reset": "reset:ask", "home": "ptz:home", "stop": "siren:off", "matikan": "siren:off", "analitik": "stats", "analytics": "stats",
          "ringkas": "recap", "summary": "recap", "drive": "drive", "pulihkan": "pulih:ask", "sync": "sync", "cari": "seek:", "temu": "seek:", "hunt": "hunt", "carikamera": "hunt", "audit": "audit", "bersih": "clean", "perf": "clean", "audio": "audio", "hud": "hud", "pengaturan": "settings", "setelan": "settings", "atur": "settings",
          "normal": "mode:normal", "komando": "command", "insiden": "command", "darurat": "sos:ask", "sos": "sos:ask", "kinerja": "kpi", "kpi": "kpi", "cuaca": "weather", "gempa": "weather", "kontak": "contacts",
-         "pagi": "brief", "periksa": "check", "tes": "check", "sehat": "check", "kabar": "brief", "peta": "heat", "ramai": "heat", "ketelitian": "acc", "akurasi": "acc", "pintu": "doors", "pagar": "doors", "mingguan": "report:mingguan", "bulanan": "report:bulanan"}
+         "pagi": "brief", "periksa": "check", "tes": "check", "disk": "disk", "log": "log", "sehat": "check", "kabar": "brief", "peta": "heat", "ramai": "heat", "ketelitian": "acc", "akurasi": "acc", "pintu": "doors", "pagar": "doors", "mingguan": "report:mingguan", "bulanan": "report:bulanan"}
 ON, OFF = ("on", "1", "aktif", "nyala", "hidup", "bunyi"), ("off", "0", "mati", "stop", "henti", "berhenti")
 # Tombol pada pesan dari sistem lama yang masih ada di riwayat chat.
 OLD = {"menu": "menu", "siren_on": "siren:ask", "siren_stop": "siren:off", "light_on": "light:on", "light_off": "light:off", "foto": "photo", "live": "live", "video": "video", "analisa": "analyze", "dengar": "listen:10", "klip": "clip:last",
@@ -554,7 +554,11 @@ class Bot:
             self.say(chat, "🩺 Semua bagian sedang dicoba, sampai satu menit. Sirine diuji tanpa bunyi.")
             r = periksa.run()
             fixes = [f"🛠 {time.strftime('%d/%m %H:%M', time.localtime(x['at']))} {x['part']} dipulihkan sendiri, {x['minutes']} menit" for x in pulih.report()["last"]]
-            self.say(chat, "\n".join([periksa.text(r), *fixes]), [[("🩺 Periksa lagi", "check"), ("📊 Status", "status")], BACK])
+            self.say(chat, "\n".join([periksa.text(r), *fixes]), [[("🩺 Periksa lagi", "check"), ("📊 Status", "status")], [("💾 Isi disk", "disk"), ("🧾 Catatan sistem", "log")], BACK])
+        elif cmd == "disk":
+            self.say(chat, diagnosa.usage_text() + "\n\n" + drive_text(), [[("☁️ Kirim sekarang", "sync"), ("🧹 Rapikan disk", "clean")], BACK])
+        elif cmd == "log":
+            tg("sendDocument", file=("document", f"catatan-cctv-{time.strftime('%Y%m%d-%H%M')}.txt", diagnosa.logs().encode()), chat_id=chat, caption="🧾 Catatan sistem. Token dan password sudah dibuang.", reply_markup=keyboard([BACK]))
         elif cmd == "brief":
             self.say(chat, pagi.text(), pagi.buttons() + [BACK])
         elif cmd == "heat":

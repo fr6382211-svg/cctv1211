@@ -34,7 +34,6 @@ class Recorder:
         self.running = False
         self.error = ""
         self._audio_off_until = 0.0
-        self._warned_disk = 0.0
 
     def wanted(self) -> bool:
         return bool(cfg.record and cfg.mode != "privasi" and cfg.rtsp_url)
@@ -144,14 +143,23 @@ class Recorder:
             vault.warn("tunggu", f"Rekaman yang menunggu dikirim ke Google Drive melewati {cfg.wait_gb:g} GB, jadi yang paling lama dihapus. Periksa internet dan Google Drive.")
         free = lambda: shutil.disk_usage(RECORDINGS).free / 1024 ** 3
         if free() < cfg.min_free_gb:
-            for r in db.q("SELECT name FROM recordings ORDER BY drive DESC, start")[:-2]:
-                self._delete(r["name"])
+            safe = db.q("SELECT name FROM recordings WHERE drive=1 ORDER BY start")
+            # Yang belum ada di Drive baru dilepas bila disk benar-benar genting. Sebelum itu lebih baik menunggu terkirim.
+            unsent = db.q("SELECT name FROM recordings WHERE drive=0 ORDER BY start")[:-2]
+            floor = min(cfg.min_free_gb, 2.0) if vault.on() else cfg.min_free_gb
+            for r in safe:
                 if free() > cfg.min_free_gb + 1:
                     break
-            else:
-                if time.time() - self._warned_disk > 86400:
-                    self._warned_disk = time.time()
-                    alerts.send(f"⚠️ Disk laptop hampir penuh ({free():.1f} GB) dan tidak ada lagi rekaman baru yang bisa dihapus. Hapus file lain di laptop.", level="waspada")
+                self._delete(r["name"])
+            for r in unsent:
+                if free() > floor + (.5 if vault.on() else 1):
+                    break
+                self._delete(r["name"])
+            if free() < cfg.min_free_gb and time.time() - float(db.meta("ingat_disk", "0")) > 86400:
+                db.set_meta("ingat_disk", str(time.time()))
+                from . import diagnosa
+                wait = "\n\nRekaman yang menunggu dihapus sendiri begitu sudah ada di Google Drive." if vault.on() else ""
+                alerts.send(f"⚠️ Disk laptop hampir penuh.\n{diagnosa.usage_text()}{wait}", level="waspada", buttons=[[("☁️ Google Drive", "drive"), ("💾 Isi disk", "disk")]])
         for e in db.q("SELECT id,photo,clip FROM events WHERE start<? AND starred=0 AND id NOT LIKE 'lama-%' AND id NOT IN (SELECT id FROM incidents WHERE evidence!='{}')", time.time() - cfg.keep_event_days * 86400):
             remove_event(e)
         for p in TMP.iterdir():

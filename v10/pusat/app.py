@@ -294,7 +294,7 @@ def follow_supervisor():
 def main():
     from . import server
     if "--periksa" in sys.argv:  # dipakai sebelum memasang versi baru
-        from . import ai, alerts, auth, backup, bot, camera, cari, catat, cuaca, deps, detect, komando, periksa, pulih, record, report, selfset, siren, suara, tunnel, updater, vault  # noqa: F401
+        from . import ai, alerts, auth, backup, bot, camera, cari, catat, cuaca, deps, detect, diagnosa, komando, periksa, pulih, record, report, selfset, siren, suara, tunnel, updater, vault  # noqa: F401
         server.build()
         status()
         print("OK", VERSION)
@@ -308,6 +308,15 @@ def main():
             # Dihentikan sebelum bot dan kamera menyala: dua server sekaligus saling merebut perintah Telegram.
             log.error("Port %s masih dipakai server lain", cfg.web_port)
             sys.exit(1)
+    if sys.stderr:
+        import faulthandler
+        faulthandler.enable()      # program yang mati mendadak meninggalkan jejak di server-keluaran.log
+    if os.getenv("SATPAM_SUPERVISED"):
+        try:
+            from . import diagnosa
+            diagnosa.early()
+        except Exception:
+            log.exception("Catatan kegagalan tidak bisa disiapkan")
     if os.environ.pop("SATPAM_PIPA", ""):
         threading.Thread(target=follow_supervisor, daemon=True, name="pengawas").start()
     threading.Thread(target=_safe_start, daemon=True, name="mulai").start()

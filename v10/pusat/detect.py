@@ -1302,6 +1302,8 @@ class Detector:
             lines.append(f"Orang {n}{' (' + o['who'] + ')' if o.get('who') else ''}: {profile.describe(o)}")
         if ev["reasons"]:
             lines += ["Kenapa penting:"] + ["• " + alasan.why(r) for r in ev["reasons"][:6]] if ev["level"] != "normal" else ["Catatan: " + ", ".join(ev["reasons"])]
+        if ev["kind"] == "gerakan" and self and not self.model:
+            lines.append("Pengenal orang dan kendaraan masih disiapkan sesudah mulai ulang, jadi belum tahu ini apa.")
         if ev["plate"]:
             lines.append(f"Plat: {ev['plate']}" + (f" ({ev['owner']})" if ev["owner"] else "") + (", masih ragu" if ev["profile"].get("doubt") else ""))
         return "\n".join(lines)

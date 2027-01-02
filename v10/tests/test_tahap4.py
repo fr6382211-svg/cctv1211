@@ -308,6 +308,68 @@ def uji_berkas():
     assert app.get("/api/incidents/tidak-ada/file").status_code in (400, 404, 409, 422)
 
 
+def uji_catatan_gagal():
+    from v10.pusat import diagnosa
+    kirim = []
+    cfg.update({"telegram_token": "123456:" + "z" * 30, "telegram_chat": "42"})
+    (core.DATA / "pengawas.log").write_text("2027-01-02 07:16:00,1 ERROR Versi 5d6ade3 gagal, kembali ke versi sebelumnya\n")
+    (core.DATA / "server.log").write_text("2027-01-02 07:00:00,1 INFO jauh\n2027-01-02 07:15:30,1 ERROR Gagal memulai\nTraceback baris lanjutan\nValueError: " + cfg.telegram_token + "\n2027-01-02 07:20:00,1 INFO sesudah\n")
+    (core.DATA / "server-keluaran.log").write_text("Satpam 33.0 menyala\nFatal Python error: uji\nSatpam 32.0 menyala\n")
+    for p in (diagnosa.TOLD, diagnosa.TRY):
+        p.unlink(missing_ok=True)
+    try:
+        with Ganti((alerts, "tg", lambda m, **k: kirim.append(k))):
+            supervisor.save_state(current="e" * 64, good="f" * 64, bad=["5d6ade3" + "0" * 57])
+            diagnosa.early().join(5)
+            isi = kirim[0]["file"][2].decode()
+            assert "5d6ade3" in kirim[0]["caption"] and "Fatal Python error" in isi and "Traceback baris lanjutan" in isi and "z" * 20 not in isi, isi
+            diagnosa.early().join(5)        # versi ini sendiri gagal sekali
+            assert len(kirim) == 2 and "dicoba lagi" in kirim[1]["caption"]
+            supervisor.save_state(good="e" * 64)
+            diagnosa.TOLD.write_text(json.dumps({"key": "5d6ade3" + "0" * 57}))
+            assert diagnosa.early() is None and diagnosa.early() is None, "versi yang sehat tidak mengirim apa pun"
+    finally:
+        supervisor.save_state(current="", good="", bad=[], baseline="", previous="")
+        cfg.update({"telegram_token": "", "telegram_chat": ""})
+
+
+def uji_disk_hampir_penuh():
+    """Rekaman yang belum ada di Drive tidak dibuang hanya karena sisa disk di bawah batas."""
+    import collections
+    import shutil
+    from v10.pusat import record
+    kirim, du, sisa = [], collections.namedtuple("DU", "total used free"), {"gb": 4.0}
+    db.x("DELETE FROM recordings")
+    db.set_meta("ingat_disk", "0")
+    for i in range(6):
+        db.x("INSERT INTO recordings(name,start,seconds,bytes,drive) VALUES(?,?,60,1000,?)", f"2027-01-02_07-0{i}-00.mp4", 1000.0 + i, int(i < 2))
+    ada = lambda: [r["name"][14:16] for r in db.q("SELECT name FROM recordings ORDER BY start")]
+    with Ganti((shutil, "disk_usage", lambda p: du(256 * 2 ** 30, 0, int(sisa["gb"] * 2 ** 30))), (vault, "on", lambda: True), (alerts, "send", lambda s, *a, **k: kirim.append(s))):
+        recorder.clean_disk()
+        assert ada() == ["02", "03", "04", "05"] and len(kirim) == 1 and "Disk laptop: sisa" in kirim[0], (ada(), kirim)
+        recorder.clean_disk()
+        assert len(kirim) == 1, "cukup sekali sehari"
+        sisa["gb"] = 1.0
+        recorder.clean_disk()
+        assert ada() == ["04", "05"], "disk genting: yang paling lama dilepas"
+    db.x("DELETE FROM recordings")
+
+
+def uji_jatuh_sekali_belum_gagal():
+    s, hasil = supervisor.Supervisor(), []
+    sha = "a" * 64
+    def jalan(x, root):
+        hasil.append(x)
+        return "stop" if len(hasil) > 2 or x != sha else "crash"
+    s.run_once = jalan
+    s.stop = type("E", (), {"is_set": lambda self: False, "wait": lambda self, t: False})()
+    with Ganti((supervisor, "choose", lambda: (supervisor.load_state()["current"], core.HOME))):
+        supervisor.save_state(current=sha, good="", bad=[])
+        s.loop()
+    assert hasil == [sha, sha, ""] and supervisor.load_state()["failed"] == sha, hasil
+    supervisor.save_state(current="", good="", bad=[], failed="", previous="")
+
+
 if __name__ == "__main__":
     pilih, gagal = sys.argv[1:], 0
     for nama, f in list(globals().items()):
